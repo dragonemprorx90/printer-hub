@@ -185,6 +185,7 @@ void main() {
     await _tap(t, find.text('Number rows...'));
     await _tap(t, find.text('1'));
     await _tap(t, find.text('10'));
+    await _tap(t, find.text('1, 2, 3'));
     expect(find.text('Copy 1 of 10: Ticket 01'), findsOneWidget);
     await _tap(t, find.byTooltip('Next copy'));
     expect(find.text('Copy 2 of 10: Ticket 02'), findsOneWidget);

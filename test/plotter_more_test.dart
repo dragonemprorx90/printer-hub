@@ -14,7 +14,7 @@ void main() {
   group('text tools', () {
     test('ids are unique and every tool keeps plain text plain', () {
       expect({for (final t in kTextTools) t.id}.length, kTextTools.length);
-      expect(kTextTools.length, 31);
+      expect(kTextTools.length, 31 + 48); // round 2 + round 3
       for (final t in kTextTools) {
         expect(undrawable(t.run('Hello world.\nsecond line', 3, math.Random(1))), isEmpty, reason: t.id);
       }
@@ -94,7 +94,7 @@ void main() {
       expect(keepInside(const Rect.fromLTWH(190, -3, 40, 20), area), const Offset(165, 5));
       expect(shareSize(kSizeShares.first, area), const Size(200, 292));
       expect(shareSize(kSizeShares[3], area), const Size(100, 146));
-      expect(shareSize(kSizeShares.last, area), const Size(200, 200));
+      expect(shareSize(kSizeShares.firstWhere((s) => s.$1 == 'Biggest square'), area), const Size(200, 200));
     });
   });
 
@@ -147,7 +147,7 @@ void main() {
 
     test('page labels and merge samples', () {
       expect([for (var s = 0; s < 4; s++) pageLabel(2, 5, s)], ['Page 2 of 5', '2', '- 2 -', '2 / 5']);
-      expect(kPageLabelStyles.length, 4);
+      expect(kPageLabelStyles.length, 4 + 3);
       for (final e in kMergeSamples.entries) {
         expect(e.value, isNotEmpty, reason: e.key);
         expect(undrawable(e.value.join('\n')), isEmpty, reason: e.key);

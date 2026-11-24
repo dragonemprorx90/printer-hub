@@ -140,6 +140,48 @@ Rect boxRect(PlotBox b) {
   return b.pos & s;
 }
 
+/// What a box really covers on the tray, mm: its frame grown to every drawn
+/// point (a transform can draw past the frame), or before its first preview
+/// the size it is expected to have. Edges and lips are checked against this.
+Rect coverRect(PlotBox b) {
+  var r = boxRect(b);
+  if (r.isEmpty) {
+    final scale = ((b.tf['scale'] as num?) ?? 1).toDouble();
+    r =
+        b.pos &
+        (b.gen != null
+            ? Size(r.width * scale, r.height * scale)
+            : b.isPicture
+            ? Size(b.width * scale, b.width * b.aspect * scale)
+            : Size(math.max(r.width, 20), math.max(r.height, 8)));
+  }
+  for (final s in b.paths) {
+    for (final p in s) {
+      final q = b.pos + p;
+      if (!r.contains(q)) r = r.expandToInclude(Rect.fromPoints(q, q));
+    }
+  }
+  return r;
+}
+
+/// [r] slid back inside [area] as far as it fits (top-left wins when it is
+/// bigger), as the shift to apply.
+Offset shiftInside(Rect r, Rect area) => Offset(
+  r.left < area.left
+      ? area.left - r.left
+      : (r.right > area.right ? math.max(area.left - r.left, area.right - r.right) : 0),
+  r.top < area.top
+      ? area.top - r.top
+      : (r.bottom > area.bottom ? math.max(area.top - r.top, area.bottom - r.bottom) : 0),
+);
+
+/// The top-left to put [b] at so that, moved to [want], all it covers stays in [area].
+Offset fitInside(PlotBox b, Offset want, Rect area) => want + shiftInside(coverRect(b).shift(want - b.pos), area);
+
+/// Does all of [b] sit inside [area]?
+bool fitsIn(PlotBox b, Rect area) =>
+    area.inflate(0.01).contains(coverRect(b).topLeft) && area.inflate(0.01).contains(coverRect(b).bottomRight);
+
 /// Where a paper sits in the tray (its back-left corner), mm.
 Rect paperRect(PaperPreset p, {bool landscape = false}) {
   final (w, h) = landscape ? (p.h, p.w) : (p.w, p.h);
@@ -160,8 +202,8 @@ enum Align2 { left, hcentre, right, top, vcentre, bottom }
 void alignBoxes(Iterable<PlotBox> boxes, Align2 how, Rect area) {
   for (final b in boxes) {
     if (b.locked) continue;
-    final r = boxRect(b);
-    b.pos = switch (how) {
+    final r = coverRect(b);
+    final to = switch (how) {
       Align2.left => Offset(area.left, r.top),
       Align2.hcentre => Offset(area.center.dx - r.width / 2, r.top),
       Align2.right => Offset(area.right - r.width, r.top),
@@ -169,6 +211,7 @@ void alignBoxes(Iterable<PlotBox> boxes, Align2 how, Rect area) {
       Align2.vcentre => Offset(r.left, area.center.dy - r.height / 2),
       Align2.bottom => Offset(r.left, area.bottom - r.height),
     };
+    b.pos += to - r.topLeft;
   }
 }
 
@@ -178,13 +221,14 @@ void distribute(List<PlotBox> boxes, {required bool vertical}) {
   final bs = boxes.where((b) => !b.locked).toList()
     ..sort((a, b) => vertical ? a.pos.dy.compareTo(b.pos.dy) : a.pos.dx.compareTo(b.pos.dx));
   if (bs.length < 3) return;
-  double start(PlotBox b) => vertical ? boxRect(b).top : boxRect(b).left;
-  double len(PlotBox b) => vertical ? boxRect(b).height : boxRect(b).width;
+  double start(PlotBox b) => vertical ? coverRect(b).top : coverRect(b).left;
+  double len(PlotBox b) => vertical ? coverRect(b).height : coverRect(b).width;
   final span = start(bs.last) + len(bs.last) - start(bs.first);
   final gap = (span - bs.fold<double>(0, (t, b) => t + len(b))) / (bs.length - 1);
   var at = start(bs.first);
   for (final b in bs) {
-    b.pos = vertical ? Offset(b.pos.dx, at) : Offset(at, b.pos.dy);
+    final d = at - start(b);
+    b.pos += vertical ? Offset(0, d) : Offset(d, 0);
     at += len(b) + gap;
   }
 }
@@ -214,6 +258,10 @@ class PlotStats {
 
   int get lifts => strokes;
   int get seconds => (down / 50 + travel / 100 + lifts * 0.3).round();
+
+  /// The same estimate at the plot options' speeds (mm/s; null = the macros' defaults).
+  int secondsAt(double? draw, double? travel) =>
+      (down / (draw ?? drawMmPerS) + this.travel / (travel ?? travelMmPerS) + lifts * 0.3).round();
 
   static const drawMmPerS = 50.0, travelMmPerS = 100.0;
 

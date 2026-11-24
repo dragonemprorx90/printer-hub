@@ -321,10 +321,11 @@ void main() {
       // Update the doc when these change.
       expect(
         [kTemplates.length, kSnippets.length, kPenPresets.length, kPapers.length, kGuides.length, kDateFormats.length],
-        [582, 658, 132, 96, 89, 35],
+        [875, 1076, 178, 133, 141, 47],
       );
       // Round 2 alone: 302 templates, 348 phrases, 53 pens, 42 papers, 49 guides, 15 formats, 40 merge lists.
-      expect(kMergeSamples.length, 40);
+      expect(kMergeSamples.length, 40 + 32);
+      // Round 3 alone: 293 templates, 418 phrases, 46 pens, 37 papers, 52 guides, 12 formats, 32 merge lists.
     });
   });
 

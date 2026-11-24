@@ -4,6 +4,7 @@
 import 'dart:math' as math;
 import 'dart:ui';
 
+import 'plotter_more3.dart';
 import 'plotter_tools.dart';
 
 // --- Text tools -----------------------------------------------------------------
@@ -174,6 +175,7 @@ final kTextTools = <TextTool>[
   ),
   // Clean-up
   TextTool('ascii', 'Make it drawable (plain letters only)', 'Clean-up', (t, _, _) => toAscii(t)),
+  ...kTextTools3, // round 3
 ];
 
 String _numbered(String t, String Function(int i) mark) {
@@ -269,6 +271,10 @@ const kSizeShares = <(String, double, double)>[
   ('Quarter', 0.5, 0.5),
   ('A third down', 1, 1 / 3),
   ('Biggest square', -1, -1),
+  ('Two thirds down', 1, 2 / 3),
+  ('Three quarters', 0.75, 0.75),
+  ('A third across', 1 / 3, 1),
+  ('A sixth (label size)', 0.5, 1 / 3),
 ];
 
 /// Width and height for size share [s] of [area].
@@ -323,6 +329,12 @@ final kQuickTf = <QuickTf>[
   QuickTf('2 x 2 copies', 'repeat_x', (v) => _n(v, 1) > 1 ? 1 : 2),
   QuickTf('Shortest pen path', 'order', (v) => v == 'nearest' ? 'as drawn' : 'nearest'),
   QuickTf('Smoother lines', 'simplify', (v) => _n(v, 0) > 0 ? 0 : 0.2),
+  // Round 3
+  QuickTf('Lean left', 'slant', (v) => _n(v, 0) - 10),
+  QuickTf('Quarter size', 'scale', (v) => _n(v, 1) / 4),
+  QuickTf('Thinner lines', 'passes', (v) => _n(v, 1) - 1),
+  QuickTf('3 copies across', 'repeat_x', (v) => _n(v, 1) == 3 ? 1 : 3),
+  QuickTf('Reverse pen order', 'order', (v) => v == 'reverse' ? 'as drawn' : 'reverse'),
 ];
 
 /// [tf] after [q], cleaned by the catalog's [params]. "2 x 2 copies" sets repeat_y too.
@@ -330,7 +342,7 @@ Map<String, dynamic> applyQuickTf(Map<String, dynamic> tf, QuickTf q, List<Catal
   final p = params.where((x) => x.key == q.key).firstOrNull;
   if (p == null) return tf;
   final out = {...tf, q.key: p.clean(q.next(tf[q.key] ?? p.def))};
-  if (q.key == 'repeat_x') {
+  if (q.key == 'repeat_x' && q.label == '2 x 2 copies') {
     final y = params.where((x) => x.key == 'repeat_y').firstOrNull;
     if (y != null) out['repeat_y'] = y.clean(out['repeat_x']);
   }
@@ -348,6 +360,12 @@ const kRowTools = <(String, String)>[
   ('reverse', 'Reverse'),
   ('shuffle', 'Shuffle'),
   ('trim', 'Trim spaces'),
+  // Round 3
+  ('title', 'Title Case'),
+  ('upper', 'UPPER CASE'),
+  ('nodigits', 'Remove digits'),
+  ('number', 'Number the rows (1. Name)'),
+  ('dropfirst', 'Remove the first row'),
 ];
 
 String editRows(String text, String op, [math.Random? rng]) {
@@ -367,28 +385,47 @@ String editRows(String text, String op, [math.Random? rng]) {
       body.shuffle(rng ?? math.Random());
     case 'trim':
       body = body.map((l) => l.trim()).toList();
+    case 'title':
+      body = body
+          .map(
+            (l) => l.replaceAllMapped(
+              RegExp(r"[A-Za-z][A-Za-z']*"),
+              (m) => m[0]![0].toUpperCase() + m[0]!.substring(1).toLowerCase(),
+            ),
+          )
+          .toList();
+    case 'upper':
+      body = body.map((l) => l.toUpperCase()).toList();
+    case 'nodigits':
+      body = body.map((l) => l.replaceAll(RegExp('[0-9]'), '').trim()).toList();
+    case 'number':
+      var i = 0;
+      body = body.map((l) => l.trim().isEmpty ? l : '${++i}. $l').toList();
+    case 'dropfirst':
+      if (body.isNotEmpty) body.removeAt(0);
   }
   return [...head, ...body].join('\n');
 }
 
 /// Rows numbered [from] to [to] (raffle tickets, seat numbers), zero-padded
 /// to [pad] digits; at most 1000.
-String numberRows(int from, int to, {int pad = 0}) {
+String numberRows(int from, int to, {int pad = 0, String style = 'digits'}) {
   final step = to >= from ? 1 : -1;
   final n = math.min((to - from).abs() + 1, 1000);
-  return [for (var i = 0; i < n; i++) '${from + i * step}'.padLeft(pad, '0')].join('\n');
+  return [for (var i = 0; i < n; i++) numberStyle(from + i * step, style, pad: pad)].join('\n');
 }
 
 // --- Pages ------------------------------------------------------------------------
 
 /// Where page numbers go, and how they read.
 const kPageNumberSpots = ['Bottom centre', 'Bottom right', 'Top right'];
-const kPageLabelStyles = ['Page 1 of 3', '1', '- 1 -', '1 / 3'];
+const kPageLabelStyles = ['Page 1 of 3', '1', '- 1 -', '1 / 3', ...kPageLabelStyles3];
 
 String pageLabel(int n, int m, int style) => switch (style) {
   1 => '$n',
   2 => '- $n -',
   3 => '$n / $m',
+  >= 4 => pageLabel3(n, style - 4),
   _ => 'Page $n of $m',
 };
 
@@ -412,6 +449,7 @@ const kPaperColours = <(String, int)>[
   ('Pastel yellow', 0xFFFFFDE7),
   ('Lilac', 0xFFEDE7F6),
   ('Sky blue', 0xFF81D4FA),
+  ...kPaperColours3,
 ];
 
 // --- History ----------------------------------------------------------------------
