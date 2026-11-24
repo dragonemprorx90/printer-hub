@@ -884,6 +884,9 @@ const kShortcutHelp = <(String, String)>[
   ('B', 'Box numbers on or off'),
   ('D', 'Dim other boxes'),
   ('P', 'Stroke starts on or off'),
+  ('Cmd Shift W', 'Worksheet maker'),
+  ('Cmd Shift G', 'Fill a label sheet'),
+  ('Cmd Shift Y', 'Copy a summary of the design'),
 ];
 
 Future<void> showShortcutHelp(BuildContext context) => showDialog(
@@ -926,7 +929,8 @@ Future<void> showShortcutHelp(BuildContext context) => showDialog(
 class PlotStatsView extends StatelessWidget {
   final PlotStats stats;
   final int serviceSeconds;
-  const PlotStatsView({super.key, required this.stats, required this.serviceSeconds});
+  final double? drawSpeed, travelSpeed; // from the plot options, mm/s
+  const PlotStatsView({super.key, required this.stats, required this.serviceSeconds, this.drawSpeed, this.travelSpeed});
 
   @override
   Widget build(BuildContext context) {
@@ -946,7 +950,10 @@ class PlotStatsView extends StatelessWidget {
             StatTile(label: 'Points', value: '${s.points}'),
             StatTile(label: 'Boxes', value: '${s.boxes}'),
             StatTile(label: 'Service time', value: serviceSeconds > 0 ? fmtDuration(serviceSeconds) : '—'),
-            StatTile(label: 'Our estimate', value: s.strokes > 0 ? fmtDuration(s.seconds) : '—'),
+            StatTile(
+              label: 'Our estimate',
+              value: s.strokes > 0 ? fmtDuration(s.secondsAt(drawSpeed, travelSpeed)) : '—',
+            ),
             StatTile(label: 'Drawn area', value: b == null ? '—' : '${b.width.round()} x ${b.height.round()} mm'),
             StatTile(label: 'Longest stroke', value: s.strokes > 0 ? m(s.longest) : '—'),
             StatTile(label: 'Pen up', value: s.strokes > 0 ? '${s.upShare}% of moves' : '—'),

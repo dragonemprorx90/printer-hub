@@ -5,7 +5,12 @@
 // Everything is ASCII: the plot service's fonts only draw ASCII.
 // ponytail: plain const lists; move to a JSON asset if users ever edit them.
 
+import 'dart:math' as math;
+
+import 'plotter_more3.dart';
+
 part 'plotter_data2.dart';
+part 'plotter_data3.dart';
 
 /// A sheet that sits in the A4 tray at its back-left corner.
 class PaperPreset {
@@ -73,6 +78,7 @@ const kPapers = <PaperPreset>[
   PaperPreset('Traveler\'s notebook', 'Notebooks', 110, 210),
   PaperPreset('Passport notebook', 'Notebooks', 89, 124),
   ..._papers2,
+  ..._papers3,
 ];
 
 /// A pen in the library: a colour for the preview and the tip width.
@@ -165,6 +171,7 @@ const kPenPresets = <PenSpec>[
   PenSpec('Crayola Supertip Green', 0xFF43A047, 1.2, 'Washable marker'),
   PenSpec('Highlighter Yellow', 0xFFFFEB3B, 4.0, 'Chisel tip; use for fills'),
   ..._pens2,
+  ..._pens3,
 ];
 
 /// One text box of a template, in mm on the A4 tray.
@@ -834,7 +841,14 @@ const kWordLists = <String, List<String>>{
   'School things': ['pencil', 'ruler', 'rubber', 'book', 'bag', 'desk', 'chair', 'board', 'scissors', 'glue'],
 };
 
-final List<PlotTemplate> kTemplates = [..._handTemplates, ..._generated(), ..._handTemplates2, ..._generated2()];
+final List<PlotTemplate> kTemplates = [
+  ..._handTemplates,
+  ..._generated(),
+  ..._handTemplates2,
+  ..._generated2(),
+  ..._handTemplates3,
+  ..._generated3(),
+];
 
 /// Text to drop into a text box at the cursor. {name} etc. work with mail merge.
 class Snippet {
@@ -1177,7 +1191,7 @@ const _phrases = <String, List<String>>{
 
 /// Every phrase snippet, by group.
 final List<Snippet> kSnippets = [
-  for (final e in [..._phrases.entries, ..._phrases2.entries])
+  for (final e in [..._phrases.entries, ..._phrases2.entries, ..._phrases3.entries])
     for (final t in e.value) Snippet(e.key, t),
 ];
 
@@ -1204,6 +1218,7 @@ const kDateFormats = <String>[
   'dd/MM/yyyy HH:mm',
   'Week w',
   ..._dateFormats2,
+  ..._dateFormats3,
 ];
 
 /// Formats [t] with a small subset of the usual date pattern letters
@@ -1283,4 +1298,5 @@ const kGuides = <Guide>[
   Guide('Label sheet 4 x 10', 'labels', 4, 10),
   Guide('A6 quarters', 'labels', 2, 2),
   ..._guides2,
+  ..._guides3,
 ];

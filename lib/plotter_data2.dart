@@ -225,6 +225,7 @@ final kMergeSamples = <String, List<String>>{
   'Years 2026 to 2030': ['2026', '2027', '2028', '2029', '2030'],
   'Grades 1 to 12': [for (var i = 1; i <= 12; i++) 'Grade $i'],
   'Lesson periods 1 to 8': [for (var i = 1; i <= 8; i++) 'Period $i'],
+  ..._mergeSamples3, // round 3
 };
 
 // --- Templates, written by hand ------------------------------------------------------

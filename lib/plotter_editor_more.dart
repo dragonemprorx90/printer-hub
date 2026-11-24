@@ -14,15 +14,12 @@ extension _EditorMore on PlotEditorState {
   ];
 
   /// A box's rect with the same minimum size taps use (before its preview arrives).
-  Rect _rectOf(PlotBox b) {
-    final r = boxRect(b);
-    return Rect.fromLTWH(r.left, r.top, math.max(r.width, 20), math.max(r.height, 8));
-  }
+  Rect _rectOf(PlotBox b) => coverRect(b);
 
   void _setPos(PlotBox b, Offset p) {
     if (b.locked) return toast(context, 'This box is locked');
     _mark();
-    _ss(() => b.pos = p);
+    _ss(() => b.pos = fitInside(b, p, _area));
     _moved(b);
   }
 
@@ -198,13 +195,17 @@ extension _EditorMore on PlotEditorState {
     final b = _box;
     final g = _cat.byId(b?.gen);
     if (b == null || g == null) return;
+    if (b.locked) return toast(context, 'This box is locked');
     final size = shareSize(s, _area);
     _mark();
     for (final (k, v) in [('w', size.width), ('h', size.height)]) {
       final p = g.params.where((x) => x.key == k).firstOrNull;
       if (p != null) b.params[k] = p.clean(v);
     }
-    b.pos = keepInside(boxRect(b), _area);
+    b
+      ..size = Size.zero
+      ..paths = const [];
+    b.pos = fitInside(b, b.pos, _area);
     _changed(b, now: true);
   }
 
@@ -212,12 +213,12 @@ extension _EditorMore on PlotEditorState {
     final r = boxRect(b);
     Widget field(String label, double v, void Function(double) set) => Expanded(
       child: TextFormField(
-        key: ValueKey('$label${identityHashCode(b)}${v.toStringAsFixed(1)}'),
-        initialValue: v.toStringAsFixed(1),
-        decoration: InputDecoration(labelText: label, suffixText: 'mm'),
+        key: ValueKey('$label${identityHashCode(b)}${v.toStringAsFixed(1)}${view.units}'),
+        initialValue: fmtUnit(v, view.units),
+        decoration: InputDecoration(labelText: label, suffixText: view.units),
         keyboardType: const TextInputType.numberWithOptions(decimal: true),
         onFieldSubmitted: (s) {
-          final n = double.tryParse(s);
+          final n = parseUnit(s, view.units);
           if (n != null) set(n);
         },
       ),
@@ -245,6 +246,18 @@ extension _EditorMore on PlotEditorState {
               field('X (from the left)', r.left, (v) => _setPos(b, Offset(v.clamp(0, kPage.width - 1), b.pos.dy))),
               const SizedBox(width: 12),
               field('Y (from the top)', r.top, (v) => _setPos(b, Offset(b.pos.dx, v.clamp(0, kPage.height - 1)))),
+            ],
+          ),
+          Wrap(
+            spacing: 6,
+            children: [
+              for (final u in kUnits)
+                ChoiceChip(
+                  label: Text(u),
+                  tooltip: 'Show positions in $u',
+                  selected: view.units == u,
+                  onSelected: (_) => _setView(() => view.units = u),
+                ),
             ],
           ),
           const SizedBox(height: 8),
@@ -511,7 +524,11 @@ extension _EditorMore on PlotEditorState {
     if (from == null || !mounted) return;
     final to = await askNumber(context, 'End at', presets: const [10, 20, 50, 100], unit: '');
     if (to == null || !mounted) return;
-    _setRows(numberRows(from, to, pad: '${math.max(from, to)}'.length));
+    final style = await pickFromList<String>(context, 'Numbers look like', [
+      for (final (id, label) in kNumberStyles) PickItem(label, id),
+    ]);
+    if (style == null || !mounted) return;
+    _setRows(numberRows(from, to, pad: '${math.max(from, to)}'.length, style: style));
   }
 
   Future<void> _sampleRows() async {
@@ -887,5 +904,144 @@ extension _EditorMore on PlotEditorState {
       p['autosave.$_kind'] = designJson();
       await PlotStore.setPrefs(p);
     });
+  }
+
+  // --- Round 3: worksheet maker, label sheets, summary, all pages as SVG ------------
+
+  Future<void> _worksheetMaker() async {
+    var type = kWorksheetTypes.first.$1, level = 0, count = 20;
+    var answers = true;
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, set) => AlertDialog(
+          title: const Text('Worksheet maker'),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                DropdownButtonFormField<String>(
+                  initialValue: type,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Kind of sheet'),
+                  items: [for (final (id, name) in kWorksheetTypes) DropdownMenuItem(value: id, child: Text(name))],
+                  onChanged: (v) => set(() => type = v ?? type),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final (i, l) in kWorksheetLevels.indexed)
+                      ChoiceChip(label: Text(l), selected: level == i, onSelected: (_) => set(() => level = i)),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  children: [
+                    for (final c in kWorksheetCounts)
+                      ChoiceChip(
+                        label: Text('$c questions'),
+                        selected: count == c,
+                        onSelected: (_) => set(() => count = c),
+                      ),
+                  ],
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Answers on a page of their own'),
+                  value: answers,
+                  onChanged: (v) => set(() => answers = v),
+                ),
+                Text(
+                  'Every tap makes a new set. Word sheets use the built-in word lists.',
+                  style: T.caption.copyWith(color: C.muted),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Make it')),
+          ],
+        ),
+      ),
+    );
+    if (go != true || !mounted) return;
+    final words = [for (final l in kWordLists.values) ...l];
+    final w = makeWorksheet(type, count: count, level: level, rng: math.Random(), words: words);
+    if (w.questions.isEmpty) return toast(context, 'Nothing to make for that one');
+    final em = count > 30 ? 4.0 : (count > 20 ? 5.0 : 6.0);
+    PlotBox box(String text, double y, double size, String style) =>
+        PlotBox(text: text, style: style, em: size, colour: _box?.colour ?? 'blue', pos: Offset(20, y))
+          ..mistakes = false;
+    _mark();
+    final sheet = [box('${w.title}          Name:', 15, 7, 'bold'), box(w.questionText, 32, em, 'neat')];
+    _ss(() {
+      if (_boxes.length == 1 && !_boxes.first.hasContent) _boxes.clear();
+      _boxes.addAll(sheet);
+      if (answers) {
+        _pages.insert(_page + 1, [box('Answers: ${w.title}', 15, 7, 'bold'), box(w.answerText, 32, em, 'neat')]);
+      }
+    });
+    _select(_boxes.length - 1);
+    for (final p in _pages) {
+      for (final b in p) {
+        if (b.paths.isEmpty && b.hasContent) _changed(b, now: true);
+      }
+    }
+  }
+
+  /// Copies of the picked box at every label of a sheet (only those clear of the lips).
+  Future<void> _labelSheet() async {
+    final b = _box;
+    if (b == null) return;
+    final l = await pickFromList<LabelLayout>(context, 'Fill a label sheet (A4)', [
+      for (final x in kLabelLayouts) PickItem(x.name, x, subtitle: '${x.cols * x.rows} labels'),
+    ]);
+    if (l == null || !mounted) return;
+    final area = workArea(view.paperArea);
+    final spots = [
+      for (final o in l.origins())
+        if (fitsIn(b.copy(sameSeed: true)..pos = o + const Offset(3, 3), area)) o + const Offset(3, 3),
+    ];
+    if (spots.isEmpty) return toast(context, 'No label on that sheet holds this box clear of the tray\'s lips');
+    _mark();
+    _ss(() {
+      b.pos = spots.first;
+      for (final p in spots.skip(1)) {
+        _boxes.add(b.copy(sameSeed: true)..pos = p);
+      }
+    });
+    _moved(b);
+    final left = l.cols * l.rows - spots.length;
+    toast(context, 'Filled ${spots.length} labels${left > 0 ? '; $left are under the tray\'s lips or too small' : ''}');
+  }
+
+  String _summary() => designSummary([
+    for (final p in _pages)
+      [
+        for (final b in p)
+          (
+            kind: b.gen != null ? 'Pattern' : (b.isPicture ? 'Picture' : 'Text'),
+            what: _boxName(b),
+            pen: b.colour,
+            at: b.pos,
+          ),
+      ],
+  ]);
+
+  Future<void> _copySummary() async {
+    await Clipboard.setData(ClipboardData(text: _summary()));
+    if (mounted) toast(context, 'Summary copied');
+  }
+
+  Future<void> _copyAllSvg() async {
+    final svg = joinSvgPages([for (final p in _pages) designSvg(p, colours: penArgb())]);
+    await Clipboard.setData(ClipboardData(text: svg));
+    if (mounted) toast(context, 'All ${_pages.length} pages copied as one SVG');
   }
 }

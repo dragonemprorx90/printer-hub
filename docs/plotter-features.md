@@ -1,10 +1,10 @@
 # Plotter app features
 
-What the Printer Hub app's pen-plotter pages (Neptune Plotter) can do after two 1000-feature rounds (2086 items). The app side lives in `lib/plotter_page.dart`, `lib/plotter_tools.dart`, `lib/plotter_widgets.dart` and `lib/plotter_data.dart`, tested in `test/plotter_*`.
+What the Printer Hub app's pen-plotter pages (Neptune Plotter) can do after three 1000-feature rounds (3134 items). The bugs fixed in round 3 are listed just before round 3's items. The app side lives in `lib/plotter_page.dart`, `lib/plotter_tools.dart`, `lib/plotter_widgets.dart` and `lib/plotter_data.dart`, tested in `test/plotter_*`.
 
 ## How this list counts
 
-2086 numbered items: 1027 from the first round (below) and 1059 from the second (items 1028-2086, at the end, counted the same way). Every item is something you can use in the app today.
+3134 numbered items: 1027 from the first round (below), 1059 from the second (items 1028-2086) and 1048 from the third (items 2087-3134), counted the same way. "Fixed in round 3" lists the bugs found and fixed first; those are fixes, not counted features. Every item is something you can use in the app today.
 
 - **Items 1-244: code features.** Each is one control or behaviour. Tags say what it is:
   - `[tool]`: an action or panel;
@@ -2259,3 +2259,1126 @@ Mail merge > Sample lists fills the rows with one of these (one copy per line).
 2084. [merge list] Years 2026 to 2030: 5 rows (2026, 2027, 2028, ...)
 2085. [merge list] Grades 1 to 12: 12 rows (Grade 1, Grade 2, Grade 3, ...)
 2086. [merge list] Lesson periods 1 to 8: 8 rows (Period 1, Period 2, Period 3, ...)
+
+## Fixed in round 3
+
+Found in an audit of every plotter tab and tool before adding round 3. Each fix has a regression test in `test/plotter_audit_test.dart`; the lip and undo tests were checked to fail on the old code. Also checked and found sound: only Home shows while the plotter isn't homed; Plot, Home, Set origin and Cancel confirm first; Pen up/down and the Plot buttons appear only when the plotter is homed and idle; every send is upload-only (`start:false`); History reopens a design in its own tab; time totals multiply by merge copies; every edit to a box asks for a fresh preview.
+
+1. In Make (and every tab) a box could be moved under the grey tray lip on the RIGHT: the move limit only stopped its top-left corner at 195 mm, ignoring its width. Drag, tap-to-place, arrow nudges, new boxes and duplicates now keep the whole box inside the paper's work area on all four sides. (Test: right lip (drag, nudge, snap); tapping far right.)
+2. Snap to grid ran after the limit, so a coarse grid could round a box back over the right or bottom edge. Snapping now happens first, then the box is fitted inside. (Test: the snap part of the right-lip test.)
+3. A transform or resize that made a box bigger (rotate, scale, repeat, a wider picture, a bigger pattern) could leave it under a lip. When the new preview arrives the box slides back inside if it fits, and is flagged if it can't fit anywhere. (Test: a transform that grows the box.)
+4. The lip check looked only at the box's frame, and text boxes weren't checked at all. It now uses everything the box draws (lines can reach past the frame) for every kind of box: text, picture and pattern. (Test: coverRect; offPage.)
+5. Align, space evenly, the nine move-to spots and Back onto the paper measured the frame only; they now use what the box really covers. (Test: align right uses what the box covers.)
+6. Repeat in a grid put copies past the edge of the paper. It now adds only the copies that fit and says how many didn't. (Test: repeat in a grid.)
+7. Changing the paper size or landscape left old 'runs off' flags on boxes and missed new ones; every box is rechecked when the paper changes. (Test: changing the paper.)
+8. Pressing Tab while typing in a text field jumped to another box (and swapped the text shown); Tab now switches boxes only when the page has the keyboard. (Test: Tab in a text field.)
+9. Centre on the paper did nothing, silently, on a locked box, and the pattern size chips moved locked boxes. Both now say 'This box is locked' and leave it alone. (Test: locked box.)
+10. 'Send only the picked box' could be tapped for a hidden or empty box; it is disabled then now. (Test: send only the picked box.)
+11. Two separate drags of the same slider were merged into one undo step; letting go of a slider (or any finished edit) now closes the step. (Test: two drags of the same slider.)
+
+## Round 3: 1048 more (items 2087-3134)
+
+Counted the same way as before. New code is in `lib/plotter_more3.dart` (pure helpers), `lib/plotter_editor_more.dart` (editor tools) and `lib/plotter_data3.dart` (content). Every item is covered by a test or an explicit check: the helpers and lists in `test/plotter_more3_test.dart` (every text tool, every worksheet kind at every level with the sums checked, every number style, unit and label layout); the editor flows in `test/plotter_editor3_test.dart` (worksheet maker and its shortcut, label sheets, inches, summary, SVG, a text tool from the menu, and every guide of every round drawn on the page); the content lists in `test/plotter_tools_test.dart` (plain ASCII, unique names, inside the tray, list sizes).
+
+### Round 3 code features (126)
+
+
+#### Text tools (48 more, in the same Text tools menu)
+
+2087. [tool] Text tools (Letters): Capital at the start of each line
+2088. [tool] Text tools (Letters): Title Case, small words small
+2089. [tool] Text tools (Letters): aLtErNaTiNg CaSe
+2090. [tool] Text tools (Letters): S p a c e d  letters
+2091. [tool] Text tools (Letters): Reverse the letters of each line
+2092. [tool] Text tools (Letters): Reverse the word order of each line
+2093. [tool] Text tools (Clean-up): Remove digits
+2094. [tool] Text tools (Clean-up): Remove punctuation
+2095. [tool] Text tools (Clean-up): Letters and spaces only
+2096. [tool] Text tools (Clean-up): Remove doubled words ("the the")
+2097. [tool] Text tools (Clean-up): One space after commas and full stops
+2098. [tool] Text tools (Clean-up): Full stop at the end of each line
+2099. [tool] Text tools (Clean-up): Remove full stops at line ends
+2100. [tool] Text tools (Lists): Number lines i. ii. iii.
+2101. [tool] Text tools (Lists): Letter lines A. B. C.
+2102. [tool] Text tools (Lists): Number lines 01. 02. 03.
+2103. [tool] Text tools (Lists): Arrow before each line
+2104. [tool] Text tools (Lists): Star before each line
+2105. [tool] Text tools (Lists): Circle before each line
+2106. [tool] Text tools (Lists): Quote marks around each line
+2107. [tool] Text tools (Lists): Brackets around each line
+2108. [tool] Text tools (Lists): Lines into a comma list
+2109. [tool] Text tools (Lists): Lines into "a, b and c"
+2110. [tool] Text tools (Lists): Comma list into lines
+2111. [tool] Text tools (Lists): Copy line under each line
+2112. [tool] Text tools (Lists): Count each line (1/5, 2/5...)
+2113. [tool] Text tools (Lines): Sort lines by their number
+2114. [tool] Text tools (Lines): Sort lines by their last word
+2115. [tool] Text tools (Lines): List of the different words
+2116. [tool] Text tools (Lines): Keep the first N lines (asks for N)
+2117. [tool] Text tools (Lines): Keep the last N lines (asks for N)
+2118. [tool] Text tools (Lines): Keep every other line
+2119. [tool] Text tools (Lines): New line after each comma
+2120. [tool] Text tools (Lines): Repeat the text to fill N lines (asks for N)
+2121. [tool] Text tools (Puzzles and codes): Blank out the vowels (c_t)
+2122. [tool] Text tools (Puzzles and codes): First letters only (c__ d__)
+2123. [tool] Text tools (Puzzles and codes): Blank every Nth word (cloze test) (asks for N)
+2124. [tool] Text tools (Puzzles and codes): Hide every other word
+2125. [tool] Text tools (Puzzles and codes): Scramble the letters of each word
+2126. [tool] Text tools (Puzzles and codes): Acrostic: one letter per line
+2127. [tool] Text tools (Puzzles and codes): ROT13 code
+2128. [tool] Text tools (Puzzles and codes): Caesar code, shift by N (asks for N)
+2129. [tool] Text tools (Puzzles and codes): Atbash code (A=Z, B=Y)
+2130. [tool] Text tools (Puzzles and codes): Morse code
+2131. [tool] Text tools (Puzzles and codes): Spell it out (Alfa Bravo Charlie)
+2132. [tool] Text tools (Puzzles and codes): Letters to numbers (A=1, B=2)
+2133. [tool] Text tools (Puzzles and codes): Pig Latin
+2134. [tool] Text tools (Puzzles and codes): Word list for a word search (UPPER, A to Z)
+
+#### Worksheet maker (Design > Worksheet maker..., or Cmd Shift W)
+
+2135. [tool] Worksheet maker: makes a fresh numbered question sheet on this page, a new random set every time
+2136. [setting] Worksheet kind: Adding
+2137. [setting] Worksheet kind: Taking away
+2138. [setting] Worksheet kind: Times
+2139. [setting] Worksheet kind: Sharing (division)
+2140. [setting] Worksheet kind: Adding and taking away
+2141. [setting] Worksheet kind: All four operations
+2142. [setting] Worksheet kind: Number bonds
+2143. [setting] Worksheet kind: Missing number, adding
+2144. [setting] Worksheet kind: Missing number, taking away
+2145. [setting] Worksheet kind: Doubles
+2146. [setting] Worksheet kind: Halves
+2147. [setting] Worksheet kind: Times 10
+2148. [setting] Worksheet kind: Times 100
+2149. [setting] Worksheet kind: Round to the nearest 10
+2150. [setting] Worksheet kind: Round to the nearest 100
+2151. [setting] Worksheet kind: Greater, less or equal
+2152. [setting] Worksheet kind: Put in order, smallest first
+2153. [setting] Worksheet kind: Place value (hundreds, tens, ones)
+2154. [setting] Worksheet kind: Expanded form (345 = 300 + 40 + 5)
+2155. [setting] Worksheet kind: Fractions of a number
+2156. [setting] Worksheet kind: Square numbers
+2157. [setting] Worksheet kind: What comes next?
+2158. [setting] Worksheet kind: Mixed times tables
+2159. [setting] Worksheet kind: Even or odd
+2160. [setting] Worksheet kind: Number before and after
+2161. [setting] Worksheet kind: Adding money
+2162. [setting] Worksheet kind: Hours to minutes
+2163. [setting] Worksheet kind: Unscramble the words
+2164. [setting] Worksheet kind: Alphabetical order
+2165. [setting] Worksheet kind: Missing letters
+2166. [setting] Worksheet level: Easy (numbers to 20)
+2167. [setting] Worksheet level: Medium (to 100)
+2168. [setting] Worksheet level: Hard (to 1000)
+2169. [setting] Worksheet length: 10 questions
+2170. [setting] Worksheet length: 20 questions
+2171. [setting] Worksheet length: 30 questions
+2172. [setting] Worksheet length: 40 questions
+2173. [setting] Answers on a page of their own (on by default)
+
+#### Layout and numbers
+
+2174. [tool] Fill a label sheet (Arrange menu): copies of the picked box on every label of a chosen A4 sheet (32 layouts, listed below), only where the box clears the tray's lips
+2175. [setting] Number rows in mail merge as Roman numerals (I, II, III)
+2176. [setting] Number rows in mail merge as column letters (A ... Z, AA)
+2177. [setting] Number rows in mail merge as words (one, two, three)
+2178. [setting] Number rows in mail merge as ordinals (1st, 2nd, 3rd)
+2179. [setting] Position fields in millimetres (shown and typed)
+2180. [setting] Position fields in centimetres (shown and typed)
+2181. [setting] Position fields in inches (shown and typed)
+2182. [setting] Pattern size: two thirds down
+2183. [setting] Pattern size: three quarters
+2184. [setting] Pattern size: a third across
+2185. [setting] Pattern size: a sixth (label size)
+2186. [setting] Page numbers read "Page 1"
+2187. [setting] Page numbers read "p. 1"
+2188. [setting] Page numbers read "i, ii, iii"
+
+#### Quick transforms and merge rows
+
+2189. [tool] Quick transform: lean left
+2190. [tool] Quick transform: quarter size
+2191. [tool] Quick transform: thinner lines (one pass less)
+2192. [tool] Quick transform: 3 copies across
+2193. [tool] Quick transform: reverse pen order
+2194. [tool] Tidy rows: Title Case
+2195. [tool] Tidy rows: UPPER CASE
+2196. [tool] Tidy rows: remove digits
+2197. [tool] Tidy rows: number the rows (1. Name)
+2198. [tool] Tidy rows: remove the first row (a CSV header stays)
+
+#### Paper colours (preview only)
+
+2199. [setting] Paper colour: Mint
+2200. [setting] Paper colour: Peach
+2201. [setting] Paper colour: Lavender
+2202. [setting] Paper colour: Slate
+2203. [setting] Paper colour: Chocolate
+2204. [setting] Paper colour: Teal card
+2205. [setting] Paper colour: Red card
+2206. [setting] Paper colour: Gold card
+
+#### Design, stats and keys
+
+2207. [tool] Copy a summary: every page, box, pen and position as plain text
+2208. [tool] All pages as one SVG: every page side by side in one file, to check a whole job
+2209. [tool] The app's own time estimate uses the plot options' draw and travel speeds when they are set
+2210. [shortcut] Cmd Shift W: worksheet maker
+2211. [shortcut] Cmd Shift G: fill a label sheet
+2212. [shortcut] Cmd Shift Y: copy a summary
+
+### Round 3 content (922)
+
+#### More templates (293)
+
+83 are written out by hand. The other 210 are generated by code from a rule: a month calendar with the real dates for every month of 2026-2028 (36), four sheets (words, copy, spelling test, flash cards) for each of 30 new word lists (120), number bonds to 5-20 with answers (16), multiplication squares 5x5 to 12x12 (8) and a ready practice sheet for each of the 30 worksheet kinds (30). They are listed after the hand-written ones.
+
+2213. [template, Business] Price list (2 boxes)
+2214. [template, Business] Order form (2 boxes)
+2215. [template, Business] Business card front (2 boxes)
+2216. [template, Business] Thank-you for your order (2 boxes)
+2217. [template, Business] Opening hours (2 boxes)
+2218. [template, Business] Loyalty card (2 boxes)
+2219. [template, Business] Delivery note (2 boxes)
+2220. [template, Business] Quote outline (2 boxes)
+2221. [template, Business] Sale sign (2 boxes)
+2222. [template, Business] Product label (2 boxes)
+2223. [template, Events] Event programme (2 boxes)
+2224. [template, Events] Seating chart names (2 boxes)
+2225. [template, Events] Name badge (2 boxes)
+2226. [template, Events] RSVP card (2 boxes)
+2227. [template, Events] Thank-you for coming (2 boxes)
+2228. [template, Events] Wedding table number (2 boxes)
+2229. [template, Events] Graduation invitation (2 boxes)
+2230. [template, Events] Bake sale sign (2 boxes)
+2231. [template, Events] Car boot / yard sale sign (2 boxes)
+2232. [template, Events] Lost pet poster (2 boxes)
+2233. [template, School] Spelling practice grid (2 boxes)
+2234. [template, School] Times table challenge (2 boxes)
+2235. [template, School] Story mountain (2 boxes)
+2236. [template, School] Character profile (2 boxes)
+2237. [template, School] Venn diagram labels (3 boxes)
+2238. [template, School] Timeline (2 boxes)
+2239. [template, School] Persuasive writing planner (2 boxes)
+2240. [template, School] Maths working page (2 boxes)
+2241. [template, School] Homework diary (2 boxes)
+2242. [template, School] Behaviour chart (2 boxes)
+2243. [template, School] Class rules (2 boxes)
+2244. [template, School] Self-assessment (2 boxes)
+2245. [template, School] Book quiz (2 boxes)
+2246. [template, School] Field trip form (2 boxes)
+2247. [template, School] Certificate of reading (3 boxes)
+2248. [template, Home] Wi-Fi sign (2 boxes)
+2249. [template, Home] Family calendar notes (2 boxes)
+2250. [template, Home] Chore wheel names (2 boxes)
+2251. [template, Home] Home inventory (2 boxes)
+2252. [template, Home] Car log (2 boxes)
+2253. [template, Home] Visitor log (2 boxes)
+2254. [template, Home] Packing list for a baby (2 boxes)
+2255. [template, Home] Fridge note (2 boxes)
+2256. [template, Kids] Kids chore chart (2 boxes)
+2257. [template, Kids] Reading bingo (2 boxes)
+2258. [template, Kids] Kindness challenge (2 boxes)
+2259. [template, Kids] Summer bucket list (2 boxes)
+2260. [template, Kids] Birthday interview (2 boxes)
+2261. [template, Kids] Countdown chain tags (4 boxes)
+2262. [template, Kids] Monster colouring title (2 boxes)
+2263. [template, Kids] First day of school sign (3 boxes)
+2264. [template, Kids] Last day of school sign (3 boxes)
+2265. [template, Craft] Craft supply list (2 boxes)
+2266. [template, Craft] Knitting row counter (2 boxes)
+2267. [template, Craft] Handmade with love tag (2 boxes)
+2268. [template, Craft] Project notes (2 boxes)
+2269. [template, Craft] Sewing measurements (2 boxes)
+2270. [template, Craft] Card inside: blank lines (1 box)
+2271. [template, Sports] Running log (2 boxes)
+2272. [template, Sports] Training plan (2 boxes)
+2273. [template, Sports] Match report (2 boxes)
+2274. [template, Sports] Swimming badges (2 boxes)
+2275. [template, Sports] Sports day events (2 boxes)
+2276. [template, Sports] Golf scorecard (2 boxes)
+2277. [template, Faith] Ramadan planner (2 boxes)
+2278. [template, Faith] Fasting tracker (2 boxes)
+2279. [template, Faith] Dua list (2 boxes)
+2280. [template, Faith] Charity log (2 boxes)
+2281. [template, Faith] Good deeds jar labels (4 boxes)
+2282. [template, Faith] Eid to-do list (2 boxes)
+2283. [template, Health] Blood pressure log (2 boxes)
+2284. [template, Health] Food diary (2 boxes)
+2285. [template, Health] Symptom tracker (2 boxes)
+2286. [template, Health] Allergy card (2 boxes)
+2287. [template, Health] Stretching routine (2 boxes)
+2288. [template, Health] Screen-free time log (2 boxes)
+2289. [template, Notes] Cornell page with summary (2 boxes)
+2290. [template, Notes] Daily top three (2 boxes)
+2291. [template, Notes] Idea page (2 boxes)
+2292. [template, Notes] Shopping list by shop (2 boxes)
+2293. [template, Notes] Gift ideas (2 boxes)
+2294. [template, Notes] Contacts page (2 boxes)
+2295. [template, Notes] Learning log (2 boxes)
+2296. [template, Calendar] Calendar: January 2026 (3 boxes)
+2297. [template, Calendar] Calendar: February 2026 (3 boxes)
+2298. [template, Calendar] Calendar: March 2026 (3 boxes)
+2299. [template, Calendar] Calendar: April 2026 (3 boxes)
+2300. [template, Calendar] Calendar: May 2026 (3 boxes)
+2301. [template, Calendar] Calendar: June 2026 (3 boxes)
+2302. [template, Calendar] Calendar: July 2026 (3 boxes)
+2303. [template, Calendar] Calendar: August 2026 (3 boxes)
+2304. [template, Calendar] Calendar: September 2026 (3 boxes)
+2305. [template, Calendar] Calendar: October 2026 (3 boxes)
+2306. [template, Calendar] Calendar: November 2026 (3 boxes)
+2307. [template, Calendar] Calendar: December 2026 (3 boxes)
+2308. [template, Calendar] Calendar: January 2027 (3 boxes)
+2309. [template, Calendar] Calendar: February 2027 (3 boxes)
+2310. [template, Calendar] Calendar: March 2027 (3 boxes)
+2311. [template, Calendar] Calendar: April 2027 (3 boxes)
+2312. [template, Calendar] Calendar: May 2027 (3 boxes)
+2313. [template, Calendar] Calendar: June 2027 (3 boxes)
+2314. [template, Calendar] Calendar: July 2027 (3 boxes)
+2315. [template, Calendar] Calendar: August 2027 (3 boxes)
+2316. [template, Calendar] Calendar: September 2027 (3 boxes)
+2317. [template, Calendar] Calendar: October 2027 (3 boxes)
+2318. [template, Calendar] Calendar: November 2027 (3 boxes)
+2319. [template, Calendar] Calendar: December 2027 (3 boxes)
+2320. [template, Calendar] Calendar: January 2028 (3 boxes)
+2321. [template, Calendar] Calendar: February 2028 (3 boxes)
+2322. [template, Calendar] Calendar: March 2028 (3 boxes)
+2323. [template, Calendar] Calendar: April 2028 (3 boxes)
+2324. [template, Calendar] Calendar: May 2028 (3 boxes)
+2325. [template, Calendar] Calendar: June 2028 (3 boxes)
+2326. [template, Calendar] Calendar: July 2028 (3 boxes)
+2327. [template, Calendar] Calendar: August 2028 (3 boxes)
+2328. [template, Calendar] Calendar: September 2028 (3 boxes)
+2329. [template, Calendar] Calendar: October 2028 (3 boxes)
+2330. [template, Calendar] Calendar: November 2028 (3 boxes)
+2331. [template, Calendar] Calendar: December 2028 (3 boxes)
+2332. [template, Vocabulary] Words: Clothes (2 boxes)
+2333. [template, Vocabulary] Copy the words: Clothes (2 boxes)
+2334. [template, Vocabulary] Spelling test: Clothes (2 boxes)
+2335. [template, Vocabulary] Flash cards: Clothes (10 boxes)
+2336. [template, Vocabulary] Words: Sports words (2 boxes)
+2337. [template, Vocabulary] Copy the words: Sports words (2 boxes)
+2338. [template, Vocabulary] Spelling test: Sports words (2 boxes)
+2339. [template, Vocabulary] Flash cards: Sports words (9 boxes)
+2340. [template, Vocabulary] Words: Birds (2 boxes)
+2341. [template, Vocabulary] Copy the words: Birds (2 boxes)
+2342. [template, Vocabulary] Spelling test: Birds (2 boxes)
+2343. [template, Vocabulary] Flash cards: Birds (9 boxes)
+2344. [template, Vocabulary] Words: Insects (2 boxes)
+2345. [template, Vocabulary] Copy the words: Insects (2 boxes)
+2346. [template, Vocabulary] Spelling test: Insects (2 boxes)
+2347. [template, Vocabulary] Flash cards: Insects (8 boxes)
+2348. [template, Vocabulary] Words: Sea animals (2 boxes)
+2349. [template, Vocabulary] Copy the words: Sea animals (2 boxes)
+2350. [template, Vocabulary] Spelling test: Sea animals (2 boxes)
+2351. [template, Vocabulary] Flash cards: Sea animals (9 boxes)
+2352. [template, Vocabulary] Words: Countries (2 boxes)
+2353. [template, Vocabulary] Copy the words: Countries (2 boxes)
+2354. [template, Vocabulary] Spelling test: Countries (2 boxes)
+2355. [template, Vocabulary] Flash cards: Countries (10 boxes)
+2356. [template, Vocabulary] Words: Flowers (2 boxes)
+2357. [template, Vocabulary] Copy the words: Flowers (2 boxes)
+2358. [template, Vocabulary] Spelling test: Flowers (2 boxes)
+2359. [template, Vocabulary] Flash cards: Flowers (8 boxes)
+2360. [template, Vocabulary] Words: Trees (2 boxes)
+2361. [template, Vocabulary] Copy the words: Trees (2 boxes)
+2362. [template, Vocabulary] Spelling test: Trees (2 boxes)
+2363. [template, Vocabulary] Flash cards: Trees (8 boxes)
+2364. [template, Vocabulary] Words: Tools (2 boxes)
+2365. [template, Vocabulary] Copy the words: Tools (2 boxes)
+2366. [template, Vocabulary] Spelling test: Tools (2 boxes)
+2367. [template, Vocabulary] Flash cards: Tools (8 boxes)
+2368. [template, Vocabulary] Words: Furniture (2 boxes)
+2369. [template, Vocabulary] Copy the words: Furniture (2 boxes)
+2370. [template, Vocabulary] Spelling test: Furniture (2 boxes)
+2371. [template, Vocabulary] Flash cards: Furniture (9 boxes)
+2372. [template, Vocabulary] Words: Drinks (2 boxes)
+2373. [template, Vocabulary] Copy the words: Drinks (2 boxes)
+2374. [template, Vocabulary] Spelling test: Drinks (2 boxes)
+2375. [template, Vocabulary] Flash cards: Drinks (8 boxes)
+2376. [template, Vocabulary] Words: Breakfast (2 boxes)
+2377. [template, Vocabulary] Copy the words: Breakfast (2 boxes)
+2378. [template, Vocabulary] Spelling test: Breakfast (2 boxes)
+2379. [template, Vocabulary] Flash cards: Breakfast (9 boxes)
+2380. [template, Vocabulary] Words: Desserts (2 boxes)
+2381. [template, Vocabulary] Copy the words: Desserts (2 boxes)
+2382. [template, Vocabulary] Spelling test: Desserts (2 boxes)
+2383. [template, Vocabulary] Flash cards: Desserts (8 boxes)
+2384. [template, Vocabulary] Words: Verbs (2 boxes)
+2385. [template, Vocabulary] Copy the words: Verbs (2 boxes)
+2386. [template, Vocabulary] Spelling test: Verbs (2 boxes)
+2387. [template, Vocabulary] Flash cards: Verbs (10 boxes)
+2388. [template, Vocabulary] Words: Adjectives (2 boxes)
+2389. [template, Vocabulary] Copy the words: Adjectives (2 boxes)
+2390. [template, Vocabulary] Spelling test: Adjectives (2 boxes)
+2391. [template, Vocabulary] Flash cards: Adjectives (10 boxes)
+2392. [template, Vocabulary] Words: Adverbs (2 boxes)
+2393. [template, Vocabulary] Copy the words: Adverbs (2 boxes)
+2394. [template, Vocabulary] Spelling test: Adverbs (2 boxes)
+2395. [template, Vocabulary] Flash cards: Adverbs (8 boxes)
+2396. [template, Vocabulary] Words: Prepositions (2 boxes)
+2397. [template, Vocabulary] Copy the words: Prepositions (2 boxes)
+2398. [template, Vocabulary] Spelling test: Prepositions (2 boxes)
+2399. [template, Vocabulary] Flash cards: Prepositions (9 boxes)
+2400. [template, Vocabulary] Words: Conjunctions (2 boxes)
+2401. [template, Vocabulary] Copy the words: Conjunctions (2 boxes)
+2402. [template, Vocabulary] Spelling test: Conjunctions (2 boxes)
+2403. [template, Vocabulary] Flash cards: Conjunctions (10 boxes)
+2404. [template, Vocabulary] Words: Homophones (2 boxes)
+2405. [template, Vocabulary] Copy the words: Homophones (2 boxes)
+2406. [template, Vocabulary] Spelling test: Homophones (2 boxes)
+2407. [template, Vocabulary] Flash cards: Homophones (6 boxes)
+2408. [template, Vocabulary] Words: Compound words (2 boxes)
+2409. [template, Vocabulary] Copy the words: Compound words (2 boxes)
+2410. [template, Vocabulary] Spelling test: Compound words (2 boxes)
+2411. [template, Vocabulary] Flash cards: Compound words (7 boxes)
+2412. [template, Vocabulary] Words: Silent letters (2 boxes)
+2413. [template, Vocabulary] Copy the words: Silent letters (2 boxes)
+2414. [template, Vocabulary] Spelling test: Silent letters (2 boxes)
+2415. [template, Vocabulary] Flash cards: Silent letters (9 boxes)
+2416. [template, Vocabulary] Words: Double letters (2 boxes)
+2417. [template, Vocabulary] Copy the words: Double letters (2 boxes)
+2418. [template, Vocabulary] Spelling test: Double letters (2 boxes)
+2419. [template, Vocabulary] Flash cards: Double letters (8 boxes)
+2420. [template, Vocabulary] Words: ing words (2 boxes)
+2421. [template, Vocabulary] Copy the words: ing words (2 boxes)
+2422. [template, Vocabulary] Spelling test: ing words (2 boxes)
+2423. [template, Vocabulary] Flash cards: ing words (8 boxes)
+2424. [template, Vocabulary] Words: Plurals (2 boxes)
+2425. [template, Vocabulary] Copy the words: Plurals (2 boxes)
+2426. [template, Vocabulary] Spelling test: Plurals (2 boxes)
+2427. [template, Vocabulary] Flash cards: Plurals (9 boxes)
+2428. [template, Vocabulary] Words: Pets (2 boxes)
+2429. [template, Vocabulary] Copy the words: Pets (2 boxes)
+2430. [template, Vocabulary] Spelling test: Pets (2 boxes)
+2431. [template, Vocabulary] Flash cards: Pets (8 boxes)
+2432. [template, Vocabulary] Words: Dinosaurs (2 boxes)
+2433. [template, Vocabulary] Copy the words: Dinosaurs (2 boxes)
+2434. [template, Vocabulary] Spelling test: Dinosaurs (2 boxes)
+2435. [template, Vocabulary] Flash cards: Dinosaurs (6 boxes)
+2436. [template, Vocabulary] Words: Space words (2 boxes)
+2437. [template, Vocabulary] Copy the words: Space words (2 boxes)
+2438. [template, Vocabulary] Spelling test: Space words (2 boxes)
+2439. [template, Vocabulary] Flash cards: Space words (9 boxes)
+2440. [template, Vocabulary] Words: Computer words (2 boxes)
+2441. [template, Vocabulary] Copy the words: Computer words (2 boxes)
+2442. [template, Vocabulary] Spelling test: Computer words (2 boxes)
+2443. [template, Vocabulary] Flash cards: Computer words (8 boxes)
+2444. [template, Vocabulary] Words: Desert animals (2 boxes)
+2445. [template, Vocabulary] Copy the words: Desert animals (2 boxes)
+2446. [template, Vocabulary] Spelling test: Desert animals (2 boxes)
+2447. [template, Vocabulary] Flash cards: Desert animals (8 boxes)
+2448. [template, Vocabulary] Words: Weather words (2 boxes)
+2449. [template, Vocabulary] Copy the words: Weather words (2 boxes)
+2450. [template, Vocabulary] Spelling test: Weather words (2 boxes)
+2451. [template, Vocabulary] Flash cards: Weather words (8 boxes)
+2452. [template, Maths] Number bonds to 5 (answers) (2 boxes)
+2453. [template, Maths] Number bonds to 6 (answers) (2 boxes)
+2454. [template, Maths] Number bonds to 7 (answers) (2 boxes)
+2455. [template, Maths] Number bonds to 8 (answers) (2 boxes)
+2456. [template, Maths] Number bonds to 9 (answers) (2 boxes)
+2457. [template, Maths] Number bonds to 10 (answers) (2 boxes)
+2458. [template, Maths] Number bonds to 11 (answers) (2 boxes)
+2459. [template, Maths] Number bonds to 12 (answers) (2 boxes)
+2460. [template, Maths] Number bonds to 13 (answers) (2 boxes)
+2461. [template, Maths] Number bonds to 14 (answers) (2 boxes)
+2462. [template, Maths] Number bonds to 15 (answers) (2 boxes)
+2463. [template, Maths] Number bonds to 16 (answers) (2 boxes)
+2464. [template, Maths] Number bonds to 17 (answers) (2 boxes)
+2465. [template, Maths] Number bonds to 18 (answers) (2 boxes)
+2466. [template, Maths] Number bonds to 19 (answers) (2 boxes)
+2467. [template, Maths] Number bonds to 20 (answers) (2 boxes)
+2468. [template, Maths] Multiplication square 5 x 5 (2 boxes)
+2469. [template, Maths] Multiplication square 6 x 6 (2 boxes)
+2470. [template, Maths] Multiplication square 7 x 7 (2 boxes)
+2471. [template, Maths] Multiplication square 8 x 8 (2 boxes)
+2472. [template, Maths] Multiplication square 9 x 9 (2 boxes)
+2473. [template, Maths] Multiplication square 10 x 10 (2 boxes)
+2474. [template, Maths] Multiplication square 11 x 11 (2 boxes)
+2475. [template, Maths] Multiplication square 12 x 12 (2 boxes)
+2476. [template, Maths and words] Practice sheet: Adding (2 boxes)
+2477. [template, Maths and words] Practice sheet: Taking away (2 boxes)
+2478. [template, Maths and words] Practice sheet: Times (2 boxes)
+2479. [template, Maths and words] Practice sheet: Sharing (division) (2 boxes)
+2480. [template, Maths and words] Practice sheet: Adding and taking away (2 boxes)
+2481. [template, Maths and words] Practice sheet: All four operations (2 boxes)
+2482. [template, Maths and words] Practice sheet: Number bonds (2 boxes)
+2483. [template, Maths and words] Practice sheet: Missing number, adding (2 boxes)
+2484. [template, Maths and words] Practice sheet: Missing number, taking away (2 boxes)
+2485. [template, Maths and words] Practice sheet: Doubles (2 boxes)
+2486. [template, Maths and words] Practice sheet: Halves (2 boxes)
+2487. [template, Maths and words] Practice sheet: Times 10 (2 boxes)
+2488. [template, Maths and words] Practice sheet: Times 100 (2 boxes)
+2489. [template, Maths and words] Practice sheet: Round to the nearest 10 (2 boxes)
+2490. [template, Maths and words] Practice sheet: Round to the nearest 100 (2 boxes)
+2491. [template, Maths and words] Practice sheet: Greater, less or equal (2 boxes)
+2492. [template, Maths and words] Practice sheet: Put in order, smallest first (2 boxes)
+2493. [template, Maths and words] Practice sheet: Place value (hundreds, tens, ones) (2 boxes)
+2494. [template, Maths and words] Practice sheet: Expanded form (345 = 300 + 40 + 5) (2 boxes)
+2495. [template, Maths and words] Practice sheet: Fractions of a number (2 boxes)
+2496. [template, Maths and words] Practice sheet: Square numbers (2 boxes)
+2497. [template, Maths and words] Practice sheet: What comes next? (2 boxes)
+2498. [template, Maths and words] Practice sheet: Mixed times tables (2 boxes)
+2499. [template, Maths and words] Practice sheet: Even or odd (2 boxes)
+2500. [template, Maths and words] Practice sheet: Number before and after (2 boxes)
+2501. [template, Maths and words] Practice sheet: Adding money (2 boxes)
+2502. [template, Maths and words] Practice sheet: Hours to minutes (2 boxes)
+2503. [template, Maths and words] Practice sheet: Unscramble the words (2 boxes)
+2504. [template, Maths and words] Practice sheet: Alphabetical order (2 boxes)
+2505. [template, Maths and words] Practice sheet: Missing letters (2 boxes)
+
+#### More phrase snippets (418)
+
+2506. [snippet, Symbols and arrows] "->"
+2507. [snippet, Symbols and arrows] "<-"
+2508. [snippet, Symbols and arrows] "=>"
+2509. [snippet, Symbols and arrows] "<="
+2510. [snippet, Symbols and arrows] "<->"
+2511. [snippet, Symbols and arrows] "^"
+2512. [snippet, Symbols and arrows] "v"
+2513. [snippet, Symbols and arrows] ">>"
+2514. [snippet, Symbols and arrows] "<<"
+2515. [snippet, Symbols and arrows] "-->"
+2516. [snippet, Symbols and arrows] "[x]"
+2517. [snippet, Symbols and arrows] "[ ]"
+2518. [snippet, Symbols and arrows] "[v]"
+2519. [snippet, Symbols and arrows] "(1)"
+2520. [snippet, Symbols and arrows] "(2)"
+2521. [snippet, Symbols and arrows] "(3)"
+2522. [snippet, Symbols and arrows] "#1"
+2523. [snippet, Symbols and arrows] "+/-"
+2524. [snippet, Symbols and arrows] "~"
+2525. [snippet, Symbols and arrows] "..."
+2526. [snippet, Symbols and arrows] "* * *"
+2527. [snippet, Symbols and arrows] "(c)"
+2528. [snippet, Symbols and arrows] "(TM)"
+2529. [snippet, Symbols and arrows] "&"
+2530. [snippet, Symbols and arrows] "@"
+2531. [snippet, Symbols and arrows] "%"
+2532. [snippet, Symbols and arrows] "$"
+2533. [snippet, Symbols and arrows] "#"
+2534. [snippet, Symbols and arrows] "+"
+2535. [snippet, Symbols and arrows] "="
+2536. [snippet, Symbols and arrows] "1/2"
+2537. [snippet, Symbols and arrows] "1/4"
+2538. [snippet, Symbols and arrows] "3/4"
+2539. [snippet, Symbols and arrows] "No."
+2540. [snippet, Symbols and arrows] "x2"
+2541. [snippet, Symbols and arrows] "x3"
+2542. [snippet, Symbols and arrows] "!!"
+2543. [snippet, Symbols and arrows] "?!"
+2544. [snippet, Symbols and arrows] ":-)"
+2545. [snippet, Symbols and arrows] ";-)"
+2546. [snippet, Weather] "Sunny"
+2547. [snippet, Weather] "Partly cloudy"
+2548. [snippet, Weather] "Cloudy"
+2549. [snippet, Weather] "Rainy"
+2550. [snippet, Weather] "Windy"
+2551. [snippet, Weather] "Stormy"
+2552. [snippet, Weather] "Foggy"
+2553. [snippet, Weather] "Hot and humid"
+2554. [snippet, Weather] "Sandstorm"
+2555. [snippet, Weather] "Cool breeze"
+2556. [snippet, Weather] "Today it is"
+2557. [snippet, Weather] "Temperature:"
+2558. [snippet, Weather] "Wear a hat!"
+2559. [snippet, Weather] "Take an umbrella"
+2560. [snippet, Weather] "Stay cool"
+2561. [snippet, Weather] "Drink water"
+2562. [snippet, Weather] "Clear skies"
+2563. [snippet, Weather] "Thunder and lightning"
+2564. [snippet, Weather] "A lovely day"
+2565. [snippet, Weather] "Weather report"
+2566. [snippet, Classroom] "Eyes on me."
+2567. [snippet, Classroom] "Hands up to speak."
+2568. [snippet, Classroom] "Line up quietly."
+2569. [snippet, Classroom] "Tidy your table."
+2570. [snippet, Classroom] "Pens down."
+2571. [snippet, Classroom] "Turn to page"
+2572. [snippet, Classroom] "Work with a partner."
+2573. [snippet, Classroom] "Group work"
+2574. [snippet, Classroom] "Silent reading"
+2575. [snippet, Classroom] "Show me on your whiteboard."
+2576. [snippet, Classroom] "Check your work."
+2577. [snippet, Classroom] "Finished? Read a book."
+2578. [snippet, Classroom] "Ask three before me."
+2579. [snippet, Classroom] "Do now:"
+2580. [snippet, Classroom] "Learning objective:"
+2581. [snippet, Classroom] "Success criteria:"
+2582. [snippet, Classroom] "Key words:"
+2583. [snippet, Classroom] "Starter"
+2584. [snippet, Classroom] "Plenary"
+2585. [snippet, Classroom] "Exit ticket"
+2586. [snippet, Classroom] "Homework due:"
+2587. [snippet, Classroom] "Bring your PE kit."
+2588. [snippet, Classroom] "Library day"
+2589. [snippet, Classroom] "Well done, everyone!"
+2590. [snippet, Classroom] "Star of the day"
+2591. [snippet, Classroom] "Helper of the day"
+2592. [snippet, Classroom] "Quiet corner"
+2593. [snippet, Classroom] "Book corner"
+2594. [snippet, Classroom] "Maths corner"
+2595. [snippet, Classroom] "Lost property"
+2596. [snippet, Sports] "Go team!"
+2597. [snippet, Sports] "Game on!"
+2598. [snippet, Sports] "Good game!"
+2599. [snippet, Sports] "Personal best!"
+2600. [snippet, Sports] "Never give up."
+2601. [snippet, Sports] "Team spirit"
+2602. [snippet, Sports] "Warm up first."
+2603. [snippet, Sports] "Stay hydrated."
+2604. [snippet, Sports] "Training day"
+2605. [snippet, Sports] "Match day"
+2606. [snippet, Sports] "Final score:"
+2607. [snippet, Sports] "Player of the match"
+2608. [snippet, Sports] "MVP"
+2609. [snippet, Sports] "Champions!"
+2610. [snippet, Sports] "Ready, set, go!"
+2611. [snippet, Sports] "Finish line"
+2612. [snippet, Sports] "Half time"
+2613. [snippet, Sports] "Full time"
+2614. [snippet, Sports] "Extra time"
+2615. [snippet, Sports] "Penalties"
+2616. [snippet, Travel] "Bon voyage!"
+2617. [snippet, Travel] "Safe travels!"
+2618. [snippet, Travel] "Wish you were here."
+2619. [snippet, Travel] "Greetings from"
+2620. [snippet, Travel] "Passport:"
+2621. [snippet, Travel] "Flight:"
+2622. [snippet, Travel] "Gate:"
+2623. [snippet, Travel] "Seat:"
+2624. [snippet, Travel] "Hotel:"
+2625. [snippet, Travel] "Check-in:"
+2626. [snippet, Travel] "Check-out:"
+2627. [snippet, Travel] "Booking ref:"
+2628. [snippet, Travel] "Itinerary"
+2629. [snippet, Travel] "Packing list"
+2630. [snippet, Travel] "Adventure awaits!"
+2631. [snippet, Travel] "Home sweet home."
+2632. [snippet, Travel] "Road trip!"
+2633. [snippet, Travel] "Holiday mode"
+2634. [snippet, Travel] "Out exploring"
+2635. [snippet, Travel] "Souvenirs"
+2636. [snippet, Birthday messages] "Hope your day is as special as you are."
+2637. [snippet, Birthday messages] "Another trip around the sun!"
+2638. [snippet, Birthday messages] "Have a fantastic birthday!"
+2639. [snippet, Birthday messages] "Wishing you joy on your birthday."
+2640. [snippet, Birthday messages] "Happy birthday to my best friend."
+2641. [snippet, Birthday messages] "Cheers to another year!"
+2642. [snippet, Birthday messages] "Eat cake, it is your birthday!"
+2643. [snippet, Birthday messages] "You are one in a million."
+2644. [snippet, Birthday messages] "Have the best day ever!"
+2645. [snippet, Birthday messages] "Sending birthday hugs."
+2646. [snippet, Birthday messages] "Happy 1st birthday!"
+2647. [snippet, Birthday messages] "Happy 5th birthday!"
+2648. [snippet, Birthday messages] "Happy 10th birthday!"
+2649. [snippet, Birthday messages] "Happy 18th birthday!"
+2650. [snippet, Birthday messages] "Happy 21st birthday!"
+2651. [snippet, Birthday messages] "Happy 30th birthday!"
+2652. [snippet, Birthday messages] "Happy 40th birthday!"
+2653. [snippet, Birthday messages] "Happy 50th birthday!"
+2654. [snippet, Birthday messages] "Happy 60th birthday!"
+2655. [snippet, Birthday messages] "Happy 70th birthday!"
+2656. [snippet, Birthday messages] "Happy 80th birthday!"
+2657. [snippet, Birthday messages] "Older and wiser!"
+2658. [snippet, Birthday messages] "Make a wish and blow!"
+2659. [snippet, Birthday messages] "Party time!"
+2660. [snippet, Birthday messages] "Birthday boy"
+2661. [snippet, Birthday messages] "Birthday girl"
+2662. [snippet, Wedding] "Congratulations on your wedding!"
+2663. [snippet, Wedding] "Wishing you a lifetime of happiness."
+2664. [snippet, Wedding] "Mr and Mrs"
+2665. [snippet, Wedding] "Just married"
+2666. [snippet, Wedding] "Two hearts, one love."
+2667. [snippet, Wedding] "Here's to love and laughter."
+2668. [snippet, Wedding] "Mabrook!"
+2669. [snippet, Wedding] "Alf mabrook!"
+2670. [snippet, Wedding] "With love on your wedding day"
+2671. [snippet, Wedding] "Best wishes to the happy couple."
+2672. [snippet, Wedding] "Save the date"
+2673. [snippet, Wedding] "You are invited"
+2674. [snippet, Wedding] "Bride"
+2675. [snippet, Wedding] "Groom"
+2676. [snippet, Wedding] "Our wedding"
+2677. [snippet, Condolence] "With deepest sympathy."
+2678. [snippet, Condolence] "Thinking of you at this difficult time."
+2679. [snippet, Condolence] "Sorry for your loss."
+2680. [snippet, Condolence] "In loving memory"
+2681. [snippet, Condolence] "Forever in our hearts."
+2682. [snippet, Condolence] "Sending love and strength."
+2683. [snippet, Condolence] "Gone but never forgotten."
+2684. [snippet, Condolence] "May they rest in peace."
+2685. [snippet, Condolence] "Inna lillahi wa inna ilayhi rajiun."
+2686. [snippet, Condolence] "Allah yerhamo."
+2687. [snippet, Condolence] "With heartfelt condolences."
+2688. [snippet, Condolence] "Here for you, always."
+2689. [snippet, Ramadan and Eid] "Ramadan Mubarak!"
+2690. [snippet, Ramadan and Eid] "Ramadan Kareem"
+2691. [snippet, Ramadan and Eid] "Iftar time!"
+2692. [snippet, Ramadan and Eid] "Suhoor"
+2693. [snippet, Ramadan and Eid] "Taraweeh"
+2694. [snippet, Ramadan and Eid] "Laylat al-Qadr"
+2695. [snippet, Ramadan and Eid] "Eid Mubarak to you and your family."
+2696. [snippet, Ramadan and Eid] "Taqabbal Allahu minna wa minkum."
+2697. [snippet, Ramadan and Eid] "Eidiya"
+2698. [snippet, Ramadan and Eid] "Eid prayer"
+2699. [snippet, Ramadan and Eid] "Happy Eid!"
+2700. [snippet, Ramadan and Eid] "Blessed Eid!"
+2701. [snippet, Ramadan and Eid] "Eid al-Fitr"
+2702. [snippet, Ramadan and Eid] "Eid al-Adha"
+2703. [snippet, Ramadan and Eid] "Hajj Mabroor"
+2704. [snippet, Ramadan and Eid] "Umrah Mabroora"
+2705. [snippet, Ramadan and Eid] "Welcome, Ramadan"
+2706. [snippet, Ramadan and Eid] "Fasting today"
+2707. [snippet, Ramadan and Eid] "Zakat"
+2708. [snippet, Ramadan and Eid] "Sadaqah"
+2709. [snippet, Praise for kids] "You did it!"
+2710. [snippet, Praise for kids] "Super star!"
+2711. [snippet, Praise for kids] "Awesome effort!"
+2712. [snippet, Praise for kids] "You worked so hard!"
+2713. [snippet, Praise for kids] "So proud of you!"
+2714. [snippet, Praise for kids] "Brilliant!"
+2715. [snippet, Praise for kids] "Fantastic job!"
+2716. [snippet, Praise for kids] "You are a great helper."
+2717. [snippet, Praise for kids] "Great sharing!"
+2718. [snippet, Praise for kids] "Lovely listening!"
+2719. [snippet, Praise for kids] "Amazing reading!"
+2720. [snippet, Praise for kids] "Wonderful writing!"
+2721. [snippet, Praise for kids] "Maths master!"
+2722. [snippet, Praise for kids] "Kind heart award"
+2723. [snippet, Praise for kids] "Tidy-up champion"
+2724. [snippet, Praise for kids] "Best try ever!"
+2725. [snippet, Praise for kids] "You never gave up!"
+2726. [snippet, Praise for kids] "What a great idea!"
+2727. [snippet, Praise for kids] "Beautiful colouring!"
+2728. [snippet, Praise for kids] "You were so brave!"
+2729. [snippet, Praise for kids] "Gold star!"
+2730. [snippet, Praise for kids] "High five!"
+2731. [snippet, Praise for kids] "Keep shining!"
+2732. [snippet, Praise for kids] "You make us smile!"
+2733. [snippet, Praise for kids] "Top work!"
+2734. [snippet, Garden labels] "Tomatoes"
+2735. [snippet, Garden labels] "Cucumbers"
+2736. [snippet, Garden labels] "Peppers"
+2737. [snippet, Garden labels] "Chillies"
+2738. [snippet, Garden labels] "Lettuce"
+2739. [snippet, Garden labels] "Spinach"
+2740. [snippet, Garden labels] "Carrots"
+2741. [snippet, Garden labels] "Radishes"
+2742. [snippet, Garden labels] "Beans"
+2743. [snippet, Garden labels] "Peas"
+2744. [snippet, Garden labels] "Courgettes"
+2745. [snippet, Garden labels] "Aubergines"
+2746. [snippet, Garden labels] "Okra"
+2747. [snippet, Garden labels] "Strawberries"
+2748. [snippet, Garden labels] "Basil"
+2749. [snippet, Garden labels] "Mint"
+2750. [snippet, Garden labels] "Parsley"
+2751. [snippet, Garden labels] "Coriander"
+2752. [snippet, Garden labels] "Rosemary"
+2753. [snippet, Garden labels] "Lavender"
+2754. [snippet, Garden labels] "Roses"
+2755. [snippet, Garden labels] "Jasmine"
+2756. [snippet, Garden labels] "Bougainvillea"
+2757. [snippet, Garden labels] "Sunflowers"
+2758. [snippet, Garden labels] "Marigolds"
+2759. [snippet, Garden labels] "Aloe vera"
+2760. [snippet, Garden labels] "Lemon tree"
+2761. [snippet, Garden labels] "Date palm"
+2762. [snippet, Garden labels] "Compost"
+2763. [snippet, Garden labels] "Seedlings"
+2764. [snippet, Workshop labels] "Screws"
+2765. [snippet, Workshop labels] "Nails"
+2766. [snippet, Workshop labels] "Bolts"
+2767. [snippet, Workshop labels] "Nuts"
+2768. [snippet, Workshop labels] "Washers"
+2769. [snippet, Workshop labels] "Wall plugs"
+2770. [snippet, Workshop labels] "Hinges"
+2771. [snippet, Workshop labels] "Brackets"
+2772. [snippet, Workshop labels] "Drill bits"
+2773. [snippet, Workshop labels] "Sandpaper"
+2774. [snippet, Workshop labels] "Paint brushes"
+2775. [snippet, Workshop labels] "Rollers"
+2776. [snippet, Workshop labels] "Tape"
+2777. [snippet, Workshop labels] "Cable ties"
+2778. [snippet, Workshop labels] "Fuses"
+2779. [snippet, Workshop labels] "Extension leads"
+2780. [snippet, Workshop labels] "Spare keys"
+2781. [snippet, Workshop labels] "Glue gun"
+2782. [snippet, Workshop labels] "Safety glasses"
+2783. [snippet, Workshop labels] "Gloves"
+2784. [snippet, Workshop labels] "Measuring tape"
+2785. [snippet, Workshop labels] "Spirit level"
+2786. [snippet, Workshop labels] "Pliers"
+2787. [snippet, Workshop labels] "Spanners"
+2788. [snippet, Workshop labels] "Screwdrivers"
+2789. [snippet, Office labels] "In tray"
+2790. [snippet, Office labels] "Out tray"
+2791. [snippet, Office labels] "To file"
+2792. [snippet, Office labels] "To sign"
+2793. [snippet, Office labels] "Urgent"
+2794. [snippet, Office labels] "Invoices"
+2795. [snippet, Office labels] "Receipts"
+2796. [snippet, Office labels] "Contracts"
+2797. [snippet, Office labels] "Personal"
+2798. [snippet, Office labels] "Projects"
+2799. [snippet, Office labels] "Ideas"
+2800. [snippet, Office labels] "Archive"
+2801. [snippet, Office labels] "Stationery"
+2802. [snippet, Office labels] "Printer paper"
+2803. [snippet, Office labels] "Envelopes"
+2804. [snippet, Office labels] "Stamps"
+2805. [snippet, Office labels] "Ink"
+2806. [snippet, Office labels] "Notebooks"
+2807. [snippet, Office labels] "Chargers"
+2808. [snippet, Office labels] "Keep"
+2809. [snippet, Health reminders] "Take your medicine."
+2810. [snippet, Health reminders] "Drink a glass of water."
+2811. [snippet, Health reminders] "Time to stretch."
+2812. [snippet, Health reminders] "Go for a walk."
+2813. [snippet, Health reminders] "Eat a fruit."
+2814. [snippet, Health reminders] "Wash your hands."
+2815. [snippet, Health reminders] "Brush your teeth."
+2816. [snippet, Health reminders] "Lights out at"
+2817. [snippet, Health reminders] "Breathe in, breathe out."
+2818. [snippet, Health reminders] "Rest your eyes."
+2819. [snippet, Health reminders] "Stand up and move."
+2820. [snippet, Health reminders] "Vitamins"
+2821. [snippet, Health reminders] "Doctor at"
+2822. [snippet, Health reminders] "Dentist at"
+2823. [snippet, Health reminders] "Refill prescription"
+2824. [snippet, Health reminders] "Sleep well."
+2825. [snippet, Health reminders] "Sun cream!"
+2826. [snippet, Health reminders] "Check your posture."
+2827. [snippet, Health reminders] "Take a break."
+2828. [snippet, Health reminders] "Be kind to yourself."
+2829. [snippet, Thank-you lines] "Thank you for your kindness."
+2830. [snippet, Thank-you lines] "Thank you for your help."
+2831. [snippet, Thank-you lines] "Thank you for the lovely gift."
+2832. [snippet, Thank-you lines] "Thank you for being there."
+2833. [snippet, Thank-you lines] "Thank you for a wonderful year."
+2834. [snippet, Thank-you lines] "Thank you for teaching me."
+2835. [snippet, Thank-you lines] "Thanks a million!"
+2836. [snippet, Thank-you lines] "Shukran!"
+2837. [snippet, Thank-you lines] "Shukran jazeelan."
+2838. [snippet, Thank-you lines] "Jazakallah khair."
+2839. [snippet, Thank-you lines] "With grateful thanks,"
+2840. [snippet, Thank-you lines] "You made my day."
+2841. [snippet, Thank-you lines] "I could not have done it without you."
+2842. [snippet, Thank-you lines] "Thanks for the memories."
+2843. [snippet, Thank-you lines] "Much appreciated."
+2844. [snippet, Thank-you lines] "Thank you, doctor."
+2845. [snippet, Thank-you lines] "Thank you, nurse."
+2846. [snippet, Thank-you lines] "Thank you, coach."
+2847. [snippet, Thank-you lines] "Thank you for coming."
+2848. [snippet, Thank-you lines] "Thank you for the flowers."
+2849. [snippet, Thank-you lines] "Thank you for dinner."
+2850. [snippet, Thank-you lines] "Thank you for listening."
+2851. [snippet, Thank-you lines] "Thank you, neighbour."
+2852. [snippet, Thank-you lines] "Thank you for your hospitality."
+2853. [snippet, Thank-you lines] "Thanks for everything!"
+2854. [snippet, Study motivation] "Study now, shine later."
+2855. [snippet, Study motivation] "One page at a time."
+2856. [snippet, Study motivation] "Focus mode on."
+2857. [snippet, Study motivation] "Practice, practice, practice."
+2858. [snippet, Study motivation] "You are closer than you think."
+2859. [snippet, Study motivation] "Do it for future you."
+2860. [snippet, Study motivation] "Mistakes mean learning."
+2861. [snippet, Study motivation] "Keep calm and revise."
+2862. [snippet, Study motivation] "Small steps add up."
+2863. [snippet, Study motivation] "Dream it, plan it, do it."
+2864. [snippet, Study motivation] "Exams are just a chapter."
+2865. [snippet, Study motivation] "Breaks help you learn."
+2866. [snippet, Study motivation] "Ask for help."
+2867. [snippet, Study motivation] "Read it, write it, say it."
+2868. [snippet, Study motivation] "Today's goal:"
+2869. [snippet, Study motivation] "Pomodoro: 25 minutes"
+2870. [snippet, Study motivation] "Revision timetable"
+2871. [snippet, Study motivation] "Formula sheet"
+2872. [snippet, Study motivation] "Key facts"
+2873. [snippet, Study motivation] "You've got this."
+2874. [snippet, Everyday Arabic (in English letters)] "Bismillah"
+2875. [snippet, Everyday Arabic (in English letters)] "Alhamdulillah"
+2876. [snippet, Everyday Arabic (in English letters)] "Mashallah"
+2877. [snippet, Everyday Arabic (in English letters)] "Inshallah"
+2878. [snippet, Everyday Arabic (in English letters)] "Subhanallah"
+2879. [snippet, Everyday Arabic (in English letters)] "Allahu akbar"
+2880. [snippet, Everyday Arabic (in English letters)] "Astaghfirullah"
+2881. [snippet, Everyday Arabic (in English letters)] "Jazakallah khair"
+2882. [snippet, Everyday Arabic (in English letters)] "Barakallahu feek"
+2883. [snippet, Everyday Arabic (in English letters)] "Ahlan wa sahlan"
+2884. [snippet, Everyday Arabic (in English letters)] "Marhaba"
+2885. [snippet, Everyday Arabic (in English letters)] "Sabah al-khair"
+2886. [snippet, Everyday Arabic (in English letters)] "Masa al-khair"
+2887. [snippet, Everyday Arabic (in English letters)] "Tisbah ala khair"
+2888. [snippet, Everyday Arabic (in English letters)] "Shukran"
+2889. [snippet, Everyday Arabic (in English letters)] "Afwan"
+2890. [snippet, Everyday Arabic (in English letters)] "Yalla!"
+2891. [snippet, Everyday Arabic (in English letters)] "Habibi"
+2892. [snippet, Everyday Arabic (in English letters)] "Habibti"
+2893. [snippet, Everyday Arabic (in English letters)] "Ma'a salama"
+2894. [snippet, World proverbs] "Fall seven times, stand up eight. (Japan)"
+2895. [snippet, World proverbs] "The best time to plant a tree was twenty years ago. (China)"
+2896. [snippet, World proverbs] "If you want to go fast, go alone; if you want to go far, go together. (Africa)"
+2897. [snippet, World proverbs] "Patience is the key to relief. (Arabic)"
+2898. [snippet, World proverbs] "Trust in God, but tie your camel. (Arabic)"
+2899. [snippet, World proverbs] "A book is a garden carried in a pocket. (Arabic)"
+2900. [snippet, World proverbs] "Little by little, the bird builds its nest. (France)"
+2901. [snippet, World proverbs] "No one is too old to learn. (Germany)"
+2902. [snippet, World proverbs] "He who asks is a fool for five minutes. (China)"
+2903. [snippet, World proverbs] "Many small streams make a river. (Italy)"
+2904. [snippet, World proverbs] "Smooth seas do not make skilful sailors. (Africa)"
+2905. [snippet, World proverbs] "A friend is known in time of need. (Arabic)"
+2906. [snippet, World proverbs] "The eye sees, the hand reaches. (Arabic)"
+2907. [snippet, World proverbs] "Knowledge is a treasure. (Arabic)"
+2908. [snippet, World proverbs] "After hardship comes ease. (Arabic)"
+2909. [snippet, World proverbs] "Words are wind, deeds are rocks."
+2910. [snippet, World proverbs] "Every journey starts with a step."
+2911. [snippet, World proverbs] "Where there is no wind, row."
+2912. [snippet, World proverbs] "Drop by drop, the lake fills."
+2913. [snippet, World proverbs] "A tree is known by its fruit."
+2914. [snippet, World proverbs] "The sun will rise again."
+2915. [snippet, World proverbs] "Learn from the cradle to the grave."
+2916. [snippet, World proverbs] "Seek knowledge, even as far as China."
+2917. [snippet, World proverbs] "Good neighbours are a blessing."
+2918. [snippet, World proverbs] "Sweet words open iron doors."
+2919. [snippet, World proverbs] "A smile costs nothing."
+2920. [snippet, World proverbs] "He who plants kindness gathers love."
+2921. [snippet, World proverbs] "Hurry is from the devil, patience from God."
+2922. [snippet, World proverbs] "Better a diamond with a flaw than a pebble without."
+2923. [snippet, World proverbs] "The tongue has no bones but breaks hearts."
+
+#### More date and time formats (12)
+
+Examples are for 5 March 2026, 14:07.
+
+2924. [date format] dd-MM-yyyy (e.g. "05-03-2026")
+2925. [date format] MM-dd-yyyy (e.g. "03-05-2026")
+2926. [date format] d/M (e.g. "5/3")
+2927. [date format] M/d (e.g. "3/5")
+2928. [date format] dd/MM (e.g. "05/03")
+2929. [date format] MMM yy (e.g. "Mar 26")
+2930. [date format] yy-MM-dd (e.g. "26-03-05")
+2931. [date format] h a (e.g. "2 pm")
+2932. [date format] HH:mm EEEE (e.g. "14:07 Thursday")
+2933. [date format] d MMMM, EEEE (e.g. "5 March, Thursday")
+2934. [date format] Week w of yyyy (e.g. "Week 10 of 2026")
+2935. [date format] EEEE d/M (e.g. "Thursday 5/3")
+
+#### More pen presets (46)
+
+2936. [pen] Pilot G2 0.38 Blue: 0.38 mm, Gel, extra fine
+2937. [pen] Pilot G2 0.7 Purple: 0.7 mm, Gel
+2938. [pen] Pilot G2 0.7 Pink: 0.7 mm, Gel
+2939. [pen] Pilot G2 0.7 Orange: 0.7 mm, Gel
+2940. [pen] Pilot Juice Up 0.4 Black: 0.4 mm, Gel, fine
+2941. [pen] Pilot FriXion 0.5 Green: 0.5 mm, Erasable with heat
+2942. [pen] Pilot FriXion 0.7 Purple: 0.7 mm, Erasable with heat
+2943. [pen] Pilot Varsity fountain Black: 0.6 mm, Disposable fountain pen; slow speed
+2944. [pen] Pilot Parallel 3.8: 3.8 mm, Calligraphy nib; line width depends on direction
+2945. [pen] Uni-ball Signo 0.38 Blue: 0.38 mm, Gel, fine
+2946. [pen] Uni-ball Signo Broad White: 1 mm, For dark card
+2947. [pen] Uni-ball Vision Elite Black: 0.5 mm, Liquid ink
+2948. [pen] Uni Jetstream 0.5 Red: 0.5 mm, Hybrid ink
+2949. [pen] Uni Pin 0.05 Black: 0.05 mm, Hair line; slow down
+2950. [pen] Uni Pin 0.8 Black: 0.8 mm, Fineliner, bold
+2951. [pen] Sakura Pigma Micron 02: 0.3 mm, Archival fineliner
+2952. [pen] Sakura Pigma Micron 03 Blue: 0.35 mm, Archival fineliner
+2953. [pen] Sakura Pigma Micron 05 Green: 0.45 mm, Archival fineliner
+2954. [pen] Sakura Pigma Micron 05 Purple: 0.45 mm, Archival fineliner
+2955. [pen] Sakura Pigma Micron 05 Orange: 0.45 mm, Archival fineliner
+2956. [pen] Sakura Gelly Roll 08 Black: 0.4 mm, Gel
+2957. [pen] Sakura Gelly Roll Stardust Gold: 0.5 mm, Glitter gel, for dark card
+2958. [pen] Sakura Gelly Roll Souffle Pink: 0.6 mm, Opaque, raised line
+2959. [pen] Staedtler triplus 0.3 Dark green: 0.3 mm, Fineliner
+2960. [pen] Staedtler triplus 0.3 Grey: 0.3 mm, Fineliner
+2961. [pen] Stabilo point 88 Grey: 0.4 mm, Fineliner
+2962. [pen] Stabilo point 88 Dark blue: 0.4 mm, Fineliner
+2963. [pen] Faber-Castell Pitt XS Black: 0.1 mm, India ink fineliner
+2964. [pen] Faber-Castell Pitt S Sepia: 0.3 mm, India ink fineliner
+2965. [pen] Copic Multiliner 0.05: 0.05 mm, Fineliner
+2966. [pen] Copic Multiliner 0.1: 0.1 mm, Fineliner
+2967. [pen] Copic Multiliner 0.5: 0.5 mm, Fineliner
+2968. [pen] Pentel EnerGel 0.5 Red: 0.5 mm, Gel, fast drying
+2969. [pen] Pentel EnerGel 0.5 Blue: 0.5 mm, Gel, fast drying
+2970. [pen] Tombow Fudenosuke Soft Black: 1 mm, Soft brush tip; keep the lift high
+2971. [pen] Zebra Sarasa 0.5 Green: 0.5 mm, Gel
+2972. [pen] Zebra Mildliner Pink: 3 mm, Soft highlighter; for fills
+2973. [pen] Muji hexagonal 0.38 Red: 0.38 mm, Gel
+2974. [pen] Fountain pen, medium nib, blue ink: 0.7 mm, Slow speed; let it dry
+2975. [pen] Molotow One4All 1 mm White: 1 mm, Paint marker for dark card
+2976. [pen] Artline 200 0.4 Black: 0.4 mm, Fineliner
+2977. [pen] Artline 200 0.4 Blue: 0.4 mm, Fineliner
+2978. [pen] Graphite pencil 2B: 0.6 mm, Soft and dark; press harder
+2979. [pen] Graphite pencil 4H: 0.4 mm, Hard and light; for guide lines
+2980. [pen] Silver gel pen 0.8: 0.8 mm, For dark card
+2981. [pen] Gold paint marker 0.7: 0.7 mm, For dark card
+
+#### More paper presets (37)
+
+2982. [paper, Square] Square 70: 70 x 70 mm, portrait or landscape
+2983. [paper, Square] Square 90: 90 x 90 mm, portrait or landscape
+2984. [paper, Square] Square 110: 110 x 110 mm, portrait or landscape
+2985. [paper, Square] Square 130: 130 x 130 mm, portrait or landscape
+2986. [paper, Square] Square 160: 160 x 160 mm, portrait or landscape
+2987. [paper, Square] Square 170: 170 x 170 mm, portrait or landscape
+2988. [paper, Square] Square 190: 190 x 190 mm, portrait or landscape
+2989. [paper, Cards] Postcard 6x9 in: 152 x 229 mm, portrait
+2990. [paper, Cards] Card 120 x 170: 120 x 170 mm, portrait or landscape
+2991. [paper, Cards] Card 150 x 200: 150 x 200 mm, portrait or landscape
+2992. [paper, Cards] Tent card face 100 x 210: 100 x 210 mm, portrait or landscape
+2993. [paper, Cards] Menu card 100 x 280: 100 x 280 mm, portrait
+2994. [paper, ISO] Half A4 long 105 x 297: 105 x 297 mm, portrait
+2995. [paper, ISO] A4 strip 70 x 297: 70 x 297 mm, portrait
+2996. [paper, Small] Bookmark 60 x 200: 60 x 200 mm, portrait or landscape
+2997. [paper, Small] Bookmark 45 x 160: 45 x 160 mm, portrait or landscape
+2998. [paper, Small] Ticket 70 x 150: 70 x 150 mm, portrait or landscape
+2999. [paper, Small] Ticket 55 x 140: 55 x 140 mm, portrait or landscape
+3000. [paper, Small] Coupon 75 x 185: 75 x 185 mm, portrait or landscape
+3001. [paper, Small] Wine label 90 x 120: 90 x 120 mm, portrait or landscape
+3002. [paper, Small] Jar label 60 x 100: 60 x 100 mm, portrait or landscape
+3003. [paper, Small] Hang tag 50 x 100: 50 x 100 mm, portrait or landscape
+3004. [paper, Envelopes] Seed envelope 70 x 95: 70 x 95 mm, portrait or landscape
+3005. [paper, Envelopes] Coin envelope 57 x 89: 57 x 89 mm, portrait or landscape
+3006. [paper, Envelopes] Square envelope 120: 120 x 120 mm, portrait or landscape
+3007. [paper, Envelopes] Envelope 130 x 180: 130 x 180 mm, portrait or landscape
+3008. [paper, Envelopes] Square envelope 160: 160 x 160 mm, portrait or landscape
+3009. [paper, Envelopes] Square envelope 190: 190 x 190 mm, portrait or landscape
+3010. [paper, Small] Shipping label 100 x 150: 100 x 150 mm, portrait or landscape
+3011. [paper, Notebooks] Weekly planner page 95 x 188: 95 x 188 mm, portrait or landscape
+3012. [paper, Notebooks] Field journal 120 x 180: 120 x 180 mm, portrait or landscape
+3013. [paper, Notebooks] Stationery 140 x 200: 140 x 200 mm, portrait or landscape
+3014. [paper, Notebooks] Stationery 160 x 230: 160 x 230 mm, portrait
+3015. [paper, Notebooks] Letter paper 170 x 250: 170 x 250 mm, portrait
+3016. [paper, ISO] Certificate 200 x 280: 200 x 280 mm, portrait
+3017. [paper, ISO] Mini poster 180 x 250: 180 x 250 mm, portrait
+3018. [paper, Cards] Recipe card 100 x 150: 100 x 150 mm, portrait or landscape
+
+#### More on-screen guide lines (52)
+
+Includes four new kinds the page now draws: hex grids, circles and spokes, margin boxes and calligraphy slant lines.
+
+3019. [guide] Hex grid, 5 mm
+3020. [guide] Hex grid, 8 mm
+3021. [guide] Hex grid, 10 mm
+3022. [guide] Hex grid, 15 mm
+3023. [guide] Hex grid, 20 mm
+3024. [guide] Hex grid, 25 mm
+3025. [guide] Circles every 5 mm
+3026. [guide] Circles every 10 mm
+3027. [guide] Circles and spokes, 10 mm / 15 deg
+3028. [guide] Circles and spokes, 10 mm / 30 deg
+3029. [guide] Circles and spokes, 20 mm / 45 deg
+3030. [guide] Circles and spokes, 5 mm / 10 deg
+3031. [guide] Margin box, 5 mm
+3032. [guide] Margin box, 10 mm
+3033. [guide] Margin box, 15 mm
+3034. [guide] Margin box, 20 mm
+3035. [guide] Margin box, 25 mm
+3036. [guide] Slant lines 55 deg, 5 mm
+3037. [guide] Slant lines 55 deg, 8 mm
+3038. [guide] Slant lines 55 deg, 10 mm
+3039. [guide] Slant lines 65 deg, 10 mm
+3040. [guide] Slant lines 75 deg, 15 mm
+3041. [guide] Slant lines 45 deg, 10 mm
+3042. [guide] Ruled, 4.5 mm (tiny)
+3043. [guide] Ruled, 13 mm
+3044. [guide] Ruled, 20 mm (posters)
+3045. [guide] Ruled, 25 mm (big letters)
+3046. [guide] Ruled with 15 mm margin
+3047. [guide] Ruled with 50 mm margin
+3048. [guide] Graph, 2.5 mm
+3049. [guide] Graph, 6 mm
+3050. [guide] Graph, 7 mm
+3051. [guide] Dot grid, 6 mm
+3052. [guide] Dot grid, 12 mm
+3053. [guide] Dot grid, 15 mm
+3054. [guide] Isometric, 4 mm
+3055. [guide] Isometric, 6 mm
+3056. [guide] Isometric, 12 mm
+3057. [guide] Handwriting, 3.5 mm x-height
+3058. [guide] Handwriting, 4.5 mm x-height
+3059. [guide] Handwriting, 12 mm x-height
+3060. [guide] Music staves, wide gaps
+3061. [guide] Seven columns
+3062. [guide] Eight columns
+3063. [guide] Label sheet 2 x 9
+3064. [guide] Label sheet 3 x 5
+3065. [guide] Label sheet 4 x 8
+3066. [guide] Label sheet 5 x 10
+3067. [guide] Strips 1 x 6
+3068. [guide] Label sheet 6 x 10
+3069. [guide] Fold at a quarter (74 mm)
+3070. [guide] Fold at three quarters (223 mm)
+
+#### More mail-merge sample lists (32)
+
+3071. [merge list] Hours 00 to 23: 24 rows (00:00, 01:00, 02:00, ...)
+3072. [merge list] Minutes 00 to 55 by 5: 12 rows (:00, :05, :10, ...)
+3073. [merge list] Even numbers 2 to 40: 20 rows (2, 4, 6, ...)
+3074. [merge list] Odd numbers 1 to 39: 20 rows (1, 3, 5, ...)
+3075. [merge list] Multiples of 5 to 100: 20 rows (5, 10, 15, ...)
+3076. [merge list] Multiples of 10 to 200: 20 rows (10, 20, 30, ...)
+3077. [merge list] Roman numerals I to XII: 12 rows (I, II, III, ...)
+3078. [merge list] Ordinals 1st to 10th: 10 rows (1st, 2nd, 3rd, ...)
+3079. [merge list] Greek letters: 12 rows (Alpha, Beta, Gamma, ...)
+3080. [merge list] NATO alphabet: 10 rows (Alfa, Bravo, Charlie, ...)
+3081. [merge list] Musical notes: 7 rows (Do, Re, Mi, ...)
+3082. [merge list] Rainbow colours: 7 rows (Red, Orange, Yellow, ...)
+3083. [merge list] Months short: 12 rows (Jan, Feb, Mar, ...)
+3084. [merge list] Weekdays short: 7 rows (Mon, Tue, Wed, ...)
+3085. [merge list] Fruit: 10 rows (Apple, Banana, Orange, ...)
+3086. [merge list] Vegetables: 9 rows (Carrot, Potato, Tomato, ...)
+3087. [merge list] Animals: 10 rows (Cat, Dog, Camel, ...)
+3088. [merge list] Arab capitals: 10 rows (Abu Dhabi, Riyadh, Doha, ...)
+3089. [merge list] World capitals: 9 rows (London, Paris, Tokyo, ...)
+3090. [merge list] Elements 1 to 20: 20 rows (Hydrogen, Helium, Lithium, ...)
+3091. [merge list] Herbs: 9 rows (Basil, Mint, Parsley, ...)
+3092. [merge list] Nuts and seeds: 7 rows (Almonds, Cashews, Pistachios, ...)
+3093. [merge list] Tea: 7 rows (Black tea, Green tea, Karak, ...)
+3094. [merge list] Coffee drinks: 7 rows (Espresso, Americano, Latte, ...)
+3095. [merge list] Sports: 8 rows (Football, Basketball, Tennis, ...)
+3096. [merge list] Instruments: 8 rows (Piano, Guitar, Violin, ...)
+3097. [merge list] Classroom jobs: 6 rows (Line leader, Door holder, Paper passer, ...)
+3098. [merge list] Party jobs: 7 rows (Balloons, Music, Games, ...)
+3099. [merge list] Prayers: 5 rows (Fajr, Dhuhr, Asr, ...)
+3100. [merge list] Short surahs: 11 rows (Al-Fatiha, An-Nas, Al-Falaq, ...)
+3101. [merge list] Shapes 3D: 7 rows (Cube, Cuboid, Sphere, ...)
+3102. [merge list] Feelings: 8 rows (Happy, Calm, Excited, ...)
+
+#### Label-sheet layouts (32)
+
+For Arrange > Fill a label sheet. Each is centred on A4; labels that would sit under the tray's lips are skipped.
+
+3103. [label layout] 2 x 4 labels, 99.1 x 67.7 mm (8 labels)
+3104. [label layout] 2 x 7 labels, 99.1 x 38.1 mm (14 labels)
+3105. [label layout] 2 x 8 labels, 99.1 x 33.9 mm (16 labels)
+3106. [label layout] 2 x 2 labels, 99.1 x 139 mm (4 labels)
+3107. [label layout] 1 x 2 labels, 199.6 x 143.5 mm (2 labels)
+3108. [label layout] 3 x 7 labels, 63.5 x 38.1 mm (21 labels)
+3109. [label layout] 3 x 8 labels, 63.5 x 33.9 mm (24 labels)
+3110. [label layout] 3 x 6 labels, 63.5 x 46.6 mm (18 labels)
+3111. [label layout] 3 x 4 labels, 63.5 x 72 mm (12 labels)
+3112. [label layout] 3 x 9 labels, 63.5 x 29.6 mm (27 labels)
+3113. [label layout] 3 x 11 labels, 64 x 24.3 mm (33 labels)
+3114. [label layout] 4 x 12 labels, 45.7 x 21.2 mm (48 labels)
+3115. [label layout] 5 x 13 labels, 38.1 x 21.2 mm (65 labels)
+3116. [label layout] 4 x 10 labels, 48.5 x 25.4 mm (40 labels)
+3117. [label layout] 2 x 5 business cards, 85 x 54 mm (10 labels)
+3118. [label layout] 2 x 4 postcards, 99 x 70 mm (8 labels)
+3119. [label layout] 2 x 2 A6 cards, 105 x 148 mm (4 labels)
+3120. [label layout] 1 x 3 DL slips, 210 x 99 mm (3 labels)
+3121. [label layout] 2 x 3 gift tags, 90 x 50 mm (6 labels)
+3122. [label layout] 3 x 5 gift tags, 60 x 40 mm (15 labels)
+3123. [label layout] 2 x 4 place cards, 95 x 50 mm (8 labels)
+3124. [label layout] 4 x 6 round labels, 40 mm (24 labels)
+3125. [label layout] 3 x 4 round labels, 64 mm (12 labels)
+3126. [label layout] 5 x 7 round labels, 32 mm (35 labels)
+3127. [label layout] 3 x 3 square labels, 60 mm (9 labels)
+3128. [label layout] 4 x 5 square labels, 45 mm (20 labels)
+3129. [label layout] 2 x 5 name badges, 89 x 51 mm (10 labels)
+3130. [label layout] 4 x 4 raffle tickets, 50 x 50 mm (16 labels)
+3131. [label layout] 2 x 6 bookmark strips, 50 x 45 mm (12 labels)
+3132. [label layout] 3 x 10 address labels, 66 x 25.4 mm (30 labels)
+3133. [label layout] 1 x 10 file folder strips, 190 x 25 mm (10 labels)
+3134. [label layout] 2 x 8 spice jar labels, 90 x 30 mm (16 labels)

@@ -22,6 +22,7 @@ import 'package:pdfx/pdfx.dart';
 import 'moonraker.dart';
 import 'plotter_data.dart';
 import 'plotter_more.dart';
+import 'plotter_more3.dart';
 import 'plotter_tools.dart';
 import 'plotter_widgets.dart';
 import 'relay.dart';
@@ -215,15 +216,12 @@ class PlotBox {
       ..seconds = seconds;
   }
 
-  /// Off the A4 sheet? Pictures check here as they move (their lines don't change).
-  String? get offPage =>
-      pos.dx < kLips.left ||
-          pos.dy < kLips.top ||
-          pos.dx + size.width > kPage.width - kLips.right ||
-          pos.dy + size.height > kPage.height - kLips.bottom
-      ? 'This runs under the paper tray\'s lips or off the page; move it in or make it smaller'
-      : null;
+  /// Under the tray's lips or off the A4 sheet? Checks everything it draws,
+  /// not just its top-left corner.
+  String? get offPage => fitsIn(this, workArea(Offset.zero & kPage)) ? null : kOffPage;
 }
+
+const kOffPage = 'This runs under the paper tray\'s lips or off the page; move it in or make it smaller';
 
 /// Boxes grouped by pen colour, in the order the colours first appear: one
 /// G-code file (and one pen swap) per group.
@@ -847,6 +845,7 @@ class PlotView {
   bool grid = false, snap = false, rulers = false, frames = true, moves = false, origin = false, centre = false;
   bool starts = false, numbers = false, dim = false;
   int paperColour = 0xFFFFFFFF;
+  String units = 'mm';
   Guide? guide;
   PaperPreset paper = kA4;
   bool landscape = false;
@@ -868,6 +867,7 @@ class PlotView {
     'numbers': numbers,
     'dim': dim,
     'paperColour': paperColour,
+    'units': units,
     'guide': guide?.name,
     'paper': paper.name,
     'landscape': landscape,
@@ -889,6 +889,7 @@ class PlotView {
     numbers = j['numbers'] == true;
     dim = j['dim'] == true;
     paperColour = ((j['paperColour'] as num?) ?? 0xFFFFFFFF).toInt();
+    units = kUnits.contains(j['units']) ? '${j['units']}' : 'mm';
     guide = kGuides.where((g) => g.name == j['guide']).firstOrNull;
     paper = kPapers.where((p) => p.name == j['paper']).firstOrNull ?? kA4;
     landscape = j['landscape'] == true && paperFits(paper, landscape: true);
@@ -1040,6 +1041,9 @@ class PlotEditorState extends State<PlotEditor> {
     p['penOrder'] = _penOrder;
     await PlotStore.setPrefs(p);
   }
+
+  /// Shows [g] behind the page (on screen only), as the Guide lines picker does.
+  void setGuide(Guide? g) => _setView(() => view.guide = g);
 
   void _setView(void Function() f) {
     setState(f);
@@ -1279,6 +1283,9 @@ class PlotEditorState extends State<PlotEditor> {
   }
 
   void _changed(PlotBox b, {bool now = false}) {
+    // A finished edit (slider let go, chip tapped) closes its undo step, so the
+    // next drag of the same slider is a step of its own.
+    if (now) _lastTag = null;
     setState(() {});
     _timers[b]?.cancel();
     if (!b.hasContent) {
@@ -1290,7 +1297,7 @@ class PlotEditorState extends State<PlotEditor> {
       return;
     }
     if (_fromCache(b)) {
-      if (b.error == null && (b.isPicture || b.gen != null)) b.error = _placeProblem(b);
+      _settle(b);
       setState(() {});
       return;
     }
@@ -1313,7 +1320,7 @@ class PlotEditorState extends State<PlotEditor> {
       b.error = r['error'] as String?;
       _cache[key] = (b.paths, b.size, b.seconds, b.error);
       if (_cache.length > 200) _cache.remove(_cache.keys.first);
-      if (b.error == null && (b.isPicture || b.gen != null)) b.error = _placeProblem(b);
+      _settle(b);
     } catch (e) {
       b.error = cleanError('$e');
     }
@@ -1323,7 +1330,7 @@ class PlotEditorState extends State<PlotEditor> {
   /// Off the paper preset, or under the tray's lips?
   String? _paperProblem(PlotBox b) {
     if (view.paper == kA4) return null;
-    final r = boxRect(b);
+    final r = coverRect(b);
     if (r.isEmpty) return null;
     return view.paperArea.inflate(0.01).contains(r.topLeft) && view.paperArea.inflate(0.01).contains(r.bottomRight)
         ? null
@@ -1331,6 +1338,31 @@ class PlotEditorState extends State<PlotEditor> {
   }
 
   String? _placeProblem(PlotBox b) => b.offPage ?? _paperProblem(b);
+
+  /// A fresh preview arrived: keep the box in, then flag it if it still can't fit.
+  void _settle(PlotBox b) {
+    if (b.error != null) return;
+    final before = b.pos;
+    _keepIn(b);
+    b.error = _placeProblem(b);
+    // Text wraps where it starts: moved text needs a new preview.
+    if (b.pos != before && !b.isPicture && b.gen == null) {
+      Future.microtask(() => mounted ? _changed(b, now: true) : null);
+    }
+  }
+
+  /// Placement errors are worked out by the app; recheck them when the paper changes.
+  void _recheck() {
+    for (final p in _pages) {
+      for (final b in p) {
+        if (b.paths.isEmpty || b.busy) continue;
+        if (b.error == null || b.error == kOffPage || b.error!.startsWith('This runs off the')) {
+          b.error = null;
+          _settle(b);
+        }
+      }
+    }
+  }
 
   // --- Boxes -------------------------------------------------------------------
 
@@ -1349,15 +1381,15 @@ class PlotEditorState extends State<PlotEditor> {
 
   void _addText() {
     final last = _box;
-    _add(
-      PlotBox(
-        style: last?.style ?? 'hand',
-        em: last?.em ?? 7,
-        colour: last?.colour ?? 'blue',
-        mistakes: last?.mistakes ?? true,
-        pos: last == null ? const Offset(20, 40) : _clamp(last.pos + Offset(0, math.max(last.size.height, 10) + 10)),
-      ),
+    final b = PlotBox(
+      style: last?.style ?? 'hand',
+      em: last?.em ?? 7,
+      colour: last?.colour ?? 'blue',
+      mistakes: last?.mistakes ?? true,
+      pos: const Offset(20, 40),
     );
+    if (last != null) b.pos = _place(b, last.pos + Offset(0, math.max(last.size.height, 10) + 10));
+    _add(b);
   }
 
   void _addPicture() {
@@ -1370,17 +1402,17 @@ class PlotEditorState extends State<PlotEditor> {
     final params = g.defaults();
     final w = ((params['w'] as num?) ?? 60).toDouble(), h = ((params['h'] as num?) ?? 60).toDouble();
     final area = workArea(view.paperArea);
-    _add(
-      PlotBox(colour: _box?.colour ?? 'black', pos: _clamp(Offset(area.center.dx - w / 2, area.center.dy - h / 2)))
-        ..gen = g.id
-        ..params = params,
-    );
+    final b = PlotBox(colour: _box?.colour ?? 'black', pos: area.topLeft)
+      ..gen = g.id
+      ..params = params;
+    _add(b..pos = _place(b, Offset(area.center.dx - w / 2, area.center.dy - h / 2)));
   }
 
   void _duplicate() {
     final b = _box;
     if (b == null) return;
-    _add(b.copy()..pos = _clamp(b.pos + const Offset(5, 5)));
+    final c = b.copy();
+    _add(c..pos = _place(c, b.pos + const Offset(5, 5)));
   }
 
   void _delete() {
@@ -1418,7 +1450,7 @@ class PlotEditorState extends State<PlotEditor> {
     if (b == null) return;
     if (b.locked) return toast(context, 'This box is locked');
     _mark('nudge');
-    setState(() => b.pos = _clamp(b.pos + Offset(dx, dy)));
+    setState(() => b.pos = _place(b, b.pos + Offset(dx, dy), snapIt: false));
     _moved(b);
   }
 
@@ -1433,7 +1465,8 @@ class PlotEditorState extends State<PlotEditor> {
 
   void _centre() {
     final b = _box;
-    if (b == null || b.locked) return;
+    if (b == null) return;
+    if (b.locked) return toast(context, 'This box is locked');
     _mark();
     final area = workArea(view.paperArea);
     setState(() {
@@ -1461,25 +1494,23 @@ class PlotEditorState extends State<PlotEditor> {
     if (rows == null || !mounted) return;
     final gap = await askNumber(context, 'Gap between copies', presets: const [0, 2, 5, 10], unit: ' mm');
     if (gap == null || !mounted) return;
-    final r = boxRect(b);
-    final cell = Size(math.max(r.width, 20), math.max(r.height, 8));
+    final r = coverRect(b);
+    final cell = r.size;
+    final area = workArea(view.paperArea);
     _mark();
-    final spots = gridPositions(
-      b.pos,
-      cell,
-      cols.clamp(1, 20),
-      rows.clamp(1, 40),
-      gap: gap.toDouble(),
-    ).skip(1).toList();
+    final all = gridPositions(b.pos, cell, cols.clamp(1, 20), rows.clamp(1, 40), gap: gap.toDouble()).skip(1).toList();
+    // Only copies that sit wholly inside the work area (clear of the lips).
+    final spots = [
+      for (final p in all)
+        if (fitsIn(b.copy(sameSeed: true)..pos = p, area)) p,
+    ];
     setState(() {
       for (final p in spots) {
         _boxes.add(b.copy(sameSeed: true)..pos = p);
       }
     });
-    for (final x in _boxes) {
-      if (x.isPicture || x.gen != null) x.error = _placeProblem(x);
-    }
-    toast(context, 'Added ${spots.length} copies');
+    final left = all.length - spots.length;
+    toast(context, 'Added ${spots.length} copies${left > 0 ? '; $left didn\'t fit on the paper' : ''}');
   }
 
   /// Page-wide tools from the arrange menu.
@@ -1597,9 +1628,22 @@ class PlotEditorState extends State<PlotEditor> {
     return null;
   }
 
-  Offset _clamp(Offset p) {
-    final q = Offset(p.dx.clamp(kLips.left, kPage.width - kLips.right - 10), p.dy.clamp(kLips.top, kPage.height - 5));
-    return view.snap ? snap(q, view.gridStep) : q;
+  /// Where [b] goes when asked to sit at [p]: snapped to the grid (if on), then
+  /// slid so everything it draws stays inside the paper's work area, clear of
+  /// the tray's lips on every side.
+  Offset _place(PlotBox b, Offset p, {bool snapIt = true}) =>
+      fitInside(b, view.snap && snapIt ? snap(p, view.gridStep) : p, workArea(view.paperArea));
+
+  /// After a preview (its real size is known now): slide the box back inside
+  /// the work area if a transform, a resize or new text made it spill over.
+  void _keepIn(PlotBox b) {
+    if (b.locked) return;
+    final area = workArea(view.paperArea);
+    final p = fitInside(b, b.pos, area);
+    if (p == b.pos) return;
+    final was = b.pos;
+    b.pos = p;
+    if (!fitsIn(b, area)) b.pos = was; // too big to fit anywhere: leave it, it gets flagged
   }
 
   void _tap(Offset mm) {
@@ -1609,7 +1653,7 @@ class PlotEditorState extends State<PlotEditor> {
     final b = _box;
     if (i == null && b != null && !b.locked) {
       _mark();
-      b.pos = _clamp(mm);
+      b.pos = _place(b, mm);
       _moved(b);
     }
   }
@@ -1629,7 +1673,8 @@ class PlotEditorState extends State<PlotEditor> {
   void _dragMove(Offset deltaMm) {
     if (_dragging == null) return;
     _dragRaw += deltaMm;
-    setState(() => _boxes[_dragging!].pos = _clamp(_dragRaw));
+    final b = _boxes[_dragging!];
+    setState(() => b.pos = _place(b, _dragRaw));
   }
 
   void _dragEnd() {
@@ -1796,7 +1841,7 @@ class PlotEditorState extends State<PlotEditor> {
       for (final b in page) {
         if (b.paths.isEmpty || b.busy) await _preview(b);
         if (!mounted) return;
-        b.error ??= (b.isPicture || b.gen != null) ? _placeProblem(b) : _paperProblem(b);
+        b.error ??= _placeProblem(b);
         if (b.error != null) {
           _goPage(_pages.indexWhere((p) => p.contains(b)));
           _select(_boxes.indexOf(b));
@@ -1871,9 +1916,6 @@ class PlotEditorState extends State<PlotEditor> {
       const SingleActivator(LogicalKeyboardKey.arrowRight, alt: true): () => _nudge(0.1, 0),
       const SingleActivator(LogicalKeyboardKey.arrowUp, alt: true): () => _nudge(0, -0.1),
       const SingleActivator(LogicalKeyboardKey.arrowDown, alt: true): () => _nudge(0, 0.1),
-      const SingleActivator(LogicalKeyboardKey.tab): () => _select((_sel + 1) % math.max(1, _boxes.length)),
-      const SingleActivator(LogicalKeyboardKey.tab, shift: true): () =>
-          _select((_sel - 1 + _boxes.length) % math.max(1, _boxes.length)),
       cmd(LogicalKeyboardKey.keyL): () => _toggle('lock'),
       cmd(LogicalKeyboardKey.keyH, shift: true): () => _toggle('hide'),
       cmd(LogicalKeyboardKey.bracketRight): () => _order(1),
@@ -1916,6 +1958,9 @@ class PlotEditorState extends State<PlotEditor> {
       },
       cmd(LogicalKeyboardKey.keyK, shift: true): _pasteParams,
       cmd(LogicalKeyboardKey.keyF, shift: true): () => _shareSize(kSizeShares.first),
+      cmd(LogicalKeyboardKey.keyW, shift: true): _worksheetMaker,
+      cmd(LogicalKeyboardKey.keyG, shift: true): _labelSheet,
+      cmd(LogicalKeyboardKey.keyY, shift: true): _copySummary,
       cmd(LogicalKeyboardKey.keyR): () {
         final gens = _cat.generators;
         if (widget.make && gens.isNotEmpty) addGenerator(gens[math.Random().nextInt(gens.length)]);
@@ -1926,6 +1971,9 @@ class PlotEditorState extends State<PlotEditor> {
   /// Plain-letter and Alt-digit keys: only while the page itself has the
   /// keyboard, so typing in a text field never toggles the view or eats letters.
   Map<SingleActivator, VoidCallback> _pageKeys() => {
+    const SingleActivator(LogicalKeyboardKey.tab): () => _select((_sel + 1) % math.max(1, _boxes.length)),
+    const SingleActivator(LogicalKeyboardKey.tab, shift: true): () =>
+        _select((_sel - 1 + _boxes.length) % math.max(1, _boxes.length)),
     const SingleActivator(LogicalKeyboardKey.keyG): () => _setView(() => view.grid = !view.grid),
     const SingleActivator(LogicalKeyboardKey.keyR): () => _setView(() => view.rulers = !view.rulers),
     const SingleActivator(LogicalKeyboardKey.keyS): () => _setView(() => view.snap = !view.snap),
@@ -2395,6 +2443,8 @@ class PlotEditorState extends State<PlotEditor> {
                 _repeat();
               case 'rename':
                 _rename();
+              case 'labels':
+                _labelSheet();
               default:
                 _all(v);
             }
@@ -2415,6 +2465,7 @@ class PlotEditorState extends State<PlotEditor> {
             PopupMenuDivider(),
             PopupMenuItem(value: 'repeat', child: Text('Repeat in a grid...')),
             PopupMenuItem(value: 'rename', child: Text('Name this box...')),
+            PopupMenuItem(value: 'labels', child: Text('Fill a label sheet...')),
             PopupMenuDivider(),
             PopupMenuItem(value: 'onePen', child: Text('Every box on this page to this pen')),
             PopupMenuItem(value: 'everyPage', child: Text('Copy this box to every page')),
@@ -2838,6 +2889,7 @@ class PlotEditorState extends State<PlotEditor> {
               onChanged: (v) => _setView(() {
                 view.paper = kPapers.firstWhere((p) => p.name == v);
                 if (!paperFits(view.paper, landscape: view.landscape)) view.landscape = !view.landscape;
+                _recheck();
               }),
             ),
             SwitchListTile(
@@ -2847,7 +2899,12 @@ class PlotEditorState extends State<PlotEditor> {
                 view.paper == kA4 ? 'The tray is portrait A4' : 'Sits in the back-left corner of the tray',
               ),
               value: view.landscape,
-              onChanged: paperFit ? (v) => _setView(() => view.landscape = v) : null,
+              onChanged: paperFit
+                  ? (v) => _setView(() {
+                      view.landscape = v;
+                      _recheck();
+                    })
+                  : null,
             ),
             Text('Zoom', style: T.small),
             Wrap(
@@ -3029,6 +3086,9 @@ class PlotEditorState extends State<PlotEditor> {
             TextButton(onPressed: _saveFile, child: const Text('Save as a file')),
             TextButton(onPressed: _openFile, child: const Text('Open a file')),
             TextButton(onPressed: _recover, child: const Text('Recover last work')),
+            if (!widget.draw) TextButton(onPressed: _worksheetMaker, child: const Text('Worksheet maker...')),
+            TextButton(onPressed: _copyAllSvg, child: const Text('All pages as one SVG')),
+            TextButton(onPressed: _copySummary, child: const Text('Copy a summary')),
             TextButton(onPressed: _clearPage, child: const Text('Clear page')),
             if (!phone) TextButton(onPressed: () => showShortcutHelp(context), child: const Text('Shortcuts')),
           ],
@@ -3107,6 +3167,8 @@ class PlotEditorState extends State<PlotEditor> {
               const SizedBox(height: 8),
             ],
             PlotStatsView(
+              drawSpeed: (_plot['draw_speed'] as num?)?.toDouble(),
+              travelSpeed: (_plot['travel_speed'] as num?)?.toDouble(),
               stats: PlotStats.of(_statsAll ? all : _boxes),
               serviceSeconds: (_statsAll ? all : _boxes).fold(
                 0,
@@ -3160,7 +3222,7 @@ class PlotEditorState extends State<PlotEditor> {
         ),
       if (_boxes.length > 1)
         TextButton(
-          onPressed: _sending ? null : () => _send(onlyPicked: true),
+          onPressed: _sending || b == null || !b.hasContent || b.hidden ? null : () => _send(onlyPicked: true),
           child: const Text('Send only the picked box'),
         ),
       TextButton(onPressed: _checkFirst, child: const Text('Check first (lists the files, sends nothing)')),
@@ -3406,6 +3468,56 @@ class _GuidePainter extends CustomPainter {
           for (var i = 1; i < rows; i++) {
             h(p.top + p.height * i / rows, mid);
           }
+        // Round 3 kinds.
+        case 'hex':
+          // Rows of hexagon centres, [a] mm across the flats.
+          canvas.save();
+          canvas.clipRect(px(p));
+          final r = g.a / math.sqrt(3);
+          for (var row = 0, y = p.top; y <= p.bottom + r; row++, y += 1.5 * r) {
+            for (var x = p.left + (row.isOdd ? g.a / 2 : 0); x <= p.right + g.a; x += g.a) {
+              final hex = Path();
+              for (var k = 0; k < 6; k++) {
+                final t = math.pi / 6 + k * math.pi / 3;
+                final q = o(x + r * math.cos(t), y + r * math.sin(t));
+                k == 0 ? hex.moveTo(q.dx, q.dy) : hex.lineTo(q.dx, q.dy);
+              }
+              canvas.drawPath(hex..close(), light..style = PaintingStyle.stroke);
+            }
+          }
+          canvas.restore();
+        case 'polar':
+          // Circles every [a] mm round the paper's centre, and spokes every [b] degrees.
+          canvas.save();
+          canvas.clipRect(px(p));
+          final ring = Paint()
+            ..color = light.color
+            ..style = PaintingStyle.stroke;
+          for (var rr = g.a; rr < p.longestSide; rr += g.a) {
+            canvas.drawCircle(o(p.center.dx, p.center.dy), rr * k, ring);
+          }
+          if (g.b > 0) {
+            for (var d = 0.0; d < 360; d += g.b) {
+              final t = d * math.pi / 180;
+              canvas.drawLine(
+                o(p.center.dx, p.center.dy),
+                o(p.center.dx + p.longestSide * math.cos(t), p.center.dy + p.longestSide * math.sin(t)),
+                light,
+              );
+            }
+          }
+          canvas.restore();
+        case 'margin':
+          canvas.drawRect(px(workArea(p).deflate(g.a)), mid);
+        case 'slant':
+          // Slant lines at [b] degrees, every [a] mm (calligraphy).
+          canvas.save();
+          canvas.clipRect(px(p));
+          final dx = p.height / math.tan(g.b * math.pi / 180);
+          for (var x = p.left - dx; x <= p.right; x += g.a) {
+            canvas.drawLine(o(x, p.bottom), o(x + dx, p.top), light);
+          }
+          canvas.restore();
       }
     }
     if (v.centre) {
