@@ -4,7 +4,7 @@ What the Printer Hub app's pen-plotter pages (Neptune Plotter) can do after thre
 
 ## How this list counts
 
-3134 numbered items: 1027 from the first round (below), 1059 from the second (items 1028-2086) and 1048 from the third (items 2087-3134), counted the same way. "Fixed in round 3" lists the bugs found and fixed first; those are fixes, not counted features. Every item is something you can use in the app today.
+3134 numbered items: 1027 from the first round (below), 1059 from the second (items 1028-2086) and 1048 from the third (items 2087-3134), counted the same way. "Fixed in round 3" and "Fixed in round 4" (at the end) list bugs found and fixed; those are fixes, not counted features. Every item is something you can use in the app today.
 
 - **Items 1-244: code features.** Each is one control or behaviour. Tags say what it is:
   - `[tool]`: an action or panel;
@@ -3382,3 +3382,28 @@ For Arrange > Fill a label sheet. Each is centred on A4; labels that would sit u
 3132. [label layout] 3 x 10 address labels, 66 x 25.4 mm (30 labels)
 3133. [label layout] 1 x 10 file folder strips, 190 x 25 mm (10 labels)
 3134. [label layout] 2 x 8 spice jar labels, 90 x 30 mm (16 labels)
+
+## Fixed in round 4
+
+A bug hunt of the whole plotter (and its hooks into the printer page and the slicer page). Each fix has a regression test in `test/app_bugs4_test.dart`, and each of those tests was checked to fail on the old code. The same file drives every plotter tab, with every folded panel opened, at phone (390 x 844) and desktop (1440 x 900) sizes: no overflows or exceptions. Checked again and sound: only Home shows while the plotter isn't homed; Plot, Home, Set origin and Cancel confirm first; nothing moves without a tap; every send is upload-only (`start:false`).
+
+1. While typing in a text box, Backspace and Delete deleted the whole box, the arrow keys moved the box instead of the cursor, and Page Up/Down, Home and End switched pages. These keys now act on boxes only while the page itself has the keyboard.
+2. Two quick taps on Send (or Cmd/Ctrl+Enter twice) while a preview was still coming uploaded everything twice. Send is now off from the first tap until the uploads finish.
+3. A slow preview that arrived after a newer one painted the old lines over it (and its "busy" flag could be cleared too early). Only the newest preview asked for is shown.
+4. Previews and the catalog asked for at the same moment each opened their own link to the plot service and left all but one open; a dropped relay link was replaced once per waiting call. They now share one link, replaced once, and a link that finishes opening after the editor closed is closed.
+5. The "That's a long plot" warning ignored mail-merge copies (one copy's time, not all of them).
+6. Autosave ("Recover last work") kept only what was there two seconds after the first letter of a typing run; later letters of the same run never rescheduled it.
+7. Repeat in a grid gave text copies the first box's lines: text wraps where it starts, so each copy now gets its own preview.
+8. Move to (the nine spots), Back onto the paper, Mirror place and the X/Y fields placed the frame, not what the box draws, so a box with lines past its frame landed off by that overhang (for example not quite centred).
+9. Fill a label sheet moved a locked box, and its text copies kept the first box's lines (as in 7).
+10. Two mail-merge rows that start the same (two "Sam"s) uploaded to the same file name, so the second overwrote the first. Names in one send are now unique (`_2`, `_3`...).
+11. After Remove page numbers, the text field still held the removed box's text, so typing went into the wrong box.
+12. A pattern's text setting kept its old value on screen after undo, Defaults, a preset or picking another box.
+13. Renaming a pen to the name of another pen left two pens with one name.
+14. The printer page swapped a plotter for the 3D-printer page (dropping the unsent design) whenever Klipper had a config error, because Klipper then lists no macros. It now decides only while Klipper is ready.
+15. Slicer: the model could be dragged or laid flat while auto-orient was running, and the result then undid the move or turn. Both wait for auto-orient now.
+16. Slicer: errors showed raw exception names ("TimeoutException: ..."). They are cleaned like the rest of the app.
+17. Slicer: closing the page while it was reconnecting to the relay left the new link open (and closed the old one twice).
+
+Also: the history panel no longer calls setState after it closed (a timing-only guard, no test).
+

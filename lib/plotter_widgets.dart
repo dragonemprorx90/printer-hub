@@ -229,16 +229,54 @@ class CatalogForm extends StatelessWidget {
       default:
         return Padding(
           padding: const EdgeInsets.only(bottom: 8),
-          child: TextFormField(
+          child: _TextParam(
             key: ValueKey('${p.key}:text'),
-            initialValue: '$v',
-            decoration: InputDecoration(labelText: p.label),
+            label: p.label,
+            value: '$v',
             onChanged: (x) => onChanged(p.key, x),
-            onFieldSubmitted: (_) => onDone?.call(),
+            onDone: onDone,
           ),
         );
     }
   }
+}
+
+/// A text setting that follows its value when it changes from outside (undo,
+/// Defaults, a preset, another box) but never while it is being typed in.
+class _TextParam extends StatefulWidget {
+  final String label, value;
+  final void Function(String) onChanged;
+  final VoidCallback? onDone;
+  const _TextParam({super.key, required this.label, required this.value, required this.onChanged, this.onDone});
+  @override
+  State<_TextParam> createState() => _TextParamState();
+}
+
+class _TextParamState extends State<_TextParam> {
+  late final _c = TextEditingController(text: widget.value);
+  final _f = FocusNode();
+
+  @override
+  void didUpdateWidget(_TextParam old) {
+    super.didUpdateWidget(old);
+    if (!_f.hasFocus && _c.text != widget.value) _c.text = widget.value;
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    _f.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => TextField(
+    controller: _c,
+    focusNode: _f,
+    decoration: InputDecoration(labelText: widget.label),
+    onChanged: widget.onChanged,
+    onSubmitted: (_) => widget.onDone?.call(),
+  );
 }
 
 String _num(double v) => v == v.roundToDouble() ? '${v.round()}' : v.toStringAsFixed(v.abs() < 10 ? 2 : 1);
@@ -604,6 +642,10 @@ class _PenLibraryState extends State<_PenLibrary> {
     final i = pen == null ? -1 : list.indexOf(pen);
     if (i >= 0) {
       list[i] = edited;
+      // Renamed to another pen's name: one pen per name, or boxes can't tell them apart.
+      for (var j = list.length - 1; j >= 0; j--) {
+        if (j != i && list[j].name == n) list.removeAt(j);
+      }
     } else {
       list.removeWhere((x) => x.name == n);
       list.add(edited);
@@ -717,7 +759,7 @@ class _PlotHistoryPanelState extends State<PlotHistoryPanel> {
 
   Future<void> _set(List<PlotRecord> h) async {
     await PlotStore.setHistory(h);
-    setState(() => _h = PlotStore.history());
+    if (mounted) setState(() => _h = PlotStore.history());
   }
 
   @override

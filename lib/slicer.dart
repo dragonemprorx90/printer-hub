@@ -287,7 +287,7 @@ class _SliceEditorState extends State<SliceEditor> {
       });
       await _loadMesh();
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      if (mounted) setState(() => _error = cleanError('$e'));
     }
   }
 
@@ -299,7 +299,12 @@ class _SliceEditorState extends State<SliceEditor> {
     } on RelayError {
       if (widget.api != null || _closed) rethrow;
       _release();
+      _release = () {};
       final (h, release) = await widget.client.bridgeClient();
+      if (_closed) {
+        release(); // the page closed while reconnecting: don't leave the link open
+        rethrow;
+      }
       _release = release;
       _api = SlicerApi(h);
       return f(_api!);
@@ -348,7 +353,7 @@ class _SliceEditorState extends State<SliceEditor> {
         await _autoOrient(quiet: true);
       }
     } catch (e) {
-      if (mounted) setState(() => _meshError = '$e');
+      if (mounted) setState(() => _meshError = cleanError('$e'));
     } finally {
       if (mounted) setState(() => _meshBusy = false);
     }
@@ -416,7 +421,7 @@ class _SliceEditorState extends State<SliceEditor> {
         _refresh(turned: true);
       });
     } catch (e) {
-      if (mounted) toast(context, quiet ? 'Auto-orient didn\'t work: $e' : '$e', error: true);
+      if (mounted) toast(context, quiet ? 'Auto-orient didn\'t work: ${cleanError('$e')}' : cleanError('$e'), error: true);
     } finally {
       if (mounted) setState(() => _meshBusy = false);
     }
@@ -473,7 +478,7 @@ class _SliceEditorState extends State<SliceEditor> {
         await Future.delayed(const Duration(seconds: 2));
       }
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      if (mounted) setState(() => _error = cleanError('$e'));
     }
   }
 
@@ -486,7 +491,7 @@ class _SliceEditorState extends State<SliceEditor> {
       final m = await compute(_parseGcodeBytes, await widget.client.download(path));
       if (mounted) setState(() => _layers = m);
     } catch (e) {
-      if (mounted) setState(() => _layersError = '$e');
+      if (mounted) setState(() => _layersError = cleanError('$e'));
     }
   }
 
@@ -781,8 +786,11 @@ class _SliceEditorState extends State<SliceEditor> {
           bed: _bed,
           color: _fits ? C.accent : C.danger,
           layFlat: _layFlat,
-          onMove: _editor && !_running ? (dx, dy) => _edit(_place.copyWith(x: _place.x + dx, y: _place.y + dy)) : null,
-          onFace: _onFace,
+          // Not while auto-orient runs: its result would undo the move or turn.
+          onMove: _editor && !_running && !_meshBusy
+              ? (dx, dy) => _edit(_place.copyWith(x: _place.x + dx, y: _place.y + dy))
+              : null,
+          onFace: _running || _meshBusy ? null : _onFace,
         ),
       ),
       Positioned(
