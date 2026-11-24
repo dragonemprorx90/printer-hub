@@ -21,10 +21,13 @@ import 'package:pdfx/pdfx.dart';
 
 import 'moonraker.dart';
 import 'plotter_data.dart';
+import 'plotter_more.dart';
 import 'plotter_tools.dart';
 import 'plotter_widgets.dart';
 import 'relay.dart';
 import 'ui.dart';
+
+part 'plotter_editor_more.dart';
 
 const kPage = Size(210, 297); // A4, mm
 
@@ -842,6 +845,8 @@ class _Background {
 class PlotView {
   double zoom = 1, gridStep = 5, nudge = 1;
   bool grid = false, snap = false, rulers = false, frames = true, moves = false, origin = false, centre = false;
+  bool starts = false, numbers = false, dim = false;
+  int paperColour = 0xFFFFFFFF;
   Guide? guide;
   PaperPreset paper = kA4;
   bool landscape = false;
@@ -859,6 +864,10 @@ class PlotView {
     'moves': moves,
     'origin': origin,
     'centre': centre,
+    'starts': starts,
+    'numbers': numbers,
+    'dim': dim,
+    'paperColour': paperColour,
     'guide': guide?.name,
     'paper': paper.name,
     'landscape': landscape,
@@ -876,16 +885,20 @@ class PlotView {
     moves = j['moves'] == true;
     origin = j['origin'] == true;
     centre = j['centre'] == true;
+    starts = j['starts'] == true;
+    numbers = j['numbers'] == true;
+    dim = j['dim'] == true;
+    paperColour = ((j['paperColour'] as num?) ?? 0xFFFFFFFF).toInt();
     guide = kGuides.where((g) => g.name == j['guide']).firstOrNull;
     paper = kPapers.where((p) => p.name == j['paper']).firstOrNull ?? kA4;
     landscape = j['landscape'] == true && paperFits(paper, landscape: true);
   }
 }
 
-const kZooms = [1.0, 1.5, 2.0, 3.0, 4.0];
-const kGridSteps = [1.0, 2.0, 5.0, 10.0, 20.0];
-const kNudgeSteps = [0.5, 1.0, 2.0, 5.0, 10.0];
-const kEmPresets = [4.0, 5.0, 7.0, 10.0, 14.0, 20.0];
+const kZooms = [1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0];
+const kGridSteps = [1.0, 2.0, 2.5, 5.0, 10.0, 20.0, 25.4];
+const kNudgeSteps = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0];
+const kEmPresets = [3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 10.0, 12.0, 14.0, 20.0];
 
 class PlotEditor extends StatefulWidget {
   final MoonrakerClient client;
@@ -934,6 +947,15 @@ class PlotEditorState extends State<PlotEditor> {
   void Function() _release = () {};
   bool _sending = false;
   String? _bgError;
+  final _mergeCtl = TextEditingController();
+  int _mergeAt = 0;
+  (String, Map<String, dynamic>)? _clip; // copied pattern settings
+  Map<String, Map<String, Map<String, dynamic>>> _myPresets = {};
+  String _prefix = '', _penOrder = 'placed';
+  bool _statsAll = false;
+  Timer? _autosave;
+
+  void _ss(VoidCallback f) => setState(f);
 
   /// Previews already fetched, by request (so undo and re-opening are instant).
   static final _cache = <String, (List<List<Offset>>, Size, int, String?)>{};
@@ -974,6 +996,23 @@ class PlotEditorState extends State<PlotEditor> {
       if (v is Map && mounted) setState(() => view.load(v));
       final o = p['plot'];
       if (o is Map && mounted) setState(() => _plot = o.cast<String, dynamic>());
+      final mine = p['presets'];
+      if (mine is Map && mounted) {
+        setState(
+          () => _myPresets = {
+            for (final g in mine.entries)
+              '${g.key}': {
+                for (final e in (g.value as Map).entries) '${e.key}': (e.value as Map).cast<String, dynamic>(),
+              },
+          },
+        );
+      }
+      if (mounted) {
+        setState(() {
+          _prefix = '${p['prefix'] ?? ''}';
+          _penOrder = '${p['penOrder'] ?? 'placed'}';
+        });
+      }
     });
   }
 
@@ -986,6 +1025,8 @@ class PlotEditorState extends State<PlotEditor> {
       t.cancel();
     }
     _text.dispose();
+    _mergeCtl.dispose();
+    _autosave?.cancel();
     _focus.dispose();
     _release();
     super.dispose();
@@ -995,6 +1036,8 @@ class PlotEditorState extends State<PlotEditor> {
     final p = await PlotStore.prefs();
     p['view.$_kind'] = view.toJson();
     p['plot'] = _plot;
+    p['prefix'] = _prefix;
+    p['penOrder'] = _penOrder;
     await PlotStore.setPrefs(p);
   }
 
@@ -1038,6 +1081,7 @@ class PlotEditorState extends State<PlotEditor> {
     if (tag.isNotEmpty && tag == _lastTag) return;
     _undo.push(_snapshot());
     _lastTag = tag.isEmpty ? null : tag;
+    _autosaveSoon();
   }
 
   void _restore(String snap) {
@@ -1106,6 +1150,7 @@ class PlotEditorState extends State<PlotEditor> {
       view.landscape = j['landscape'] == true && paperFits(view.paper, landscape: true);
       if (j['plot'] is Map) _plot = (j['plot'] as Map).cast<String, dynamic>();
       _mergeRows = '${j['merge'] ?? ''}';
+      _mergeCtl.text = _mergeRows;
     });
     _restore(jsonEncode({'pages': j['pages'], 'page': 0, 'sel': 0}));
   }
@@ -1739,11 +1784,8 @@ class PlotEditorState extends State<PlotEditor> {
 
   List<Map<String, String>> get _rows => _fields.isEmpty ? const [] : parseMergeRows(_mergeRows);
 
-  Future<void> _send({bool thisPage = false}) async {
-    final pages = [
-      for (final p in thisPage ? [_boxes] : _pages)
-        if (p.any((b) => b.hasContent && !b.hidden)) p.where((b) => b.hasContent && !b.hidden).toList(),
-    ];
+  Future<void> _send({bool thisPage = false, bool onlyPicked = false}) async {
+    final pages = _toSend(thisPage: thisPage, onlyPicked: onlyPicked);
     if (pages.isEmpty) {
       return toast(
         context,
@@ -1772,37 +1814,26 @@ class PlotEditorState extends State<PlotEditor> {
       );
       if (!go || !mounted) return;
     }
+    final now = DateTime.now();
+    final plan = _plan(pages, rows, now);
+    if (plan.length > 50) {
+      final go = await confirm(
+        context,
+        'Upload ${plan.length} files?',
+        message:
+            'That is a lot of files (${rows.length} copies). Nothing starts by itself, but they all go onto the plotter.',
+        action: 'Upload them',
+      );
+      if (!go || !mounted) return;
+    }
     setState(() => _sending = true);
     try {
-      final now = DateTime.now();
-      final first = pages.first.first;
-      final what = first.gen != null
-          ? slug(_cat.byId(first.gen)?.name ?? first.gen!)
-          : (first.isPicture ? 'drawing' : slug(first.text));
-      final base = '${what}_${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}';
       final steps = <PlotStep>[];
-      for (final row in rows.isEmpty ? <Map<String, String>?>[null] : rows) {
-        for (final (pi, page) in pages.indexed) {
-          final boxes = row == null
-              ? page
-              : [
-                  for (final b in page)
-                    b.isPicture || b.gen != null
-                        ? b
-                        : (b.copy(sameSeed: true)..text = applyMerge(b.text, row, now: now)),
-                ];
-          for (final (colour, group) in groupByColour(boxes)) {
-            final name = [
-              base,
-              if (row != null) slug(row.values.isEmpty ? 'row' : row.values.first, words: 2),
-              if (pages.length > 1) 'p${pi + 1}',
-              slug(colour, words: 2),
-            ].join('_');
-            final r = await _call((a) => a.send(name, group, plot: _plot));
-            steps.add(PlotStep('${r['file']}', colour, (r['seconds'] as num).toInt()));
-          }
-        }
+      for (final (name, colour, group) in plan) {
+        final r = await _call((a) => a.send(name, group, plot: _plot));
+        steps.add(PlotStep('${r['file']}', colour, (r['seconds'] as num).toInt()));
       }
+      final base = _baseName(pages, now);
       await PlotStore.addHistory(
         PlotRecord(base, now, [for (final s in steps) s.file], steps.fold(0, (t, s) => t + s.seconds), designJson()),
       );
@@ -1866,14 +1897,66 @@ class PlotEditorState extends State<PlotEditor> {
       cmd(LogicalKeyboardKey.equal): () => _zoomBy(1),
       cmd(LogicalKeyboardKey.minus): () => _zoomBy(-1),
       cmd(LogicalKeyboardKey.digit0): () => _setView(() => view.zoom = 1),
-      const SingleActivator(LogicalKeyboardKey.keyG): () => _setView(() => view.grid = !view.grid),
-      const SingleActivator(LogicalKeyboardKey.keyR): () => _setView(() => view.rulers = !view.rulers),
-      const SingleActivator(LogicalKeyboardKey.keyS): () => _setView(() => view.snap = !view.snap),
-      const SingleActivator(LogicalKeyboardKey.keyF): () => _setView(() => view.frames = !view.frames),
-      const SingleActivator(LogicalKeyboardKey.keyM): () => _setView(() => view.moves = !view.moves),
       cmd(LogicalKeyboardKey.enter): () => _sending ? null : _send(),
       cmd(LogicalKeyboardKey.slash): () => showShortcutHelp(context),
+      // Round 2
+      const SingleActivator(LogicalKeyboardKey.home): () => _goPage(0),
+      const SingleActivator(LogicalKeyboardKey.end): () => _goPage(_pages.length - 1),
+      cmd(LogicalKeyboardKey.keyF): _findReplace,
+      cmd(LogicalKeyboardKey.keyD, shift: true): () => _addPage(copy: true),
+      cmd(LogicalKeyboardKey.keyE, shift: true): () => _exportSvg(copy: true),
+      cmd(LogicalKeyboardKey.keyP): _checkFirst,
+      cmd(LogicalKeyboardKey.keyP, shift: true): _pageNumbers,
+      cmd(LogicalKeyboardKey.keyJ): _centre,
+      cmd(LogicalKeyboardKey.keyU): () => _textTool(kTextTools.firstWhere((t) => t.id == 'upper')),
+      cmd(LogicalKeyboardKey.keyU, shift: true): () => _textTool(kTextTools.firstWhere((t) => t.id == 'lower')),
+      cmd(LogicalKeyboardKey.keyK): () {
+        final b = _box;
+        if (b?.gen != null) setState(() => _clip = (b!.gen!, Map.of(b.params)));
+      },
+      cmd(LogicalKeyboardKey.keyK, shift: true): _pasteParams,
+      cmd(LogicalKeyboardKey.keyF, shift: true): () => _shareSize(kSizeShares.first),
+      cmd(LogicalKeyboardKey.keyR): () {
+        final gens = _cat.generators;
+        if (widget.make && gens.isNotEmpty) addGenerator(gens[math.Random().nextInt(gens.length)]);
+      },
     };
+  }
+
+  /// Plain-letter and Alt-digit keys: only while the page itself has the
+  /// keyboard, so typing in a text field never toggles the view or eats letters.
+  Map<SingleActivator, VoidCallback> _pageKeys() => {
+    const SingleActivator(LogicalKeyboardKey.keyG): () => _setView(() => view.grid = !view.grid),
+    const SingleActivator(LogicalKeyboardKey.keyR): () => _setView(() => view.rulers = !view.rulers),
+    const SingleActivator(LogicalKeyboardKey.keyS): () => _setView(() => view.snap = !view.snap),
+    const SingleActivator(LogicalKeyboardKey.keyF): () => _setView(() => view.frames = !view.frames),
+    const SingleActivator(LogicalKeyboardKey.keyM): () => _setView(() => view.moves = !view.moves),
+    const SingleActivator(LogicalKeyboardKey.keyB): () => _setView(() => view.numbers = !view.numbers),
+    const SingleActivator(LogicalKeyboardKey.keyD): () => _setView(() => view.dim = !view.dim),
+    const SingleActivator(LogicalKeyboardKey.keyP): () => _setView(() => view.starts = !view.starts),
+    for (final (i, k) in const [
+      LogicalKeyboardKey.digit1,
+      LogicalKeyboardKey.digit2,
+      LogicalKeyboardKey.digit3,
+      LogicalKeyboardKey.digit4,
+      LogicalKeyboardKey.digit5,
+      LogicalKeyboardKey.digit6,
+      LogicalKeyboardKey.digit7,
+      LogicalKeyboardKey.digit8,
+      LogicalKeyboardKey.digit9,
+    ].indexed)
+      SingleActivator(k, alt: true): () => _anchor(i),
+  };
+
+  KeyEventResult _pageKey(FocusNode _, KeyEvent e) {
+    if (!_focus.hasPrimaryFocus) return KeyEventResult.ignored;
+    for (final k in _pageKeys().entries) {
+      if (k.key.accepts(e, HardwareKeyboard.instance)) {
+        k.value();
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
   }
 
   void _zoomBy(int d) {
@@ -1915,6 +1998,7 @@ class PlotEditorState extends State<PlotEditor> {
       bindings: _keys(),
       child: Focus(
         focusNode: _focus,
+        onKeyEvent: _pageKey,
         child: LayoutBuilder(
           builder: (context, c) {
             if (c.maxWidth >= 900) {
@@ -2120,6 +2204,7 @@ class PlotEditorState extends State<PlotEditor> {
           ),
         ],
       ),
+      ..._genExtras(b, g),
     ];
   }
 
@@ -2152,6 +2237,7 @@ class PlotEditorState extends State<PlotEditor> {
         ),
       ],
     ),
+    ..._textExtras(b),
     const SizedBox(height: 6),
     Wrap(
       spacing: 6,
@@ -2594,6 +2680,7 @@ class PlotEditorState extends State<PlotEditor> {
             ],
           ),
         ),
+      if (b != null) ...[_gap(), _positionPanel(b)],
       if (b != null && b.gen == null && !b.isPicture && cat.textOptions.isNotEmpty) ...[
         _gap(),
         FoldPanel(
@@ -2634,14 +2721,20 @@ class PlotEditorState extends State<PlotEditor> {
             },
             child: const Text('Clear'),
           ),
-          child: CatalogForm(
-            params: cat.transforms,
-            values: b.tf,
-            onChanged: (k, v) {
-              _mark('tf:$k');
-              setState(() => b.tf[k] = v);
-            },
-            onDone: () => _changed(b, now: true),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              ..._quickTf(b),
+              CatalogForm(
+                params: cat.transforms,
+                values: b.tf,
+                onChanged: (k, v) {
+                  _mark('tf:$k');
+                  setState(() => b.tf[k] = v);
+                },
+                onDone: () => _changed(b, now: true),
+              ),
+            ],
           ),
         ),
       ],
@@ -2716,6 +2809,7 @@ class PlotEditorState extends State<PlotEditor> {
                   onPressed: _pages.length > 1 ? _deletePage : null,
                   icon: const Icon(Icons.delete_outline_rounded),
                 ),
+                _pageExtras(),
               ],
             ),
             Text(
@@ -2807,6 +2901,56 @@ class PlotEditorState extends State<PlotEditor> {
                   selected: view.centre,
                   onSelected: (v) => _setView(() => view.centre = v),
                 ),
+                FilterChip(
+                  label: const Text('Stroke starts'),
+                  tooltip: 'A dot where each pen stroke begins',
+                  selected: view.starts,
+                  onSelected: (v) => _setView(() => view.starts = v),
+                ),
+                FilterChip(
+                  label: const Text('Box numbers'),
+                  tooltip: 'Each box\'s place in the drawing order',
+                  selected: view.numbers,
+                  onSelected: (v) => _setView(() => view.numbers = v),
+                ),
+                FilterChip(
+                  label: const Text('Dim other boxes'),
+                  selected: view.dim,
+                  onSelected: (v) => _setView(() => view.dim = v),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text('Paper colour (preview only)', style: T.small),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final (name, argb) in kPaperColours)
+                  Tooltip(
+                    message: name,
+                    child: Semantics(
+                      button: true,
+                      selected: view.paperColour == argb,
+                      label: '$name paper',
+                      child: InkWell(
+                        onTap: () => _setView(() => view.paperColour = argb),
+                        child: Container(
+                          width: 26,
+                          height: 26,
+                          decoration: BoxDecoration(
+                            color: Color(argb),
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(
+                              color: view.paperColour == argb ? C.text : C.border,
+                              width: view.paperColour == argb ? 3 : 1,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
               ],
             ),
             if (view.grid || view.snap) ...[
@@ -2882,6 +3026,9 @@ class PlotEditorState extends State<PlotEditor> {
               child: const Text('Copy design'),
             ),
             TextButton(onPressed: _pasteDesign, child: const Text('Paste design')),
+            TextButton(onPressed: _saveFile, child: const Text('Save as a file')),
+            TextButton(onPressed: _openFile, child: const Text('Open a file')),
+            TextButton(onPressed: _recover, child: const Text('Recover last work')),
             TextButton(onPressed: _clearPage, child: const Text('Clear page')),
             if (!phone) TextButton(onPressed: () => showShortcutHelp(context), child: const Text('Shortcuts')),
           ],
@@ -2905,13 +3052,17 @@ class PlotEditorState extends State<PlotEditor> {
                 style: T.caption.copyWith(color: C.muted),
               ),
               const SizedBox(height: 8),
-              TextFormField(
-                initialValue: _mergeRows,
+              TextField(
+                controller: _mergeCtl,
                 minLines: 3,
                 maxLines: 8,
                 decoration: const InputDecoration(hintText: 'Omar\nSara\nYousef'),
-                onChanged: (v) => setState(() => _mergeRows = v),
+                onChanged: (v) => setState(() {
+                  _mergeRows = v;
+                  _mergeAt = 0;
+                }),
               ),
+              ..._mergeExtras(rows),
               const SizedBox(height: 6),
               if (_fields.isNotEmpty)
                 Text(
@@ -2934,9 +3085,35 @@ class PlotEditorState extends State<PlotEditor> {
         key: const ValueKey('fold-stats'),
         title: 'Stats',
         icon: Icons.analytics_outlined,
-        child: PlotStatsView(
-          stats: PlotStats.of(_boxes),
-          serviceSeconds: _boxes.fold(0, (t, x) => t + (x.hasContent && !x.hidden ? x.seconds : 0)),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (_pages.length > 1) ...[
+              Wrap(
+                spacing: 6,
+                children: [
+                  ChoiceChip(
+                    label: const Text('This page'),
+                    selected: !_statsAll,
+                    onSelected: (_) => setState(() => _statsAll = false),
+                  ),
+                  ChoiceChip(
+                    label: const Text('Whole design'),
+                    selected: _statsAll,
+                    onSelected: (_) => setState(() => _statsAll = true),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+            ],
+            PlotStatsView(
+              stats: PlotStats.of(_statsAll ? all : _boxes),
+              serviceSeconds: (_statsAll ? all : _boxes).fold(
+                0,
+                (t, x) => t + (x.hasContent && !x.hidden ? x.seconds : 0),
+              ),
+            ),
+          ],
         ),
       ),
       if (cat.plotOptions.isNotEmpty) ...[
@@ -2961,6 +3138,8 @@ class PlotEditorState extends State<PlotEditor> {
         ),
       ],
       _gap(),
+      _sendSettings(),
+      _gap(),
       if (total > 3600) ...[
         Hint(
           'That\'s a long plot (about ${fmtDuration(total)}). Outline, a lighter darkness or a smaller size is quicker.',
@@ -2979,6 +3158,12 @@ class PlotEditorState extends State<PlotEditor> {
           onPressed: _sending ? null : () => _send(thisPage: true),
           child: Text('Send only page ${_page + 1}'),
         ),
+      if (_boxes.length > 1)
+        TextButton(
+          onPressed: _sending ? null : () => _send(onlyPicked: true),
+          child: const Text('Send only the picked box'),
+        ),
+      TextButton(onPressed: _checkFirst, child: const Text('Check first (lists the files, sends nothing)')),
       const SizedBox(height: 6),
       Text(
         '${total > 0 ? 'About ${fmtDuration(total * copies)} of plotting. ' : ''}'
@@ -3020,7 +3205,7 @@ class _PageCanvas extends StatelessWidget {
         final bg = background;
         return Container(
           decoration: BoxDecoration(
-            color: Colors.white,
+            color: Color(view.paperColour),
             border: Border.all(color: C.border),
           ),
           clipBehavior: Clip.hardEdge,
@@ -3280,10 +3465,21 @@ class _BoxesPainter extends CustomPainter {
     final move = Paint()
       ..color = const Color(0x88D32F2F)
       ..strokeWidth = 1;
+    final startDot = Paint()..color = const Color(0xCC2E7D32);
     for (final (i, b) in boxes.indexed) {
+      if (view.numbers) {
+        final tp = TextPainter(
+          text: TextSpan(
+            text: '${i + 1}',
+            style: const TextStyle(fontSize: 11, color: Color(0xFFFFFFFF), backgroundColor: Color(0xCC2962FF)),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        tp.paint(canvas, Offset(b.pos.dx * k, b.pos.dy * k - tp.height));
+      }
       final c = penColor(b.colour);
       final pen = Paint()
-        ..color = b.hidden ? c.withValues(alpha: 0.18) : c
+        ..color = b.hidden ? c.withValues(alpha: 0.18) : (view.dim && i != selected ? c.withValues(alpha: 0.3) : c)
         ..style = PaintingStyle.stroke
         ..strokeWidth = math.max(1, penTip(b.colour) * k)
         ..strokeCap = StrokeCap.round
@@ -3297,6 +3493,7 @@ class _BoxesPainter extends CustomPainter {
           path.lineTo((b.pos.dx + p.dx) * k, (b.pos.dy + p.dy) * k);
         }
         canvas.drawPath(path, pen);
+        if (view.starts && !b.hidden) canvas.drawCircle(start, math.max(1.5, 0.6 * k), startDot);
         if (!b.hidden) last = Offset((b.pos.dx + s.last.dx) * k, (b.pos.dy + s.last.dy) * k);
       }
       if (!view.frames && i != selected && b.error == null) continue;
