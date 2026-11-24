@@ -9,6 +9,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
@@ -31,6 +32,12 @@ const plotColours = {
   'green': Color(0xFF2E7D32),
   'purple': Color(0xFF7B1FA2),
   'orange': Color(0xFFEF6C00),
+};
+
+const drawModes = {
+  'outline': ('Outline', 'Line art, logos, a printed page'),
+  'sketch': ('Sketch', 'A photo as contour lines'),
+  'shade': ('Shade', 'A photo with hatching, denser where darker'),
 };
 
 const plotStyles = {
@@ -60,7 +67,18 @@ class PlotBox {
     int? seed,
     this.colour = 'blue',
     this.pos = const Offset(17, 23),
+    this.isPicture = false,
   }) : seed = seed ?? math.Random().nextInt(1 << 30);
+
+  // A picture drawn as pen lines (the Draw tab, or added on a page).
+  final bool isPicture;
+  String? picture; // base64 PNG, at most 1000 px wide
+  double aspect = 1; // height / width
+  String mode = 'sketch'; // outline, sketch, shade
+  double width = 150; // mm
+  double level = 0.5; // darkness threshold
+
+  bool get hasContent => isPicture ? picture != null : text.trim().isNotEmpty;
 
   // From the plot service's preview: strokes relative to [pos] (mm, y down).
   List<List<Offset>> paths = const [];
@@ -69,15 +87,23 @@ class PlotBox {
   String? error;
   bool busy = false;
 
-  Map<String, dynamic> toJson() => {
-        'text': text,
-        'style': style,
-        'em': em,
-        'x_mm': pos.dx,
-        'y_mm': pos.dy,
-        'mistakes': mistakes ? 0.06 : 0,
-        'seed': seed, // the same seed for preview and plot, so they match
-      };
+  Map<String, dynamic> toJson() => isPicture
+      ? {'image': picture, 'mode': mode, 'w_mm': width, 'x_mm': pos.dx, 'y_mm': pos.dy, 'level': level}
+      : {
+          'text': text,
+          'style': style,
+          'em': em,
+          'x_mm': pos.dx,
+          'y_mm': pos.dy,
+          'mistakes': mistakes ? 0.06 : 0,
+          'seed': seed, // the same seed for preview and plot, so they match
+        };
+
+  /// Off the A4 sheet? Pictures check here as they move (their lines don't change).
+  String? get offPage =>
+      pos.dx < 0 || pos.dy < 0 || pos.dx + size.width > kPage.width || pos.dy + size.height > kPage.height
+      ? 'This runs off the A4 page; move it or make it smaller'
+      : null;
 }
 
 /// Boxes grouped by pen colour, in the order the colours first appear: one
@@ -128,8 +154,11 @@ class PlotApi {
   PlotApi(this.h);
 
   Future<Map<String, dynamic>> _post(String path, Map<String, dynamic> body) async {
-    final r = await h.post(Uri(scheme: 'http', host: 'bridge', path: '/slicer/plot/$path'),
-        headers: {'content-type': 'application/json'}, body: jsonEncode(body));
+    final r = await h.post(
+      Uri(scheme: 'http', host: 'bridge', path: '/slicer/plot/$path'),
+      headers: {'content-type': 'application/json'},
+      body: jsonEncode(body),
+    );
     Map<String, dynamic>? j;
     try {
       j = (jsonDecode(r.body) as Map).cast<String, dynamic>();
@@ -144,8 +173,11 @@ class PlotApi {
   Future<Map<String, dynamic>> preview(PlotBox b) => _post('preview', b.toJson());
 
   /// Makes the G-code and uploads it (never starts it). Returns {file, seconds}.
-  Future<Map<String, dynamic>> send(String name, List<PlotBox> boxes) =>
-      _post('send', {'name': name, 'boxes': [for (final b in boxes) b.toJson()], 'start': false});
+  Future<Map<String, dynamic>> send(String name, List<PlotBox> boxes) => _post('send', {
+    'name': name,
+    'boxes': [for (final b in boxes) b.toJson()],
+    'start': false,
+  });
 }
 
 /// An uploaded file waiting for its pen.
@@ -188,17 +220,27 @@ class _PlotterPageState extends State<PlotterPage> {
         title: StreamBuilder<PrinterStatus>(
           stream: c.stream,
           initialData: c.status,
-          builder: (_, snap) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(widget.printer.name, overflow: TextOverflow.ellipsis, style: T.title),
-            Text(plotSummary(snap.data!), style: T.caption.copyWith(color: C.muted, fontWeight: FontWeight.w400)),
-          ]),
+          builder: (_, snap) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(widget.printer.name, overflow: TextOverflow.ellipsis, style: T.title),
+              Text(
+                plotSummary(snap.data!),
+                style: T.caption.copyWith(color: C.muted, fontWeight: FontWeight.w400),
+              ),
+            ],
+          ),
         ),
       ),
-      body: IndexedStack(index: _tab, children: [
-        _ControlTab(client: c, steps: _steps, filesEpoch: _filesEpoch, onClear: () => setState(_steps.clear)),
-        PlotEditor(client: c, worksheet: false, onSent: _sent),
-        PlotEditor(client: c, worksheet: true, onSent: _sent),
-      ]),
+      body: IndexedStack(
+        index: _tab,
+        children: [
+          _ControlTab(client: c, steps: _steps, filesEpoch: _filesEpoch, onClear: () => setState(_steps.clear)),
+          PlotEditor(client: c, worksheet: false, onSent: _sent),
+          PlotEditor(client: c, worksheet: true, onSent: _sent),
+          PlotEditor(client: c, worksheet: true, draw: true, onSent: _sent),
+        ],
+      ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tab,
         onDestinationSelected: (i) => setState(() => _tab = i),
@@ -206,6 +248,7 @@ class _PlotterPageState extends State<PlotterPage> {
           NavigationDestination(icon: Icon(Icons.gesture_rounded), label: 'Plot'),
           NavigationDestination(icon: Icon(Icons.edit_rounded), label: 'Write'),
           NavigationDestination(icon: Icon(Icons.description_rounded), label: 'On a page'),
+          NavigationDestination(icon: Icon(Icons.draw_rounded), label: 'Draw'),
         ],
       ),
     );
@@ -232,22 +275,25 @@ class _ControlTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => StreamBuilder<PrinterStatus>(
-        stream: client.stream,
-        initialData: client.status,
-        builder: (context, snap) {
-          final s = snap.data!;
-          final ready = s.online && s.klippy == 'ready';
-          final active = s.state == 'printing' || s.state == 'paused';
-          final idle = ready && s.homed && !active;
-          return ListView(padding: const EdgeInsets.all(16), children: [
-            _status(context, s, ready, active),
-            if (steps.isNotEmpty) ...[const SizedBox(height: 12), _queue(context, idle)],
-            if (idle) ...[const SizedBox(height: 12), _pen(context, s)],
-            const SizedBox(height: 12),
-            _PlotFiles(key: ValueKey(filesEpoch), client: client, canPlot: idle),
-          ]);
-        },
+    stream: client.stream,
+    initialData: client.status,
+    builder: (context, snap) {
+      final s = snap.data!;
+      final ready = s.online && s.klippy == 'ready';
+      final active = s.state == 'printing' || s.state == 'paused';
+      final idle = ready && s.homed && !active;
+      return ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _status(context, s, ready, active),
+          if (steps.isNotEmpty) ...[const SizedBox(height: 12), _queue(context, idle)],
+          if (idle) ...[const SizedBox(height: 12), _pen(context, s)],
+          const SizedBox(height: 12),
+          _PlotFiles(key: ValueKey(filesEpoch), client: client, canPlot: idle),
+        ],
       );
+    },
+  );
 
   Widget _status(BuildContext context, PrinterStatus s, bool ready, bool active) {
     final pos = s.toolPosition;
@@ -257,80 +303,103 @@ class _ControlTab extends StatelessWidget {
       title: 'Plotter',
       icon: Icons.gesture_rounded,
       trailing: s.online ? StatusPill(state: s.state, online: s.online, dense: true) : null,
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        if (!s.online)
-          Text(client.linkError ?? 'Connecting…', style: T.small.copyWith(color: C.muted))
-        else if (s.klippy != 'ready')
-          Hint('Klipper is ${s.klippy}. ${s.klippyMessage ?? ''}'.trim(), color: C.danger)
-        else ...[
-          if (!s.homed) ...[
-            const Hint('Not homed. Home it before plotting (it forgets after a restart).'),
-            const SizedBox(height: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (!s.online)
+            Text(client.linkError ?? 'Connecting…', style: T.small.copyWith(color: C.muted))
+          else if (s.klippy != 'ready')
+            Hint('Klipper is ${s.klippy}. ${s.klippyMessage ?? ''}'.trim(), color: C.danger)
+          else ...[
+            if (!s.homed) ...[
+              const Hint('Not homed. Home it before plotting (it forgets after a restart).'),
+              const SizedBox(height: 12),
+            ],
+            StatGrid(
+              columns: 3,
+              children: [
+                StatTile(label: 'X', value: p(0)),
+                StatTile(label: 'Y', value: p(1)),
+                StatTile(label: 'Z', value: p(2)),
+              ],
+            ),
+            if (active) ...[
+              const SizedBox(height: 12),
+              Text(s.filename?.split('/').last ?? '', overflow: TextOverflow.ellipsis, style: T.value),
+              const SizedBox(height: 8),
+              LinearProgressIndicator(value: s.progress),
+              const SizedBox(height: 12),
+              StatGrid(
+                columns: 3,
+                children: [
+                  StatTile(label: 'Progress', value: '${(s.progress * 100).round()}%'),
+                  StatTile(label: 'Elapsed', value: fmtDuration(s.printDuration)),
+                  StatTile(label: 'Left', value: left == null ? '—' : fmtDuration(left)),
+                ],
+              ),
+            ],
           ],
-          StatGrid(columns: 3, children: [
-            StatTile(label: 'X', value: p(0)),
-            StatTile(label: 'Y', value: p(1)),
-            StatTile(label: 'Z', value: p(2)),
-          ]),
-          if (active) ...[
+          if (ready) ...[
             const SizedBox(height: 12),
-            Text(s.filename?.split('/').last ?? '', overflow: TextOverflow.ellipsis, style: T.value),
-            const SizedBox(height: 8),
-            LinearProgressIndicator(value: s.progress),
-            const SizedBox(height: 12),
-            StatGrid(columns: 3, children: [
-              StatTile(label: 'Progress', value: '${(s.progress * 100).round()}%'),
-              StatTile(label: 'Elapsed', value: fmtDuration(s.printDuration)),
-              StatTile(label: 'Left', value: left == null ? '—' : fmtDuration(left)),
-            ]),
-          ],
-        ],
-        if (ready) ...[
-          const SizedBox(height: 12),
-          Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
-            if (s.state == 'printing')
-              FilledButton.tonalIcon(
-                  onPressed: () => run(context, client.pause, done: 'Pausing'),
-                  icon: const Icon(Icons.pause_rounded),
-                  label: const Text('Pause')),
-            if (s.state == 'paused')
-              FilledButton.icon(
-                  onPressed: () => run(context, client.resume, done: 'Resuming'),
-                  icon: const Icon(Icons.play_arrow_rounded),
-                  label: const Text('Resume')),
-            if (active)
-              OutlinedButton.icon(
-                  onPressed: () async {
-                    if (await confirm(context, 'Cancel this plot?',
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (s.state == 'printing')
+                  FilledButton.tonalIcon(
+                    onPressed: () => run(context, client.pause, done: 'Pausing'),
+                    icon: const Icon(Icons.pause_rounded),
+                    label: const Text('Pause'),
+                  ),
+                if (s.state == 'paused')
+                  FilledButton.icon(
+                    onPressed: () => run(context, client.resume, done: 'Resuming'),
+                    icon: const Icon(Icons.play_arrow_rounded),
+                    label: const Text('Resume'),
+                  ),
+                if (active)
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      if (await confirm(
+                            context,
+                            'Cancel this plot?',
                             message: 'The pen lifts and the plot stops. It can\'t be resumed.',
                             action: 'Cancel plot',
-                            danger: true) &&
-                        context.mounted) {
-                      run(context, client.cancel, done: 'Cancelled');
-                    }
-                  },
-                  icon: const Icon(Icons.stop_rounded),
-                  label: const Text('Cancel')),
-            if (!active && !s.homed) _homeButton(context, filled: true),
-            FilterChip(
-              avatar: const Icon(Icons.lightbulb_outline_rounded, size: 18),
-              label: const Text('Light'),
-              selected: s.plotLight,
-              onSelected: (on) =>
-                  run(context, () => client.gcode('SET_LED LED=LED_Light WHITE=${on ? 1 : 0}')),
+                            danger: true,
+                          ) &&
+                          context.mounted) {
+                        run(context, client.cancel, done: 'Cancelled');
+                      }
+                    },
+                    icon: const Icon(Icons.stop_rounded),
+                    label: const Text('Cancel'),
+                  ),
+                if (!active && !s.homed) _homeButton(context, filled: true),
+                FilterChip(
+                  avatar: const Icon(Icons.lightbulb_outline_rounded, size: 18),
+                  label: const Text('Light'),
+                  selected: s.plotLight,
+                  onSelected: (on) => run(context, () => client.gcode('SET_LED LED=LED_Light WHITE=${on ? 1 : 0}')),
+                ),
+              ],
             ),
-          ]),
+          ],
         ],
-      ]),
+      ),
     );
   }
 
   Widget _homeButton(BuildContext context, {bool filled = false}) {
     Future<void> go() async {
-      if (await confirm(context, 'Home the plotter?',
-              message: 'The head and bed move to their end stops. Clear the bed of anything but the paper tray, '
-                  'and keep hands away.',
-              action: 'Home') &&
+      if (await confirm(
+            context,
+            'Home the plotter?',
+            message:
+                'The head and bed move to their end stops. Clear the bed of anything but the paper tray, '
+                'and keep hands away.',
+            action: 'Home',
+          ) &&
           context.mounted) {
         run(context, () => client.gcode('G28'), done: 'Homed');
       }
@@ -344,100 +413,135 @@ class _ControlTab extends StatelessWidget {
   }
 
   Widget _queue(BuildContext context, bool idle) => Panel(
-        title: 'Ready to plot',
-        icon: Icons.playlist_play_rounded,
-        trailing: TextButton(onPressed: onClear, child: const Text('Clear')),
-        child: Column(children: [
-          for (final (i, st) in steps.indexed)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: CircleAvatar(radius: 10, backgroundColor: plotColours[st.colour] ?? C.muted),
-              title: Text('${i == 0 ? 'Load' : 'Swap to'} the ${st.colour.toUpperCase()} pen'),
-              subtitle: Text('${st.file} · about ${fmtDuration(st.seconds)}'),
-              trailing: st.started
-                  ? Icon(Icons.check_rounded, color: C.accent)
-                  : FilledButton(
-                      // One at a time, in order: the earlier colours first.
-                      onPressed: idle && steps.take(i).every((e) => e.started)
-                          ? () async {
-                              if (await confirm(context, 'Load the ${st.colour.toUpperCase()} pen',
-                                      message: 'With the ${st.colour} pen in the holder and paper in the tray, '
-                                          'plot ${st.file} (about ${fmtDuration(st.seconds)})? '
-                                          'The plotter starts moving straight away.',
-                                      action: 'Plot') &&
-                                  context.mounted) {
-                                await run(context, () async {
-                                  await client.startPrint(st.file);
-                                  st.started = true;
-                                }, done: 'Plotting ${st.file}');
-                              }
+    title: 'Ready to plot',
+    icon: Icons.playlist_play_rounded,
+    trailing: TextButton(onPressed: onClear, child: const Text('Clear')),
+    child: Column(
+      children: [
+        for (final (i, st) in steps.indexed)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: CircleAvatar(radius: 10, backgroundColor: plotColours[st.colour] ?? C.muted),
+            title: Text('${i == 0 ? 'Load' : 'Swap to'} the ${st.colour.toUpperCase()} pen'),
+            subtitle: Text('${st.file} · about ${fmtDuration(st.seconds)}'),
+            trailing: st.started
+                ? Icon(Icons.check_rounded, color: C.accent)
+                : FilledButton(
+                    // One at a time, in order: the earlier colours first.
+                    onPressed: idle && steps.take(i).every((e) => e.started)
+                        ? () async {
+                            if (await confirm(
+                                  context,
+                                  'Load the ${st.colour.toUpperCase()} pen',
+                                  message:
+                                      'With the ${st.colour} pen in the holder and paper in the tray, '
+                                      'plot ${st.file} (about ${fmtDuration(st.seconds)})? '
+                                      'The plotter starts moving straight away.',
+                                  action: 'Plot',
+                                ) &&
+                                context.mounted) {
+                              await run(context, () async {
+                                await client.startPrint(st.file);
+                                st.started = true;
+                              }, done: 'Plotting ${st.file}');
                             }
-                          : null,
-                      child: const Text('Plot'),
-                    ),
-            ),
-        ]),
-      );
+                          }
+                        : null,
+                    child: const Text('Plot'),
+                  ),
+          ),
+      ],
+    ),
+  );
 
   Widget _pen(BuildContext context, PrinterStatus s) {
     final v = s.plotVars;
     final down = (v['plot_zdown'] as num?)?.toDouble();
-    void setDown(double z) => run(context,
-        () => client.gcode('SAVE_VARIABLE VARIABLE=plot_zdown VALUE=${math.max(0, z).toStringAsFixed(2)}'));
+    void setDown(double z) => run(
+      context,
+      () => client.gcode('SAVE_VARIABLE VARIABLE=plot_zdown VALUE=${math.max(0, z).toStringAsFixed(2)}'),
+    );
     return Panel(
       title: 'Pen setup',
       icon: Icons.edit_note_rounded,
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Wrap(spacing: 8, runSpacing: 8, children: [
-          OutlinedButton.icon(
-              onPressed: () => run(context, () => client.gcode('PEN_UP')),
-              icon: const Icon(Icons.north_rounded),
-              label: const Text('Pen up')),
-          OutlinedButton.icon(
-              onPressed: () => run(context, () => client.gcode('PEN_DOWN')),
-              icon: const Icon(Icons.south_rounded),
-              label: const Text('Pen down')),
-        ]),
-        const SizedBox(height: 12),
-        Row(children: [
-          Expanded(child: Text('Pen-down height', style: T.small)),
-          IconButton(
-              tooltip: 'Lower 0.1 mm (presses harder)',
-              onPressed: down == null ? null : () => setDown(down - 0.1),
-              icon: const Icon(Icons.remove_rounded)),
-          SizedBox(
-              width: 64,
-              child: Text(down == null ? '—' : 'Z ${down.toStringAsFixed(2)}', textAlign: TextAlign.center, style: T.value)),
-          IconButton(
-              tooltip: 'Raise 0.1 mm (lighter)',
-              onPressed: down == null ? null : () => setDown(down + 0.1),
-              icon: const Icon(Icons.add_rounded)),
-        ]),
-        Text(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                onPressed: () => run(context, () => client.gcode('PEN_UP')),
+                icon: const Icon(Icons.north_rounded),
+                label: const Text('Pen up'),
+              ),
+              OutlinedButton.icon(
+                onPressed: () => run(context, () => client.gcode('PEN_DOWN')),
+                icon: const Icon(Icons.south_rounded),
+                label: const Text('Pen down'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(child: Text('Pen-down height', style: T.small)),
+              IconButton(
+                tooltip: 'Lower 0.1 mm (presses harder)',
+                onPressed: down == null ? null : () => setDown(down - 0.1),
+                icon: const Icon(Icons.remove_rounded),
+              ),
+              SizedBox(
+                width: 64,
+                child: Text(
+                  down == null ? '—' : 'Z ${down.toStringAsFixed(2)}',
+                  textAlign: TextAlign.center,
+                  style: T.value,
+                ),
+              ),
+              IconButton(
+                tooltip: 'Raise 0.1 mm (lighter)',
+                onPressed: down == null ? null : () => setDown(down + 0.1),
+                icon: const Icon(Icons.add_rounded),
+              ),
+            ],
+          ),
+          Text(
             'Lift ${v['plot_lift'] ?? '—'} mm between strokes · origin X${v['plot_ox'] ?? '—'} Y${v['plot_oy'] ?? '—'}. '
             'The new height applies at the next Pen down.',
-            style: T.caption.copyWith(color: C.muted)),
-        const SizedBox(height: 12),
-        Wrap(spacing: 8, runSpacing: 8, children: [
-          OutlinedButton.icon(
-            onPressed: () async {
-              final pos = s.toolPosition;
-              final at = pos.length > 1 ? ' (X${pos[0].toStringAsFixed(1)} Y${pos[1].toStringAsFixed(1)})' : '';
-              if (await confirm(context, 'Set the origin here?',
-                      message: 'Saves where the pen is now$at as the top-left of the writing area. '
-                          'Text placed on the page was measured for the current origin, so it will land '
-                          'somewhere else until the page is measured again.',
-                      action: 'Set origin') &&
-                  context.mounted) {
-                run(context, () => client.gcode('PLOT_SET_ORIGIN'), done: 'Origin saved');
-              }
-            },
-            icon: const Icon(Icons.my_location_rounded),
-            label: const Text('Set origin'),
+            style: T.caption.copyWith(color: C.muted),
           ),
-          _homeButton(context),
-        ]),
-      ]),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final pos = s.toolPosition;
+                  final at = pos.length > 1 ? ' (X${pos[0].toStringAsFixed(1)} Y${pos[1].toStringAsFixed(1)})' : '';
+                  if (await confirm(
+                        context,
+                        'Set the origin here?',
+                        message:
+                            'Saves where the pen is now$at as the top-left of the writing area. '
+                            'Text placed on the page was measured for the current origin, so it will land '
+                            'somewhere else until the page is measured again.',
+                        action: 'Set origin',
+                      ) &&
+                      context.mounted) {
+                    run(context, () => client.gcode('PLOT_SET_ORIGIN'), done: 'Origin saved');
+                  }
+                },
+                icon: const Icon(Icons.my_location_rounded),
+                label: const Text('Set origin'),
+              ),
+              _homeButton(context),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }
@@ -462,42 +566,51 @@ class _PlotFilesState extends State<_PlotFiles> {
 
   @override
   Widget build(BuildContext context) => Panel(
-        title: 'Files',
-        icon: Icons.folder_rounded,
-        trailing: IconButton(
-            tooltip: 'Refresh', onPressed: () => setState(() => _files = _load()), icon: const Icon(Icons.refresh_rounded)),
-        child: FutureBuilder<List<GcodeFile>>(
-          future: _files,
-          builder: (context, snap) {
-            if (snap.hasError) return Text(cleanError('${snap.error}'), style: T.small.copyWith(color: C.muted));
-            if (!snap.hasData) return const Center(child: CircularProgressIndicator());
-            if (snap.data!.isEmpty) return Text('No files yet', style: T.small.copyWith(color: C.muted));
-            return Column(children: [
-              for (final f in snap.data!)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(f.name, overflow: TextOverflow.ellipsis),
-                  subtitle: Text('${fmtBytes(f.size)} · ${fmtAgo(f.modified)}'),
-                  trailing: OutlinedButton(
-                    onPressed: widget.canPlot
-                        ? () async {
-                            if (await confirm(context, 'Plot ${f.name}?',
-                                    message: 'Load the right pen and put the paper in first. '
-                                        'The plotter starts moving straight away.',
-                                    action: 'Plot') &&
-                                context.mounted) {
-                              run(context, () => widget.client.startPrint(f.path), done: 'Plotting ${f.name}');
-                            }
+    title: 'Files',
+    icon: Icons.folder_rounded,
+    trailing: IconButton(
+      tooltip: 'Refresh',
+      onPressed: () => setState(() => _files = _load()),
+      icon: const Icon(Icons.refresh_rounded),
+    ),
+    child: FutureBuilder<List<GcodeFile>>(
+      future: _files,
+      builder: (context, snap) {
+        if (snap.hasError) return Text(cleanError('${snap.error}'), style: T.small.copyWith(color: C.muted));
+        if (!snap.hasData) return const Center(child: CircularProgressIndicator());
+        if (snap.data!.isEmpty) return Text('No files yet', style: T.small.copyWith(color: C.muted));
+        return Column(
+          children: [
+            for (final f in snap.data!)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(f.name, overflow: TextOverflow.ellipsis),
+                subtitle: Text('${fmtBytes(f.size)} · ${fmtAgo(f.modified)}'),
+                trailing: OutlinedButton(
+                  onPressed: widget.canPlot
+                      ? () async {
+                          if (await confirm(
+                                context,
+                                'Plot ${f.name}?',
+                                message:
+                                    'Load the right pen and put the paper in first. '
+                                    'The plotter starts moving straight away.',
+                                action: 'Plot',
+                              ) &&
+                              context.mounted) {
+                            run(context, () => widget.client.startPrint(f.path), done: 'Plotting ${f.name}');
                           }
-                        : null,
-                    child: const Text('Plot'),
-                  ),
+                        }
+                      : null,
+                  child: const Text('Plot'),
                 ),
-              if (!widget.canPlot) Hint('Home the plotter, and wait for it to be idle, to plot a file.', color: C.muted),
-            ]);
-          },
-        ),
-      );
+              ),
+            if (!widget.canPlot) Hint('Home the plotter, and wait for it to be idle, to plot a file.', color: C.muted),
+          ],
+        );
+      },
+    ),
+  );
 }
 
 // --- Write / Write on this page ----------------------------------------------
@@ -508,7 +621,7 @@ class _Background {
   final Size size; // image pixels
   List<Offset> corners; // top-left, top-right, bottom-right, bottom-left (image px)
   _Background(this.bytes, this.size)
-      : corners = [Offset.zero, Offset(size.width, 0), Offset(size.width, size.height), Offset(0, size.height)];
+    : corners = [Offset.zero, Offset(size.width, 0), Offset(size.width, size.height), Offset(0, size.height)];
 }
 
 class PlotEditor extends StatefulWidget {
@@ -516,17 +629,32 @@ class PlotEditor extends StatefulWidget {
 
   /// "Write on this page": a page photo behind, any number of boxes.
   final bool worksheet;
+
+  /// "Draw": starts with a picture instead of text.
+  final bool draw;
   final void Function(List<PlotStep>) onSent;
 
   /// For tests: a ready API instead of the home bridge.
   final PlotApi? api;
-  const PlotEditor({super.key, required this.client, required this.worksheet, required this.onSent, this.api});
+  const PlotEditor({
+    super.key,
+    required this.client,
+    required this.worksheet,
+    this.draw = false,
+    required this.onSent,
+    this.api,
+  });
   @override
   State<PlotEditor> createState() => _PlotEditorState();
 }
 
 class _PlotEditorState extends State<PlotEditor> {
-  late final _boxes = [PlotBox(pos: widget.worksheet ? const Offset(20, 40) : const Offset(17, 23))];
+  late final _boxes = [
+    PlotBox(
+      isPicture: widget.draw,
+      pos: widget.draw ? const Offset(10, 10) : (widget.worksheet ? const Offset(20, 40) : const Offset(17, 23)),
+    ),
+  ];
   int _sel = 0;
   final _text = TextEditingController();
   final _timers = <PlotBox, Timer>{};
@@ -576,7 +704,7 @@ class _PlotEditorState extends State<PlotEditor> {
   void _changed(PlotBox b, {bool now = false}) {
     setState(() {});
     _timers[b]?.cancel();
-    if (b.text.trim().isEmpty) {
+    if (!b.hasContent) {
       setState(() {
         b.paths = const [];
         b.size = Size.zero;
@@ -627,7 +755,7 @@ class _PlotEditorState extends State<PlotEditor> {
     if (i != null && i != _sel) return _select(i);
     if (i == null) {
       _box.pos = _clamp(mm);
-      _changed(_box, now: true); // the wrap width depends on where it starts
+      _moved(_box);
     }
   }
 
@@ -643,24 +771,67 @@ class _PlotEditorState extends State<PlotEditor> {
   }
 
   void _dragEnd() {
-    if (_dragging != null) _changed(_boxes[_dragging!], now: true);
+    if (_dragging != null) _moved(_boxes[_dragging!]);
     _dragging = null;
+  }
+
+  /// Text re-wraps where it starts; a picture's lines stay the same.
+  void _moved(PlotBox b) {
+    if (!b.isPicture) return _changed(b, now: true); // the wrap width depends on where it starts
+    if (b.paths.isNotEmpty && !b.busy) setState(() => b.error = b.offPage);
+  }
+
+  /// A photo, image or the first page of a PDF, as bytes (null if cancelled).
+  Future<Uint8List?> _pickImage({bool camera = false}) async {
+    if (camera) {
+      return (await ImagePicker().pickImage(source: ImageSource.camera, maxWidth: 2400))?.readAsBytes();
+    }
+    final picked = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: const ['jpg', 'jpeg', 'png', 'heic', 'webp', 'pdf'],
+    );
+    if (picked.isEmpty) return null;
+    final f = picked.first;
+    final bytes = await f.readAsBytes();
+    return f.name.toLowerCase().endsWith('.pdf') ? _pdfPage(bytes) : bytes;
+  }
+
+  /// Puts a picture in [b], sized to fill the page (10 mm margins).
+  Future<void> _pickPicture(PlotBox b, {bool camera = false}) async {
+    try {
+      final bytes = await _pickImage(camera: camera);
+      if (bytes == null) return;
+      final codec = await ui.instantiateImageCodec(bytes);
+      final first = (await codec.getNextFrame()).image;
+      final (w, h) = (first.width, first.height);
+      first.dispose();
+      // The service draws at about 0.25 mm per pixel: 1000 px is plenty, and keeps requests small.
+      final small = (await (await ui.instantiateImageCodec(
+        bytes,
+        targetWidth: math.min(w, 1000),
+      )).getNextFrame()).image;
+      final png = await small.toByteData(format: ui.ImageByteFormat.png);
+      small.dispose();
+      b
+        ..picture = base64Encode(png!.buffer.asUint8List())
+        ..aspect = h / w;
+      _fill(b);
+    } catch (e) {
+      if (mounted) setState(() => b.error = 'Couldn\'t open that: ${cleanError('$e')}');
+    }
+  }
+
+  /// As big as fits on the page with 10 mm margins, centred.
+  void _fill(PlotBox b) {
+    b.width = math.min(kPage.width - 20, (kPage.height - 20) / b.aspect).floorToDouble();
+    b.pos = Offset((kPage.width - b.width) / 2, (kPage.height - b.width * b.aspect) / 2);
+    _changed(b, now: true);
   }
 
   Future<void> _pickBackground({bool camera = false}) async {
     setState(() => _bgError = null);
     try {
-      Uint8List? bytes;
-      if (camera) {
-        bytes = await (await ImagePicker().pickImage(source: ImageSource.camera, maxWidth: 2400))?.readAsBytes();
-      } else {
-        final picked = await FilePicker.pickFiles(
-            type: FileType.custom, allowedExtensions: const ['jpg', 'jpeg', 'png', 'heic', 'webp', 'pdf']);
-        if (picked.isEmpty) return;
-        final f = picked.first;
-        bytes = await f.readAsBytes();
-        if (f.name.toLowerCase().endsWith('.pdf')) bytes = await _pdfPage(bytes);
-      }
+      final bytes = await _pickImage(camera: camera);
       if (bytes == null) return;
       final img = await decodeImageFromList(bytes);
       final bg = _Background(bytes, Size(img.width.toDouble(), img.height.toDouble()));
@@ -692,17 +863,17 @@ class _PlotEditorState extends State<PlotEditor> {
   Future<void> _adjustCorners() async {
     final bg = _bg;
     if (bg == null) return;
-    final c = await Navigator.push<List<Offset>>(
-        context, MaterialPageRoute(builder: (_) => _CornerEditor(bg: bg)));
+    final c = await Navigator.push<List<Offset>>(context, MaterialPageRoute(builder: (_) => _CornerEditor(bg: bg)));
     if (c != null) setState(() => bg.corners = c);
   }
 
   Future<void> _send() async {
-    final boxes = _boxes.where((b) => b.text.trim().isNotEmpty).toList();
-    if (boxes.isEmpty) return toast(context, 'Write some text first');
+    final boxes = _boxes.where((b) => b.hasContent).toList();
+    if (boxes.isEmpty) return toast(context, widget.draw ? 'Pick a picture first' : 'Write some text first');
     for (final b in boxes) {
       if (b.paths.isEmpty || b.busy) await _preview(b);
       if (!mounted) return;
+      if (b.isPicture) b.error ??= b.offPage;
       if (b.error != null) {
         _select(_boxes.indexOf(b));
         return toast(context, b.error!);
@@ -711,7 +882,7 @@ class _PlotEditorState extends State<PlotEditor> {
     setState(() => _sending = true);
     try {
       final now = DateTime.now();
-      final slug = boxes.first.text.trim().split(RegExp(r'\s+')).take(3).join('_');
+      final slug = boxes.first.isPicture ? 'drawing' : boxes.first.text.trim().split(RegExp(r'\s+')).take(3).join('_');
       final base = '${slug}_${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}';
       final steps = <PlotStep>[];
       for (final (colour, group) in groupByColour(boxes)) {
@@ -738,179 +909,353 @@ class _PlotEditorState extends State<PlotEditor> {
       onDragEnd: _dragEnd,
     );
     final controls = _controls(context);
-    return LayoutBuilder(builder: (context, c) {
-      if (c.maxWidth >= 900) {
-        return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Expanded(child: Padding(padding: const EdgeInsets.all(16), child: Center(child: page))),
-          SizedBox(width: 380, child: ListView(padding: const EdgeInsets.fromLTRB(0, 16, 16, 16), children: controls)),
-        ]);
-      }
-      return ListView(padding: const EdgeInsets.all(16), children: [
-        ConstrainedBox(constraints: const BoxConstraints(maxHeight: 560), child: Center(child: page)),
-        const SizedBox(height: 16),
-        ...controls,
-      ]);
-    });
+    return LayoutBuilder(
+      builder: (context, c) {
+        if (c.maxWidth >= 900) {
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Center(child: page),
+                ),
+              ),
+              SizedBox(
+                width: 380,
+                child: ListView(padding: const EdgeInsets.fromLTRB(0, 16, 16, 16), children: controls),
+              ),
+            ],
+          );
+        }
+        return ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 560),
+              child: Center(child: page),
+            ),
+            const SizedBox(height: 16),
+            ...controls,
+          ],
+        );
+      },
+    );
   }
+
+  List<Widget> _pictureFields(PlotBox b, bool phone) => [
+    Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        if (phone)
+          OutlinedButton.icon(
+            onPressed: () => _pickPicture(b, camera: true),
+            icon: const Icon(Icons.photo_camera_rounded),
+            label: const Text('Take a photo'),
+          ),
+        OutlinedButton.icon(
+          onPressed: () => _pickPicture(b),
+          icon: const Icon(Icons.upload_file_rounded),
+          label: Text(b.picture == null ? 'Image or PDF' : 'Another picture'),
+        ),
+        if (b.picture != null)
+          OutlinedButton.icon(
+            onPressed: () => _fill(b),
+            icon: const Icon(Icons.fit_screen_rounded),
+            label: const Text('Fill the page'),
+          ),
+      ],
+    ),
+    if (b.picture == null) ...[
+      const SizedBox(height: 8),
+      Text(
+        'A photo, a drawing, a logo or a printed page (PDF). It is drawn as pen lines.',
+        style: T.caption.copyWith(color: C.muted),
+      ),
+    ] else ...[
+      const SizedBox(height: 12),
+      Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          for (final e in drawModes.entries)
+            Tooltip(
+              message: e.value.$2,
+              child: ChoiceChip(
+                label: Text(e.value.$1),
+                selected: b.mode == e.key,
+                onSelected: (_) {
+                  b.mode = e.key;
+                  _changed(b, now: true);
+                },
+              ),
+            ),
+        ],
+      ),
+      const SizedBox(height: 4),
+      Text(drawModes[b.mode]!.$2, style: T.caption.copyWith(color: C.muted)),
+      Row(
+        children: [
+          Text('Width', style: T.small),
+          Expanded(
+            child: Slider(
+              value: b.width.clamp(20, 200),
+              min: 20,
+              max: 200,
+              divisions: 36,
+              label: '${b.width.round()} mm',
+              onChanged: (v) => setState(() => b.width = v),
+              onChangeEnd: (_) => _changed(b, now: true),
+            ),
+          ),
+          SizedBox(width: 56, child: Text('${b.width.round()} mm', style: T.small)),
+        ],
+      ),
+      Row(
+        children: [
+          Text('Darkness', style: T.small),
+          Expanded(
+            child: Slider(
+              value: b.level,
+              min: 0.2,
+              max: 0.8,
+              divisions: 12,
+              label: b.level < 0.4 ? 'only the darkest' : (b.level > 0.6 ? 'more of it' : 'middle'),
+              onChanged: (v) => setState(() => b.level = v),
+              onChangeEnd: (_) => _changed(b, now: true),
+            ),
+          ),
+        ],
+      ),
+    ],
+  ];
 
   List<Widget> _controls(BuildContext context) {
     final b = _box;
-    final total = _boxes.fold<int>(0, (t, b) => t + (b.text.trim().isEmpty ? 0 : b.seconds));
-    final colours = {for (final b in _boxes) if (b.text.trim().isNotEmpty) b.colour};
+    final total = _boxes.fold<int>(0, (t, b) => t + (b.hasContent ? b.seconds : 0));
+    final colours = {
+      for (final b in _boxes)
+        if (b.hasContent) b.colour,
+    };
+    final phone =
+        !kIsWeb && (defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.android);
     return [
-      if (widget.worksheet)
+      if (widget.worksheet && !widget.draw)
         Panel(
           title: 'The page',
           icon: Icons.image_rounded,
-          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Wrap(spacing: 8, runSpacing: 8, children: [
-              if (!kIsWeb && (defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.android))
-                OutlinedButton.icon(
-                    onPressed: () => _pickBackground(camera: true),
-                    icon: const Icon(Icons.photo_camera_rounded),
-                    label: const Text('Take a photo')),
-              OutlinedButton.icon(
-                  onPressed: _pickBackground, icon: const Icon(Icons.upload_file_rounded), label: const Text('Image or PDF')),
-              if (_bg != null) ...[
-                OutlinedButton.icon(
-                    onPressed: _adjustCorners, icon: const Icon(Icons.crop_free_rounded), label: const Text('Corners')),
-                TextButton(onPressed: () => setState(() => _bg = null), child: const Text('Remove')),
-              ],
-            ]),
-            if (_bgError != null) ...[const SizedBox(height: 8), Hint(_bgError!, color: C.danger)],
-            const SizedBox(height: 8),
-            Text('The photo is only a guide on screen; the plotter writes the text.',
-                style: T.caption.copyWith(color: C.muted)),
-          ]),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  if (!kIsWeb &&
+                      (defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.android))
+                    OutlinedButton.icon(
+                      onPressed: () => _pickBackground(camera: true),
+                      icon: const Icon(Icons.photo_camera_rounded),
+                      label: const Text('Take a photo'),
+                    ),
+                  OutlinedButton.icon(
+                    onPressed: _pickBackground,
+                    icon: const Icon(Icons.upload_file_rounded),
+                    label: const Text('Image or PDF'),
+                  ),
+                  if (_bg != null) ...[
+                    OutlinedButton.icon(
+                      onPressed: _adjustCorners,
+                      icon: const Icon(Icons.crop_free_rounded),
+                      label: const Text('Corners'),
+                    ),
+                    TextButton(onPressed: () => setState(() => _bg = null), child: const Text('Remove')),
+                  ],
+                ],
+              ),
+              if (_bgError != null) ...[const SizedBox(height: 8), Hint(_bgError!, color: C.danger)],
+              const SizedBox(height: 8),
+              Text(
+                'The photo is only a guide on screen; the plotter writes the text.',
+                style: T.caption.copyWith(color: C.muted),
+              ),
+            ],
+          ),
         ),
-      if (widget.worksheet) const SizedBox(height: 12),
+      if (widget.worksheet && !widget.draw) const SizedBox(height: 12),
       Panel(
-        title: widget.worksheet ? 'Text box ${_sel + 1} of ${_boxes.length}' : 'Text',
-        icon: Icons.edit_rounded,
+        title: !widget.worksheet ? 'Text' : '${b.isPicture ? 'Picture' : 'Text box'} ${_sel + 1} of ${_boxes.length}',
+        icon: b.isPicture ? Icons.draw_rounded : Icons.edit_rounded,
         trailing: widget.worksheet
-            ? Row(mainAxisSize: MainAxisSize.min, children: [
-                if (_boxes.length > 1)
-                  IconButton(
+            ? Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_boxes.length > 1)
+                    IconButton(
                       tooltip: 'Delete this box',
                       onPressed: () {
                         _timers.remove(b)?.cancel();
                         setState(() => _boxes.removeAt(_sel));
                         _select(math.min(_sel, _boxes.length - 1));
                       },
-                      icon: const Icon(Icons.delete_outline_rounded)),
-                IconButton(
+                      icon: const Icon(Icons.delete_outline_rounded),
+                    ),
+                  IconButton(
+                    tooltip: 'Add a picture',
+                    onPressed: () {
+                      final p = PlotBox(isPicture: true, colour: _boxes.last.colour, pos: const Offset(10, 10));
+                      _boxes.add(p);
+                      _select(_boxes.length - 1);
+                      _pickPicture(p);
+                    },
+                    icon: const Icon(Icons.add_photo_alternate_outlined),
+                  ),
+                  IconButton(
                     tooltip: 'Add a text box',
                     onPressed: () {
                       final last = _boxes.last;
-                      _boxes.add(PlotBox(
+                      _boxes.add(
+                        PlotBox(
                           style: last.style,
                           em: last.em,
                           colour: last.colour,
                           mistakes: last.mistakes,
-                          pos: _clamp(last.pos + Offset(0, math.max(last.size.height, 10) + 10))));
+                          pos: _clamp(last.pos + Offset(0, math.max(last.size.height, 10) + 10)),
+                        ),
+                      );
                       _select(_boxes.length - 1);
                     },
-                    icon: const Icon(Icons.add_rounded)),
-              ])
+                    icon: const Icon(Icons.add_rounded),
+                  ),
+                ],
+              )
             : null,
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          TextField(
-            controller: _text,
-            minLines: 2,
-            maxLines: 6,
-            decoration: const InputDecoration(hintText: 'What should it write?'),
-            onChanged: (v) {
-              b.text = v;
-              _changed(b);
-            },
-          ),
-          const SizedBox(height: 12),
-          Wrap(spacing: 6, runSpacing: 6, children: [
-            for (final e in plotStyles.entries)
-              ChoiceChip(
-                label: Text(e.value),
-                selected: b.style == e.key,
-                onSelected: (_) {
-                  b.style = e.key;
-                  _changed(b, now: true);
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (b.isPicture)
+              ..._pictureFields(b, phone)
+            else ...[
+              TextField(
+                controller: _text,
+                minLines: 2,
+                maxLines: 6,
+                decoration: const InputDecoration(hintText: 'What should it write?'),
+                onChanged: (v) {
+                  b.text = v;
+                  _changed(b);
                 },
               ),
-          ]),
-          const SizedBox(height: 8),
-          Row(children: [
-            Text('Size', style: T.small),
-            Expanded(
-              child: Slider(
-                value: b.em,
-                min: 3,
-                max: 20,
-                divisions: 34,
-                label: '${b.em.toStringAsFixed(1)} mm',
-                onChanged: (v) => setState(() => b.em = v),
-                onChangeEnd: (_) => _changed(b, now: true),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final e in plotStyles.entries)
+                    ChoiceChip(
+                      label: Text(e.value),
+                      selected: b.style == e.key,
+                      onSelected: (_) {
+                        b.style = e.key;
+                        _changed(b, now: true);
+                      },
+                    ),
+                ],
               ),
-            ),
-            SizedBox(width: 56, child: Text('${b.em.toStringAsFixed(1)} mm', style: T.small)),
-          ]),
-          if (b.style == 'hand')
-            Row(children: [
-              Expanded(
-                child: SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Messy mistakes'),
-                  subtitle: const Text('Now and then a wrong letter, scribbled out'),
-                  value: b.mistakes,
-                  onChanged: (v) {
-                    b.mistakes = v;
-                    _changed(b, now: true);
-                  },
-                ),
-              ),
-              IconButton(
-                tooltip: 'Write it differently',
-                onPressed: () {
-                  b.seed = math.Random().nextInt(1 << 30);
-                  _changed(b, now: true);
-                },
-                icon: const Icon(Icons.shuffle_rounded),
-              ),
-            ]),
-          const SizedBox(height: 8),
-          Text('Pen colour', style: T.small),
-          const SizedBox(height: 6),
-          Wrap(spacing: 8, children: [
-            for (final e in plotColours.entries)
-              Tooltip(
-                message: e.key,
-                child: InkWell(
-                  customBorder: const CircleBorder(),
-                  onTap: () => setState(() => b.colour = e.key),
-                  child: Container(
-                    width: 32,
-                    height: 32,
-                    decoration: BoxDecoration(
-                      color: e.value,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: b.colour == e.key ? C.text : Colors.transparent, width: 3),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Text('Size', style: T.small),
+                  Expanded(
+                    child: Slider(
+                      value: b.em,
+                      min: 3,
+                      max: 20,
+                      divisions: 34,
+                      label: '${b.em.toStringAsFixed(1)} mm',
+                      onChanged: (v) => setState(() => b.em = v),
+                      onChangeEnd: (_) => _changed(b, now: true),
                     ),
                   ),
-                ),
+                  SizedBox(width: 56, child: Text('${b.em.toStringAsFixed(1)} mm', style: T.small)),
+                ],
               ),
-          ]),
-          const SizedBox(height: 12),
-          if (b.error != null)
-            Hint(b.error!, color: C.danger)
-          else
-            Text(
+              if (b.style == 'hand')
+                Row(
+                  children: [
+                    Expanded(
+                      child: SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Messy mistakes'),
+                        subtitle: const Text('Now and then a wrong letter, scribbled out'),
+                        value: b.mistakes,
+                        onChanged: (v) {
+                          b.mistakes = v;
+                          _changed(b, now: true);
+                        },
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Write it differently',
+                      onPressed: () {
+                        b.seed = math.Random().nextInt(1 << 30);
+                        _changed(b, now: true);
+                      },
+                      icon: const Icon(Icons.shuffle_rounded),
+                    ),
+                  ],
+                ),
+            ],
+            const SizedBox(height: 8),
+            Text('Pen colour', style: T.small),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final e in plotColours.entries)
+                  Tooltip(
+                    message: e.key,
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: () => setState(() => b.colour = e.key),
+                      child: Container(
+                        width: 32,
+                        height: 32,
+                        decoration: BoxDecoration(
+                          color: e.value,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: b.colour == e.key ? C.text : Colors.transparent, width: 3),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            if (b.error != null)
+              Hint(b.error!, color: C.danger)
+            else
+              Text(
                 b.busy
                     ? 'Updating the preview…'
+                    : b.isPicture
+                    ? 'Drag it to move it. Tap empty paper to move it there.'
                     : widget.worksheet
-                        ? 'Tap a box to pick it, drag to move it. Tap empty paper to move the picked box there.'
-                        : 'Tap or drag on the page to place the text.',
-                style: T.caption.copyWith(color: C.muted)),
-        ]),
+                    ? 'Tap a box to pick it, drag to move it. Tap empty paper to move the picked box there.'
+                    : 'Tap or drag on the page to place the text.',
+                style: T.caption.copyWith(color: C.muted),
+              ),
+          ],
+        ),
       ),
       const SizedBox(height: 12),
+      if (total > 3600) ...[
+        Hint(
+          'That\'s a long plot (about ${fmtDuration(total)}). Outline, a lighter darkness or a smaller size is quicker.',
+        ),
+        const SizedBox(height: 12),
+      ],
       FilledButton.icon(
         onPressed: _sending ? null : _send,
         icon: _sending
@@ -920,9 +1265,10 @@ class _PlotEditorState extends State<PlotEditor> {
       ),
       const SizedBox(height: 6),
       Text(
-          '${total > 0 ? 'About ${fmtDuration(total)} of plotting. ' : ''}'
-          'Sending only uploads it; you start it on the Plot tab${colours.length > 1 ? ', one pen at a time' : ''}.',
-          style: T.caption.copyWith(color: C.muted)),
+        '${total > 0 ? 'About ${fmtDuration(total)} of plotting. ' : ''}'
+        'Sending only uploads it; you start it on the Plot tab${colours.length > 1 ? ', one pen at a time' : ''}.',
+        style: T.caption.copyWith(color: C.muted),
+      ),
     ];
   }
 }
@@ -946,20 +1292,25 @@ class _PageCanvas extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => AspectRatio(
-        aspectRatio: kPage.width / kPage.height,
-        child: LayoutBuilder(builder: (context, c) {
-          final k = c.maxWidth / kPage.width; // px per mm
-          final bg = background;
-          return Container(
-            decoration: BoxDecoration(color: Colors.white, border: Border.all(color: C.border)),
-            clipBehavior: Clip.hardEdge,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTapUp: (d) => onTap(d.localPosition / k),
-              onPanStart: (d) => onDragStart(d.localPosition / k),
-              onPanUpdate: (d) => onDragMove(d.delta / k),
-              onPanEnd: (_) => onDragEnd(),
-              child: Stack(children: [
+    aspectRatio: kPage.width / kPage.height,
+    child: LayoutBuilder(
+      builder: (context, c) {
+        final k = c.maxWidth / kPage.width; // px per mm
+        final bg = background;
+        return Container(
+          decoration: BoxDecoration(
+            color: Colors.white,
+            border: Border.all(color: C.border),
+          ),
+          clipBehavior: Clip.hardEdge,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapUp: (d) => onTap(d.localPosition / k),
+            onPanStart: (d) => onDragStart(d.localPosition / k),
+            onPanUpdate: (d) => onDragMove(d.delta / k),
+            onPanEnd: (_) => onDragEnd(),
+            child: Stack(
+              children: [
                 if (bg != null)
                   Positioned(
                     left: 0,
@@ -967,17 +1318,23 @@ class _PageCanvas extends StatelessWidget {
                     width: bg.size.width,
                     height: bg.size.height,
                     child: Transform(
-                      transform: homography(bg.corners,
-                          [Offset.zero, Offset(c.maxWidth, 0), Offset(c.maxWidth, c.maxHeight), Offset(0, c.maxHeight)]),
+                      transform: homography(bg.corners, [
+                        Offset.zero,
+                        Offset(c.maxWidth, 0),
+                        Offset(c.maxWidth, c.maxHeight),
+                        Offset(0, c.maxHeight),
+                      ]),
                       child: Image.memory(bg.bytes, fit: BoxFit.fill, gaplessPlayback: true),
                     ),
                   ),
                 Positioned.fill(child: CustomPaint(painter: _BoxesPainter(boxes, selected, k))),
-              ]),
+              ],
             ),
-          );
-        }),
-      );
+          ),
+        );
+      },
+    ),
+  );
 }
 
 class _BoxesPainter extends CustomPainter {
@@ -1003,16 +1360,21 @@ class _BoxesPainter extends CustomPainter {
         }
         canvas.drawPath(path, pen);
       }
-      final r = Rect.fromLTWH(b.pos.dx * k, b.pos.dy * k, math.max(b.size.width, 20) * k, math.max(b.size.height, 8) * k)
-          .inflate(2 * k);
+      final r = Rect.fromLTWH(
+        b.pos.dx * k,
+        b.pos.dy * k,
+        math.max(b.size.width, 20) * k,
+        math.max(b.size.height, 8) * k,
+      ).inflate(2 * k);
       canvas.drawRect(
-          r,
-          Paint()
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = i == selected ? 1.5 : 1
-            ..color = b.error != null
-                ? const Color(0xFFD32F2F)
-                : (i == selected ? const Color(0xFF2962FF) : const Color(0x552962FF)));
+        r,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = i == selected ? 1.5 : 1
+          ..color = b.error != null
+              ? const Color(0xFFD32F2F)
+              : (i == selected ? const Color(0xFF2962FF) : const Color(0x552962FF)),
+      );
     }
   }
 
@@ -1033,32 +1395,36 @@ class _CornerEditorState extends State<_CornerEditor> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(
-          title: const Text('Page corners'),
-          actions: [
-            TextButton(
-                onPressed: () => setState(() {
-                      final s = widget.bg.size;
-                      _c.setAll(0, [Offset.zero, Offset(s.width, 0), Offset(s.width, s.height), Offset(0, s.height)]);
-                    }),
-                child: const Text('Reset')),
-            FilledButton(onPressed: () => Navigator.pop(context, _c), child: const Text('Done')),
-            const SizedBox(width: 12),
-          ],
-        ),
-        body: Padding(
-          padding: const EdgeInsets.all(24),
-          child: LayoutBuilder(builder: (context, box) {
+    appBar: AppBar(
+      title: const Text('Page corners'),
+      actions: [
+        TextButton(
+          onPressed: () => setState(() {
             final s = widget.bg.size;
-            final k = math.min(box.maxWidth / s.width, box.maxHeight / s.height);
-            final o = Offset((box.maxWidth - s.width * k) / 2, (box.maxHeight - s.height * k) / 2);
-            return Stack(children: [
+            _c.setAll(0, [Offset.zero, Offset(s.width, 0), Offset(s.width, s.height), Offset(0, s.height)]);
+          }),
+          child: const Text('Reset'),
+        ),
+        FilledButton(onPressed: () => Navigator.pop(context, _c), child: const Text('Done')),
+        const SizedBox(width: 12),
+      ],
+    ),
+    body: Padding(
+      padding: const EdgeInsets.all(24),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final s = widget.bg.size;
+          final k = math.min(box.maxWidth / s.width, box.maxHeight / s.height);
+          final o = Offset((box.maxWidth - s.width * k) / 2, (box.maxHeight - s.height * k) / 2);
+          return Stack(
+            children: [
               Positioned(
-                  left: o.dx,
-                  top: o.dy,
-                  width: s.width * k,
-                  height: s.height * k,
-                  child: Image.memory(widget.bg.bytes, fit: BoxFit.fill)),
+                left: o.dx,
+                top: o.dy,
+                width: s.width * k,
+                height: s.height * k,
+                child: Image.memory(widget.bg.bytes, fit: BoxFit.fill),
+              ),
               Positioned.fill(child: CustomPaint(painter: _QuadPainter([for (final p in _c) o + p * k]))),
               for (final (i, p) in _c.indexed)
                 Positioned(
@@ -1084,13 +1450,18 @@ class _CornerEditorState extends State<_CornerEditor> {
                 left: 0,
                 right: 0,
                 bottom: 0,
-                child: Text('Drag each circle onto a corner of the sheet: top-left, top-right, bottom-right, bottom-left.',
-                    textAlign: TextAlign.center, style: T.small.copyWith(color: C.muted)),
+                child: Text(
+                  'Drag each circle onto a corner of the sheet: top-left, top-right, bottom-right, bottom-left.',
+                  textAlign: TextAlign.center,
+                  style: T.small.copyWith(color: C.muted),
+                ),
               ),
-            ]);
-          }),
-        ),
-      );
+            ],
+          );
+        },
+      ),
+    ),
+  );
 }
 
 class _QuadPainter extends CustomPainter {
@@ -1098,11 +1469,12 @@ class _QuadPainter extends CustomPainter {
   _QuadPainter(this.p);
   @override
   void paint(Canvas canvas, Size size) => canvas.drawPath(
-      Path()..addPolygon(p, true),
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2
-        ..color = const Color(0xFF2962FF));
+    Path()..addPolygon(p, true),
+    Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2
+      ..color = const Color(0xFF2962FF),
+  );
   @override
   bool shouldRepaint(_QuadPainter old) => true;
 }

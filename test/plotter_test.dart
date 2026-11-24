@@ -50,6 +50,20 @@ void main() {
     expect(g.map((e) => (e.$1, e.$2.length)).toList(), [('red', 2), ('blue', 1)]);
   });
 
+  test('a picture box sends the image, mode and width, and knows when it is off the page', () {
+    final b = PlotBox(isPicture: true, pos: const Offset(10, 10))
+      ..picture = 'iVBORw0KGgo='
+      ..mode = 'shade'
+      ..width = 190
+      ..size = const Size(190, 120);
+    expect(b.hasContent, isTrue);
+    expect(b.toJson(), {'image': 'iVBORw0KGgo=', 'mode': 'shade', 'w_mm': 190, 'x_mm': 10, 'y_mm': 10, 'level': 0.5});
+    expect(b.offPage, isNull);
+    b.pos = const Offset(30, 10);
+    expect(b.offPage, contains('off the A4'));
+    expect(PlotBox(isPicture: true).hasContent, isFalse);
+  });
+
   testWidgets('Not homed: only Home is offered, and it asks first', (t) async {
     final c = _Fake();
     c.status
