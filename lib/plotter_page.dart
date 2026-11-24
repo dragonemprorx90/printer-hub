@@ -14,11 +14,15 @@ import 'dart:ui' as ui;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:pdfx/pdfx.dart';
 
 import 'moonraker.dart';
+import 'plotter_data.dart';
+import 'plotter_tools.dart';
+import 'plotter_widgets.dart';
 import 'relay.dart';
 import 'ui.dart';
 
@@ -83,7 +87,7 @@ class PlotBox {
   double width = 150; // mm
   double level = 0.5; // darkness threshold
 
-  bool get hasContent => isPicture ? picture != null : text.trim().isNotEmpty;
+  bool get hasContent => gen != null || (isPicture ? picture != null : text.trim().isNotEmpty);
 
   // From the plot service's preview: strokes relative to [pos] (mm, y down).
   List<List<Offset>> paths = const [];
@@ -92,17 +96,121 @@ class PlotBox {
   String? error;
   bool busy = false;
 
-  Map<String, dynamic> toJson() => isPicture
-      ? {'image': picture, 'mode': mode, 'w_mm': width, 'x_mm': pos.dx, 'y_mm': pos.dy, 'level': level}
-      : {
-          'text': text,
-          'style': style,
-          'em': em,
-          'x_mm': pos.dx,
-          'y_mm': pos.dy,
-          'mistakes': mistakes ? 0.06 : 0,
-          'seed': seed, // the same seed for preview and plot, so they match
-        };
+  // A generator from the plot service's catalog (the Make tab): its id and values.
+  String? gen;
+  Map<String, dynamic> params = {};
+
+  /// Transforms (catalog `transforms`), text options (`text_options`) and an
+  /// optional wrap width (mm); empty means the service's defaults.
+  Map<String, dynamic> tf = {};
+  Map<String, dynamic> opts = {};
+  double? wrap;
+
+  // Editor-only.
+  bool locked = false, hidden = false;
+  String label = '';
+
+  Map<String, dynamic> toJson() {
+    final j = gen != null
+        ? <String, dynamic>{'gen': gen, 'params': params, 'x_mm': pos.dx, 'y_mm': pos.dy}
+        : isPicture
+        ? <String, dynamic>{
+            'image': picture,
+            'mode': mode,
+            'w_mm': width,
+            'x_mm': pos.dx,
+            'y_mm': pos.dy,
+            'level': level,
+          }
+        : <String, dynamic>{
+            'text': text,
+            'style': style,
+            'em': em,
+            'x_mm': pos.dx,
+            'y_mm': pos.dy,
+            'mistakes': mistakes ? 0.06 : 0,
+            'seed': seed, // the same seed for preview and plot, so they match
+            'width': ?wrap,
+            if (opts.isNotEmpty) 'opts': opts,
+          };
+    if (tf.isNotEmpty) j['tf'] = tf;
+    return j;
+  }
+
+  /// Everything needed to rebuild this box (designs, history, undo). With
+  /// [images] false a picture is kept by reference in [imageCache].
+  Map<String, dynamic> toStore({bool images = true}) => {
+    'text': text,
+    'style': style,
+    'em': em,
+    'mistakes': mistakes,
+    'seed': seed,
+    'colour': colour,
+    'x': pos.dx,
+    'y': pos.dy,
+    'pic': isPicture,
+    if (isPicture) ...{
+      if (images) 'image': picture else 'imageRef': _ref(picture),
+      'aspect': aspect,
+      'mode': mode,
+      'width': width,
+      'level': level,
+    },
+    'gen': ?gen,
+    if (params.isNotEmpty) 'params': params,
+    if (tf.isNotEmpty) 'tf': tf,
+    if (opts.isNotEmpty) 'opts': opts,
+    'wrap': ?wrap,
+    if (locked) 'locked': true,
+    if (hidden) 'hidden': true,
+    if (label.isNotEmpty) 'label': label,
+  };
+
+  static final imageCache = <String, String>{};
+  static String? _ref(String? img) {
+    if (img == null) return null;
+    final k = '${img.length}:${img.hashCode}';
+    imageCache[k] = img;
+    return k;
+  }
+
+  factory PlotBox.fromStore(Map j) {
+    final b = PlotBox(
+      text: '${j['text'] ?? ''}',
+      style: '${j['style'] ?? 'hand'}',
+      em: ((j['em'] as num?) ?? 7).toDouble(),
+      mistakes: j['mistakes'] != false,
+      seed: (j['seed'] as num?)?.toInt(),
+      colour: '${j['colour'] ?? 'blue'}',
+      pos: Offset(((j['x'] as num?) ?? 17).toDouble(), ((j['y'] as num?) ?? 23).toDouble()),
+      isPicture: j['pic'] == true,
+    );
+    b
+      ..picture = j['image'] as String? ?? imageCache[j['imageRef']]
+      ..aspect = ((j['aspect'] as num?) ?? 1).toDouble()
+      ..mode = '${j['mode'] ?? 'sketch'}'
+      ..width = ((j['width'] as num?) ?? 150).toDouble()
+      ..level = ((j['level'] as num?) ?? 0.5).toDouble()
+      ..gen = j['gen'] as String?
+      ..params = ((j['params'] as Map?) ?? {}).cast<String, dynamic>()
+      ..tf = ((j['tf'] as Map?) ?? {}).cast<String, dynamic>()
+      ..opts = ((j['opts'] as Map?) ?? {}).cast<String, dynamic>()
+      ..wrap = (j['wrap'] as num?)?.toDouble()
+      ..locked = j['locked'] == true
+      ..hidden = j['hidden'] == true
+      ..label = '${j['label'] ?? ''}';
+    return b;
+  }
+
+  /// A copy (new seed for text, so a duplicate isn't letter-for-letter the same).
+  PlotBox copy({bool sameSeed = false}) {
+    final c = PlotBox.fromStore(toStore(images: false));
+    if (!sameSeed) c.seed = math.Random().nextInt(1 << 30);
+    return c
+      ..paths = paths
+      ..size = size
+      ..seconds = seconds;
+  }
 
   /// Off the A4 sheet? Pictures check here as they move (their lines don't change).
   String? get offPage =>
@@ -181,11 +289,25 @@ class PlotApi {
   Future<Map<String, dynamic>> preview(PlotBox b) => _post('preview', b.toJson());
 
   /// Makes the G-code and uploads it (never starts it). Returns {file, seconds}.
-  Future<Map<String, dynamic>> send(String name, List<PlotBox> boxes) => _post('send', {
-    'name': name,
-    'boxes': [for (final b in boxes) b.toJson()],
-    'start': false,
-  });
+  /// [plot] carries the catalog's plot options (speed and so on).
+  Future<Map<String, dynamic>> send(String name, List<PlotBox> boxes, {Map<String, dynamic> plot = const {}}) =>
+      _post('send', {
+        'name': name,
+        'boxes': [for (final b in boxes) b.toJson()],
+        if (plot.isNotEmpty) 'plot': plot,
+        'start': false,
+      });
+
+  /// What the service can make; [PlotCatalog.empty] if it is older than the catalog.
+  Future<PlotCatalog> catalog() async {
+    final r = await h.get(Uri(scheme: 'http', host: 'bridge', path: '/slicer/plot/catalog'));
+    if (r.statusCode == 404) return PlotCatalog.empty;
+    if (r.statusCode == 502) {
+      throw MoonrakerError('The plot service isn\'t running next to this printer\'s home bridge.');
+    }
+    if (r.statusCode != 200) throw MoonrakerError('Plot service error (HTTP ${r.statusCode})');
+    return PlotCatalog.fromJson(jsonDecode(r.body) as Map);
+  }
 }
 
 /// An uploaded file waiting for its pen.
@@ -208,6 +330,22 @@ class _PlotterPageState extends State<PlotterPage> {
   int _tab = 0;
   final _steps = <PlotStep>[];
   int _filesEpoch = 0;
+
+  /// Write, On a page, Draw, Make: so History can open a design in its tab.
+  final _editors = List.generate(4, (_) => GlobalKey<PlotEditorState>());
+
+  @override
+  void initState() {
+    super.initState();
+    loadPens().then((_) => mounted ? setState(() {}) : null);
+  }
+
+  void _open(PlotRecord r) {
+    final i = PlotEditorState.tabOf(r.design);
+    setState(() => _tab = i + 1);
+    _editors[i].currentState?.loadDesign(r.design);
+    toast(context, 'Opened ${r.name}. Send uploads it again; nothing starts by itself.');
+  }
 
   void _sent(List<PlotStep> steps) {
     setState(() {
@@ -243,10 +381,17 @@ class _PlotterPageState extends State<PlotterPage> {
       body: IndexedStack(
         index: _tab,
         children: [
-          _ControlTab(client: c, steps: _steps, filesEpoch: _filesEpoch, onClear: () => setState(_steps.clear)),
-          PlotEditor(client: c, worksheet: false, onSent: _sent),
-          PlotEditor(client: c, worksheet: true, onSent: _sent),
-          PlotEditor(client: c, worksheet: true, draw: true, onSent: _sent),
+          _ControlTab(
+            client: c,
+            steps: _steps,
+            filesEpoch: _filesEpoch,
+            onClear: () => setState(_steps.clear),
+            onOpen: _open,
+          ),
+          PlotEditor(key: _editors[0], client: c, worksheet: false, onSent: _sent),
+          PlotEditor(key: _editors[1], client: c, worksheet: true, onSent: _sent),
+          PlotEditor(key: _editors[2], client: c, worksheet: true, draw: true, onSent: _sent),
+          PlotEditor(key: _editors[3], client: c, worksheet: true, make: true, onSent: _sent),
         ],
       ),
       bottomNavigationBar: NavigationBar(
@@ -257,6 +402,7 @@ class _PlotterPageState extends State<PlotterPage> {
           NavigationDestination(icon: Icon(Icons.edit_rounded), label: 'Write'),
           NavigationDestination(icon: Icon(Icons.description_rounded), label: 'On a page'),
           NavigationDestination(icon: Icon(Icons.draw_rounded), label: 'Draw'),
+          NavigationDestination(icon: Icon(Icons.auto_awesome_rounded), label: 'Make'),
         ],
       ),
     );
@@ -279,7 +425,14 @@ class _ControlTab extends StatelessWidget {
   final List<PlotStep> steps;
   final int filesEpoch;
   final VoidCallback onClear;
-  const _ControlTab({required this.client, required this.steps, required this.filesEpoch, required this.onClear});
+  final void Function(PlotRecord) onOpen;
+  const _ControlTab({
+    required this.client,
+    required this.steps,
+    required this.filesEpoch,
+    required this.onClear,
+    required this.onOpen,
+  });
 
   @override
   Widget build(BuildContext context) => StreamBuilder<PrinterStatus>(
@@ -298,6 +451,46 @@ class _ControlTab extends StatelessWidget {
           if (idle) ...[const SizedBox(height: 12), _pen(context, s)],
           const SizedBox(height: 12),
           if (s.online) _PlotFiles(key: ValueKey('$filesEpoch'), client: client, canPlot: idle),
+          if (s.online) const SizedBox(height: 12),
+          PlotHistoryPanel(key: ValueKey('h$filesEpoch'), onOpen: onOpen),
+          const SizedBox(height: 12),
+          Panel(
+            title: 'Pens',
+            icon: Icons.palette_rounded,
+            child: ValueListenableBuilder(
+              valueListenable: penBook,
+              builder: (context, pens, _) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final p in pens)
+                        Chip(
+                          avatar: CircleAvatar(backgroundColor: Color(p.argb)),
+                          label: Text(p.name),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: OutlinedButton.icon(
+                      onPressed: () => showPenLibrary(context),
+                      icon: const Icon(Icons.edit_rounded),
+                      label: const Text('Edit pens'),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'The pens you own. Boxes pick one by name, and each pen gets its own file and swap.',
+                    style: T.caption.copyWith(color: C.muted),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ],
       );
     },
@@ -442,7 +635,7 @@ class _ControlTab extends StatelessWidget {
         for (final (i, st) in steps.indexed)
           ListTile(
             contentPadding: EdgeInsets.zero,
-            leading: CircleAvatar(radius: 10, backgroundColor: plotColours[st.colour] ?? C.muted),
+            leading: CircleAvatar(radius: 10, backgroundColor: penColor(st.colour)),
             title: Text('${i == 0 ? 'Load' : 'Swap to'} the ${st.colour.toUpperCase()} pen'),
             subtitle: Text('${st.file} · about ${fmtDuration(st.seconds)}'),
             trailing: st.started
@@ -634,7 +827,7 @@ class _PlotFilesState extends State<_PlotFiles> {
   );
 }
 
-// --- Write / Write on this page ----------------------------------------------
+// --- Write / On a page / Draw / Make -------------------------------------------
 
 /// A photo or PDF page shown as the paper, straightened by its four corners.
 class _Background {
@@ -645,6 +838,55 @@ class _Background {
     : corners = [Offset.zero, Offset(size.width, 0), Offset(size.width, size.height), Offset(0, size.height)];
 }
 
+/// What the page shows besides the boxes. Screen only; nothing here is plotted.
+class PlotView {
+  double zoom = 1, gridStep = 5, nudge = 1;
+  bool grid = false, snap = false, rulers = false, frames = true, moves = false, origin = false, centre = false;
+  Guide? guide;
+  PaperPreset paper = kA4;
+  bool landscape = false;
+
+  Rect get paperArea => paperRect(paper, landscape: landscape);
+
+  Map<String, dynamic> toJson() => {
+    'zoom': zoom,
+    'gridStep': gridStep,
+    'nudge': nudge,
+    'grid': grid,
+    'snap': snap,
+    'rulers': rulers,
+    'frames': frames,
+    'moves': moves,
+    'origin': origin,
+    'centre': centre,
+    'guide': guide?.name,
+    'paper': paper.name,
+    'landscape': landscape,
+  };
+
+  void load(Map j) {
+    double d(String k, double f) => ((j[k] as num?) ?? f).toDouble();
+    zoom = d('zoom', 1);
+    gridStep = d('gridStep', 5);
+    nudge = d('nudge', 1);
+    grid = j['grid'] == true;
+    snap = j['snap'] == true;
+    rulers = j['rulers'] == true;
+    frames = j['frames'] != false;
+    moves = j['moves'] == true;
+    origin = j['origin'] == true;
+    centre = j['centre'] == true;
+    guide = kGuides.where((g) => g.name == j['guide']).firstOrNull;
+    paper = kPapers.where((p) => p.name == j['paper']).firstOrNull ?? kA4;
+    landscape = j['landscape'] == true && paperFits(paper, landscape: true);
+  }
+}
+
+const kZooms = [1.0, 1.5, 2.0, 3.0, 4.0];
+const kGridSteps = [1.0, 2.0, 5.0, 10.0, 20.0];
+const kNudgeSteps = [0.5, 1.0, 2.0, 5.0, 10.0];
+const kEmPresets = [4.0, 5.0, 7.0, 10.0, 14.0, 20.0];
+
 class PlotEditor extends StatefulWidget {
   final MoonrakerClient client;
 
@@ -653,6 +895,9 @@ class PlotEditor extends StatefulWidget {
 
   /// "Draw": starts with a picture instead of text.
   final bool draw;
+
+  /// "Make": patterns from the plot service's catalog; starts empty.
+  final bool make;
   final void Function(List<PlotStep>) onSent;
 
   /// For tests: a ready API instead of the home bridge.
@@ -662,45 +907,100 @@ class PlotEditor extends StatefulWidget {
     required this.client,
     required this.worksheet,
     this.draw = false,
+    this.make = false,
     required this.onSent,
     this.api,
   });
   @override
-  State<PlotEditor> createState() => _PlotEditorState();
+  State<PlotEditor> createState() => PlotEditorState();
 }
 
-class _PlotEditorState extends State<PlotEditor> {
-  late final _boxes = [
-    PlotBox(
-      isPicture: widget.draw,
-      pos: widget.draw ? const Offset(10, 10) : (widget.worksheet ? const Offset(20, 40) : const Offset(17, 23)),
-    ),
+class PlotEditorState extends State<PlotEditor> {
+  late final List<List<PlotBox>> _pages = [
+    [if (!widget.make) _firstBox()],
   ];
+  int _page = 0;
   int _sel = 0;
   final _text = TextEditingController();
   final _timers = <PlotBox, Timer>{};
+  final _focus = FocusNode(debugLabel: 'plot page');
+  final _undo = UndoStack();
+  String? _lastTag;
+  final view = PlotView();
+  Map<String, dynamic> _plot = {};
+  String _mergeRows = '';
   _Background? _bg;
   PlotApi? _api;
   void Function() _release = () {};
   bool _sending = false;
   String? _bgError;
 
-  PlotBox get _box => _boxes[_sel];
+  /// Previews already fetched, by request (so undo and re-opening are instant).
+  static final _cache = <String, (List<List<Offset>>, Size, int, String?)>{};
+
+  PlotBox _firstBox() => PlotBox(
+    isPicture: widget.draw,
+    pos: widget.draw ? const Offset(10, 10) : (widget.worksheet ? const Offset(20, 40) : const Offset(17, 23)),
+  );
+
+  String get _kind => widget.make ? 'make' : (widget.draw ? 'draw' : (widget.worksheet ? 'page' : 'write'));
+
+  /// Which editor (0 Write, 1 On a page, 2 Draw, 3 Make) a saved design belongs in.
+  static int tabOf(String design) {
+    try {
+      return switch ((jsonDecode(design) as Map)['kind']) {
+        'write' => 0,
+        'draw' => 2,
+        'make' => 3,
+        _ => 1,
+      };
+    } catch (_) {
+      return 1;
+    }
+  }
+
+  List<PlotBox> get _boxes => _pages[_page];
+  PlotBox? get _box => _boxes.isEmpty ? null : _boxes[_sel.clamp(0, _boxes.length - 1)];
+  PlotCatalog get _cat => plotCatalog.value ?? PlotCatalog.empty;
 
   @override
   void initState() {
     super.initState();
     _api = widget.api;
+    plotCatalog.addListener(_onCatalog);
+    loadCatalog(() => _call((a) => a.catalog()));
+    PlotStore.prefs().then((p) {
+      final v = p['view.$_kind'];
+      if (v is Map && mounted) setState(() => view.load(v));
+      final o = p['plot'];
+      if (o is Map && mounted) setState(() => _plot = o.cast<String, dynamic>());
+    });
   }
+
+  void _onCatalog() => mounted ? setState(() {}) : null;
 
   @override
   void dispose() {
+    plotCatalog.removeListener(_onCatalog);
     for (final t in _timers.values) {
       t.cancel();
     }
     _text.dispose();
+    _focus.dispose();
     _release();
     super.dispose();
+  }
+
+  Future<void> _savePrefs() async {
+    final p = await PlotStore.prefs();
+    p['view.$_kind'] = view.toJson();
+    p['plot'] = _plot;
+    await PlotStore.setPrefs(p);
+  }
+
+  void _setView(void Function() f) {
+    setState(f);
+    _savePrefs();
   }
 
   /// [f] on the plot service; once more on a fresh link if the relay link dropped.
@@ -722,6 +1022,217 @@ class _PlotEditorState extends State<PlotEditor> {
     }
   }
 
+  // --- Undo ----------------------------------------------------------------------
+
+  String _snapshot() => jsonEncode({
+    'pages': [
+      for (final p in _pages) [for (final b in p) b.toStore(images: false)],
+    ],
+    'page': _page,
+    'sel': _sel,
+  });
+
+  /// Remember the state before a change. Changes with the same [tag] (typing
+  /// in one box, dragging one slider) make one undo step.
+  void _mark([String tag = '']) {
+    if (tag.isNotEmpty && tag == _lastTag) return;
+    _undo.push(_snapshot());
+    _lastTag = tag.isEmpty ? null : tag;
+  }
+
+  void _restore(String snap) {
+    final j = jsonDecode(snap) as Map;
+    for (final t in _timers.values) {
+      t.cancel();
+    }
+    _timers.clear();
+    final pages = [
+      for (final p in j['pages'] as List) [for (final b in p as List) PlotBox.fromStore(b as Map)],
+    ];
+    setState(() {
+      _pages
+        ..clear()
+        ..addAll(pages.isEmpty ? [<PlotBox>[]] : pages);
+      _page = ((j['page'] as num?) ?? 0).toInt().clamp(0, _pages.length - 1);
+      _sel = ((j['sel'] as num?) ?? 0).toInt();
+    });
+    for (final p in _pages) {
+      for (final b in p) {
+        if (b.hasContent && !_fromCache(b)) _changed(b, now: true);
+      }
+    }
+    _text.text = _box?.text ?? '';
+  }
+
+  void _undoIt() {
+    final s = _undo.undo(_snapshot());
+    if (s != null) _restore(s);
+    _lastTag = null;
+  }
+
+  void _redoIt() {
+    final s = _undo.redo(_snapshot());
+    if (s != null) _restore(s);
+    _lastTag = null;
+  }
+
+  // --- Designs -----------------------------------------------------------------
+
+  /// The whole editor as JSON: pages of boxes, paper, plot options, merge rows.
+  String designJson() => jsonEncode({
+    'v': 1,
+    'kind': _kind,
+    'pages': [
+      for (final p in _pages) [for (final b in p) b.toStore()],
+    ],
+    'paper': view.paper.name,
+    'landscape': view.landscape,
+    if (_plot.isNotEmpty) 'plot': _plot,
+    if (_mergeRows.isNotEmpty) 'merge': _mergeRows,
+  });
+
+  void loadDesign(String json) {
+    final Map j;
+    try {
+      j = jsonDecode(json) as Map;
+      if (j['pages'] is! List) throw const FormatException();
+    } catch (_) {
+      toast(context, 'That isn\'t a plotter design');
+      return;
+    }
+    _mark();
+    setState(() {
+      view.paper = kPapers.where((p) => p.name == j['paper']).firstOrNull ?? view.paper;
+      view.landscape = j['landscape'] == true && paperFits(view.paper, landscape: true);
+      if (j['plot'] is Map) _plot = (j['plot'] as Map).cast<String, dynamic>();
+      _mergeRows = '${j['merge'] ?? ''}';
+    });
+    _restore(jsonEncode({'pages': j['pages'], 'page': 0, 'sel': 0}));
+  }
+
+  void _loadTemplate(PlotTemplate t) {
+    _mark();
+    final colour = _box?.colour ?? 'blue';
+    final boxes = [
+      for (final tb in t.boxes)
+        PlotBox(text: tb.text, style: tb.style, em: tb.em, colour: colour, pos: Offset(tb.x, tb.y))..wrap = tb.width,
+    ];
+    if (widget.worksheet) {
+      // Add to the page; keep what is there unless it is one empty box.
+      if (_boxes.length == 1 && !_boxes.first.hasContent) _boxes.clear();
+      _boxes.addAll(boxes);
+      _select(_boxes.length - 1);
+    } else {
+      // Write has one box: the template's text joined.
+      final b = _boxes.first;
+      b
+        ..text = t.boxes.map((e) => e.text).join('\n\n')
+        ..style = t.boxes.last.style
+        ..em = t.boxes.last.em
+        ..pos = Offset(t.boxes.first.x, t.boxes.first.y);
+      _select(0);
+    }
+    for (final b in widget.worksheet ? boxes : [_boxes.first]) {
+      _changed(b, now: true);
+    }
+  }
+
+  Future<void> _saveDesign() async {
+    final name = await askText(context, 'Save design', hint: 'Name', action: 'Save');
+    if (name == null || name.trim().isEmpty) return;
+    await PlotStore.saveDesign(name.trim(), designJson());
+    if (mounted) toast(context, 'Saved "${name.trim()}"');
+  }
+
+  Future<void> _openDesign() async {
+    final d = await PlotStore.designs();
+    if (!mounted) return;
+    if (d.isEmpty) return toast(context, 'No saved designs yet. Save one first.');
+    final pick = await pickFromList<String>(context, 'Saved designs', [
+      for (final e in d.entries)
+        PickItem(
+          e.key,
+          e.key,
+          group: switch (tabOf(e.value)) {
+            0 => 'Write',
+            2 => 'Draw',
+            3 => 'Make',
+            _ => 'On a page',
+          },
+        ),
+    ]);
+    if (pick == null || !mounted) return;
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: Text(pick),
+        children: [
+          SimpleDialogOption(onPressed: () => Navigator.pop(ctx, 'open'), child: const Text('Open')),
+          SimpleDialogOption(onPressed: () => Navigator.pop(ctx, 'rename'), child: const Text('Rename')),
+          SimpleDialogOption(onPressed: () => Navigator.pop(ctx, 'copy'), child: const Text('Duplicate')),
+          SimpleDialogOption(onPressed: () => Navigator.pop(ctx, 'delete'), child: const Text('Delete')),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    switch (action) {
+      case 'open':
+        loadDesign(d[pick]!);
+      case 'rename':
+        final n = await askText(context, 'Rename design', initial: pick, action: 'Rename');
+        if (n != null && n.trim().isNotEmpty && n.trim() != pick) {
+          await PlotStore.saveDesign(n.trim(), d[pick]!);
+          await PlotStore.deleteDesign(pick);
+        }
+      case 'copy':
+        await PlotStore.saveDesign('$pick copy', d[pick]!);
+      case 'delete':
+        if (await confirm(context, 'Delete "$pick"?', action: 'Delete', danger: true)) {
+          await PlotStore.deleteDesign(pick);
+        }
+    }
+  }
+
+  Future<void> _exportSvg({bool copy = false}) async {
+    final svg = designSvg(_boxes, colours: penArgb());
+    if (copy) {
+      await Clipboard.setData(ClipboardData(text: svg));
+      if (mounted) toast(context, 'SVG copied');
+      return;
+    }
+    try {
+      final path = await FilePicker.saveFile(
+        dialogTitle: 'Save SVG',
+        fileName: 'plot_page${_page + 1}.svg',
+        bytes: Uint8List.fromList(utf8.encode(svg)),
+      );
+      if (path != null && mounted) toast(context, 'Saved $path');
+    } catch (e) {
+      await Clipboard.setData(ClipboardData(text: svg));
+      if (mounted) toast(context, 'Couldn\'t save a file here, so the SVG was copied instead');
+    }
+  }
+
+  Future<void> _pasteDesign() async {
+    final t = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+    if (!mounted) return;
+    if (t == null || t.trim().isEmpty) return toast(context, 'The clipboard is empty');
+    loadDesign(t);
+  }
+
+  // --- Preview -----------------------------------------------------------------
+
+  bool _fromCache(PlotBox b) {
+    final c = _cache[jsonEncode(b.toJson())];
+    if (c == null) return false;
+    b
+      ..paths = c.$1
+      ..size = c.$2
+      ..seconds = c.$3
+      ..error = c.$4;
+    return true;
+  }
+
   void _changed(PlotBox b, {bool now = false}) {
     setState(() {});
     _timers[b]?.cancel();
@@ -733,11 +1244,18 @@ class _PlotEditorState extends State<PlotEditor> {
       });
       return;
     }
+    if (_fromCache(b)) {
+      if (b.error == null && (b.isPicture || b.gen != null)) b.error = _placeProblem(b);
+      setState(() {});
+      return;
+    }
     _timers[b] = Timer(Duration(milliseconds: now ? 0 : 450), () => _preview(b));
   }
 
   Future<void> _preview(PlotBox b) async {
+    if (!mounted) return;
     setState(() => b.busy = true);
+    final key = jsonEncode(b.toJson());
     try {
       final r = await _call((a) => a.preview(b));
       final box = (r['boxes'] as List).first as Map;
@@ -748,48 +1266,325 @@ class _PlotEditorState extends State<PlotEditor> {
       b.size = Size((box['w'] as num).toDouble(), (box['h'] as num).toDouble());
       b.seconds = (r['seconds'] as num).toInt();
       b.error = r['error'] as String?;
+      _cache[key] = (b.paths, b.size, b.seconds, b.error);
+      if (_cache.length > 200) _cache.remove(_cache.keys.first);
+      if (b.error == null && (b.isPicture || b.gen != null)) b.error = _placeProblem(b);
     } catch (e) {
       b.error = cleanError('$e');
     }
     if (mounted) setState(() => b.busy = false);
   }
 
-  void _select(int i) {
-    setState(() => _sel = i);
-    _text.text = _box.text;
+  /// Off the paper preset, or under the tray's lips?
+  String? _paperProblem(PlotBox b) {
+    if (view.paper == kA4) return null;
+    final r = boxRect(b);
+    if (r.isEmpty) return null;
+    return view.paperArea.inflate(0.01).contains(r.topLeft) && view.paperArea.inflate(0.01).contains(r.bottomRight)
+        ? null
+        : 'This runs off the ${view.paper.name}; move it in or make it smaller';
   }
 
-  // Page gestures, in mm on the paper.
+  String? _placeProblem(PlotBox b) => b.offPage ?? _paperProblem(b);
+
+  // --- Boxes -------------------------------------------------------------------
+
+  void _select(int i) {
+    setState(() => _sel = i.clamp(0, math.max(0, _boxes.length - 1)));
+    _text.text = _box?.text ?? '';
+    _lastTag = null;
+  }
+
+  void _add(PlotBox b) {
+    _mark();
+    setState(() => _boxes.add(b));
+    _select(_boxes.length - 1);
+    if (b.hasContent) _changed(b, now: true);
+  }
+
+  void _addText() {
+    final last = _box;
+    _add(
+      PlotBox(
+        style: last?.style ?? 'hand',
+        em: last?.em ?? 7,
+        colour: last?.colour ?? 'blue',
+        mistakes: last?.mistakes ?? true,
+        pos: last == null ? const Offset(20, 40) : _clamp(last.pos + Offset(0, math.max(last.size.height, 10) + 10)),
+      ),
+    );
+  }
+
+  void _addPicture() {
+    final p = PlotBox(isPicture: true, colour: _box?.colour ?? 'black', pos: const Offset(10, 10));
+    _add(p);
+    _pickPicture(p);
+  }
+
+  void addGenerator(CatalogGen g) {
+    final params = g.defaults();
+    final w = ((params['w'] as num?) ?? 60).toDouble(), h = ((params['h'] as num?) ?? 60).toDouble();
+    final area = workArea(view.paperArea);
+    _add(
+      PlotBox(colour: _box?.colour ?? 'black', pos: _clamp(Offset(area.center.dx - w / 2, area.center.dy - h / 2)))
+        ..gen = g.id
+        ..params = params,
+    );
+  }
+
+  void _duplicate() {
+    final b = _box;
+    if (b == null) return;
+    _add(b.copy()..pos = _clamp(b.pos + const Offset(5, 5)));
+  }
+
+  void _delete() {
+    final b = _box;
+    if (b == null || (!widget.make && _boxes.length <= 1)) return;
+    _mark();
+    _timers.remove(b)?.cancel();
+    setState(() => _boxes.remove(b));
+    _select(math.min(_sel, _boxes.length - 1));
+  }
+
+  void _toggle(String what) {
+    final b = _box;
+    if (b == null) return;
+    _mark();
+    setState(() => what == 'lock' ? b.locked = !b.locked : b.hidden = !b.hidden);
+  }
+
+  /// Moves the box in the drawing order (later boxes draw last, on top).
+  void _order(int delta, {bool toEnd = false}) {
+    final b = _box;
+    if (b == null || _boxes.length < 2) return;
+    _mark();
+    final i = _boxes.indexOf(b);
+    final to = toEnd ? (delta > 0 ? _boxes.length - 1 : 0) : (i + delta).clamp(0, _boxes.length - 1);
+    setState(() {
+      _boxes.removeAt(i);
+      _boxes.insert(to, b);
+      _sel = to;
+    });
+  }
+
+  void _nudge(double dx, double dy) {
+    final b = _box;
+    if (b == null) return;
+    if (b.locked) return toast(context, 'This box is locked');
+    _mark('nudge');
+    setState(() => b.pos = _clamp(b.pos + Offset(dx, dy)));
+    _moved(b);
+  }
+
+  void _align(Align2 how) {
+    final b = _box;
+    if (b == null) return;
+    if (b.locked) return toast(context, 'This box is locked');
+    _mark();
+    setState(() => alignBoxes([b], how, workArea(view.paperArea)));
+    _moved(b);
+  }
+
+  void _centre() {
+    final b = _box;
+    if (b == null || b.locked) return;
+    _mark();
+    final area = workArea(view.paperArea);
+    setState(() {
+      alignBoxes([b], Align2.hcentre, area);
+      alignBoxes([b], Align2.vcentre, area);
+    });
+    _moved(b);
+  }
+
+  void _spread(bool vertical) {
+    if (_boxes.where((b) => !b.locked).length < 3) return toast(context, 'Needs three or more unlocked boxes');
+    _mark();
+    setState(() => distribute(_boxes, vertical: vertical));
+    for (final b in _boxes) {
+      _moved(b);
+    }
+  }
+
+  Future<void> _repeat() async {
+    final b = _box;
+    if (b == null) return;
+    final cols = await askNumber(context, 'Copies across', presets: const [1, 2, 3, 4, 5], unit: '');
+    if (cols == null || !mounted) return;
+    final rows = await askNumber(context, 'Copies down', presets: const [1, 2, 3, 4, 5, 6, 7, 8], unit: '');
+    if (rows == null || !mounted) return;
+    final gap = await askNumber(context, 'Gap between copies', presets: const [0, 2, 5, 10], unit: ' mm');
+    if (gap == null || !mounted) return;
+    final r = boxRect(b);
+    final cell = Size(math.max(r.width, 20), math.max(r.height, 8));
+    _mark();
+    final spots = gridPositions(
+      b.pos,
+      cell,
+      cols.clamp(1, 20),
+      rows.clamp(1, 40),
+      gap: gap.toDouble(),
+    ).skip(1).toList();
+    setState(() {
+      for (final p in spots) {
+        _boxes.add(b.copy(sameSeed: true)..pos = p);
+      }
+    });
+    for (final x in _boxes) {
+      if (x.isPicture || x.gen != null) x.error = _placeProblem(x);
+    }
+    toast(context, 'Added ${spots.length} copies');
+  }
+
+  /// Page-wide tools from the arrange menu.
+  void _all(String what) {
+    final b = _box;
+    _mark();
+    setState(() {
+      switch (what) {
+        case 'lockAll':
+          for (final x in _boxes) {
+            x.locked = true;
+          }
+        case 'unlockAll':
+          for (final x in _boxes) {
+            x.locked = false;
+          }
+        case 'showAll':
+          for (final x in _boxes) {
+            x.hidden = false;
+          }
+        case 'dropHidden':
+          _boxes.removeWhere((x) => x.hidden && x != b);
+          if (_boxes.isEmpty && !widget.make) _boxes.add(_firstBox());
+        case 'onePen':
+          for (final x in _boxes) {
+            x.colour = b?.colour ?? x.colour;
+          }
+        case 'everyPage':
+          if (b != null) {
+            for (final p in _pages) {
+              if (!identical(p, _boxes)) p.add(b.copy(sameSeed: true));
+            }
+          }
+      }
+    });
+    _select(b == null ? 0 : math.max(0, _boxes.indexOf(b)));
+  }
+
+  Future<void> _rename() async {
+    final b = _box;
+    if (b == null) return;
+    final n = await askText(context, 'Name this box', initial: b.label, action: 'Save');
+    if (n == null) return;
+    _mark();
+    setState(() => b.label = n.trim());
+  }
+
+  String _boxName(PlotBox b) {
+    if (b.label.isNotEmpty) return b.label;
+    if (b.gen != null) return _cat.byId(b.gen)?.name ?? b.gen!;
+    if (b.isPicture) return 'Picture';
+    final t = b.text.trim().split('\n').first;
+    return t.isEmpty ? 'Empty text' : (t.length > 28 ? '${t.substring(0, 28)}...' : t);
+  }
+
+  // --- Pages -------------------------------------------------------------------
+
+  void _goPage(int i) {
+    if (i < 0 || i >= _pages.length) return;
+    setState(() {
+      _page = i;
+      _sel = 0;
+    });
+    _text.text = _box?.text ?? '';
+  }
+
+  void _addPage({bool copy = false}) {
+    _mark();
+    setState(() {
+      _pages.insert(
+        _page + 1,
+        copy ? [for (final b in _boxes) b.copy(sameSeed: true)] : [if (!widget.make) _firstBox()],
+      );
+    });
+    _goPage(_page + 1);
+  }
+
+  void _deletePage() {
+    if (_pages.length < 2) return;
+    _mark();
+    setState(() => _pages.removeAt(_page));
+    _goPage(math.min(_page, _pages.length - 1));
+  }
+
+  void _movePage(int d) {
+    final to = _page + d;
+    if (to < 0 || to >= _pages.length) return;
+    _mark();
+    setState(() {
+      final p = _pages.removeAt(_page);
+      _pages.insert(to, p);
+      _page = to;
+    });
+  }
+
+  void _clearPage() {
+    _mark();
+    setState(() {
+      _boxes
+        ..clear()
+        ..addAll([if (!widget.make) _firstBox()]);
+      _sel = 0;
+    });
+    _text.text = '';
+  }
+
+  // --- Page gestures, in mm on the paper ------------------------------------------
+
   int? _hit(Offset mm) {
     for (var i = _boxes.length - 1; i >= 0; i--) {
-      final b = _boxes[i];
-      final r = Rect.fromLTWH(b.pos.dx, b.pos.dy, math.max(b.size.width, 20), math.max(b.size.height, 8)).inflate(3);
-      if (r.contains(mm)) return i;
+      final r = boxRect(_boxes[i]);
+      final hit = Rect.fromLTWH(r.left, r.top, math.max(r.width, 20), math.max(r.height, 8)).inflate(3);
+      if (hit.contains(mm)) return i;
     }
     return null;
   }
 
-  Offset _clamp(Offset p) =>
-      Offset(p.dx.clamp(kLips.left, kPage.width - kLips.right - 10), p.dy.clamp(kLips.top, kPage.height - 5));
+  Offset _clamp(Offset p) {
+    final q = Offset(p.dx.clamp(kLips.left, kPage.width - kLips.right - 10), p.dy.clamp(kLips.top, kPage.height - 5));
+    return view.snap ? snap(q, view.gridStep) : q;
+  }
 
   void _tap(Offset mm) {
+    _focus.requestFocus();
     final i = _hit(mm);
     if (i != null && i != _sel) return _select(i);
-    if (i == null) {
-      _box.pos = _clamp(mm);
-      _moved(_box);
+    final b = _box;
+    if (i == null && b != null && !b.locked) {
+      _mark();
+      b.pos = _clamp(mm);
+      _moved(b);
     }
   }
 
   int? _dragging;
+  Offset _dragRaw = Offset.zero;
   void _dragStart(Offset mm) {
+    _focus.requestFocus();
     _dragging = _hit(mm);
-    if (_dragging != null && _dragging != _sel) _select(_dragging!);
+    if (_dragging != null && _boxes[_dragging!].locked) _dragging = null;
+    if (_dragging == null) return;
+    if (_dragging != _sel) _select(_dragging!);
+    _mark();
+    _dragRaw = _boxes[_dragging!].pos;
   }
 
   void _dragMove(Offset deltaMm) {
     if (_dragging == null) return;
-    setState(() => _boxes[_dragging!].pos = _clamp(_boxes[_dragging!].pos + deltaMm));
+    _dragRaw += deltaMm;
+    setState(() => _boxes[_dragging!].pos = _clamp(_dragRaw));
   }
 
   void _dragEnd() {
@@ -797,11 +1592,13 @@ class _PlotEditorState extends State<PlotEditor> {
     _dragging = null;
   }
 
-  /// Text re-wraps where it starts; a picture's lines stay the same.
+  /// Text re-wraps where it starts; pictures' and patterns' lines stay the same.
   void _moved(PlotBox b) {
-    if (!b.isPicture) return _changed(b, now: true); // the wrap width depends on where it starts
-    if (b.paths.isNotEmpty && !b.busy) setState(() => b.error = b.offPage);
+    if (!b.isPicture && b.gen == null) return _changed(b, now: true); // the wrap width depends on where it starts
+    if (b.paths.isNotEmpty && !b.busy) setState(() => b.error = _placeProblem(b));
   }
+
+  // --- Pictures and backgrounds --------------------------------------------------
 
   /// A photo, image or the first page of a PDF, as bytes (null if cancelled).
   Future<Uint8List?> _pickImage({bool camera = false}) async {
@@ -834,6 +1631,7 @@ class _PlotEditorState extends State<PlotEditor> {
       )).getNextFrame()).image;
       final png = await small.toByteData(format: ui.ImageByteFormat.png);
       small.dispose();
+      _mark();
       b
         ..picture = base64Encode(png!.buffer.asUint8List())
         ..aspect = h / w;
@@ -843,10 +1641,11 @@ class _PlotEditorState extends State<PlotEditor> {
     }
   }
 
-  /// As big as fits on the page with 10 mm margins, centred.
+  /// As big as fits on the paper with 10 mm margins, centred.
   void _fill(PlotBox b) {
-    b.width = math.min(kPage.width - 20, (kPage.height - 20) / b.aspect).floorToDouble();
-    b.pos = Offset((kPage.width - b.width) / 2, (kPage.height - b.width * b.aspect) / 2);
+    final area = workArea(view.paperArea).deflate(5);
+    b.width = math.min(area.width, area.height / b.aspect).floorToDouble();
+    b.pos = Offset(area.center.dx - b.width / 2, area.center.dy - b.width * b.aspect / 2);
     _changed(b, now: true);
   }
 
@@ -889,28 +1688,124 @@ class _PlotEditorState extends State<PlotEditor> {
     if (c != null) setState(() => bg.corners = c);
   }
 
-  Future<void> _send() async {
-    final boxes = _boxes.where((b) => b.hasContent).toList();
-    if (boxes.isEmpty) return toast(context, widget.draw ? 'Pick a picture first' : 'Write some text first');
-    for (final b in boxes) {
-      if (b.paths.isEmpty || b.busy) await _preview(b);
-      if (!mounted) return;
-      if (b.isPicture) b.error ??= b.offPage;
-      if (b.error != null) {
-        _select(_boxes.indexOf(b));
-        return toast(context, b.error!);
+  // --- Text helpers ----------------------------------------------------------------
+
+  void _insert(String s) {
+    final b = _box;
+    if (b == null || b.isPicture || b.gen != null) return;
+    final sel = _text.selection;
+    final t = _text.text;
+    final at = sel.isValid ? sel.start : t.length;
+    final end = sel.isValid ? sel.end : t.length;
+    _mark();
+    _text.value = TextEditingValue(
+      text: t.replaceRange(at, end, s),
+      selection: TextSelection.collapsed(offset: at + s.length),
+    );
+    b.text = _text.text;
+    _changed(b, now: true);
+  }
+
+  Future<void> _insertPhrase() async {
+    final s = await pickFromList<String>(context, 'Insert a phrase', [
+      for (final p in kSnippets) PickItem(p.text, p.text, group: p.group),
+    ]);
+    if (s != null) _insert(s);
+  }
+
+  Future<void> _insertDate() async {
+    final now = DateTime.now();
+    final s = await pickFromList<String>(context, 'Insert the date or time', [
+      for (final f in kDateFormats) PickItem(formatDate(now, f), formatDate(now, f), subtitle: f),
+    ]);
+    if (s != null) _insert(s);
+  }
+
+  Future<void> _pickTemplate() async {
+    final t = await pickFromList<PlotTemplate>(context, 'Templates', [
+      for (final t in kTemplates)
+        PickItem(t.name, t, group: t.category, subtitle: t.boxes.map((b) => b.text.split('\n').first).join(' / ')),
+    ]);
+    if (t != null) _loadTemplate(t);
+  }
+
+  // --- Send ------------------------------------------------------------------------
+
+  List<String> get _fields => mergeFields([
+    for (final p in _pages)
+      for (final b in p)
+        if (!b.isPicture && b.gen == null) b.text,
+  ]);
+
+  List<Map<String, String>> get _rows => _fields.isEmpty ? const [] : parseMergeRows(_mergeRows);
+
+  Future<void> _send({bool thisPage = false}) async {
+    final pages = [
+      for (final p in thisPage ? [_boxes] : _pages)
+        if (p.any((b) => b.hasContent && !b.hidden)) p.where((b) => b.hasContent && !b.hidden).toList(),
+    ];
+    if (pages.isEmpty) {
+      return toast(
+        context,
+        widget.draw ? 'Pick a picture first' : (widget.make ? 'Pick a pattern first' : 'Write some text first'),
+      );
+    }
+    for (final (pi, page) in pages.indexed) {
+      for (final b in page) {
+        if (b.paths.isEmpty || b.busy) await _preview(b);
+        if (!mounted) return;
+        b.error ??= (b.isPicture || b.gen != null) ? _placeProblem(b) : _paperProblem(b);
+        if (b.error != null) {
+          _goPage(_pages.indexWhere((p) => p.contains(b)));
+          _select(_boxes.indexOf(b));
+          return toast(context, pages.length > 1 ? 'Page ${pi + 1}: ${b.error!}' : b.error!);
+        }
       }
+    }
+    final rows = _rows;
+    if (_fields.isNotEmpty && rows.isEmpty) {
+      final go = await confirm(
+        context,
+        'No mail-merge rows',
+        message: 'The text has {${_fields.join('}, {')}} but no names or rows to fill it from. Send it as it is?',
+        action: 'Send as it is',
+      );
+      if (!go || !mounted) return;
     }
     setState(() => _sending = true);
     try {
       final now = DateTime.now();
-      final slug = boxes.first.isPicture ? 'drawing' : boxes.first.text.trim().split(RegExp(r'\s+')).take(3).join('_');
-      final base = '${slug}_${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}';
+      final first = pages.first.first;
+      final what = first.gen != null
+          ? slug(_cat.byId(first.gen)?.name ?? first.gen!)
+          : (first.isPicture ? 'drawing' : slug(first.text));
+      final base = '${what}_${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}';
       final steps = <PlotStep>[];
-      for (final (colour, group) in groupByColour(boxes)) {
-        final r = await _call((a) => a.send('${base}_$colour', group));
-        steps.add(PlotStep('${r['file']}', colour, (r['seconds'] as num).toInt()));
+      for (final row in rows.isEmpty ? <Map<String, String>?>[null] : rows) {
+        for (final (pi, page) in pages.indexed) {
+          final boxes = row == null
+              ? page
+              : [
+                  for (final b in page)
+                    b.isPicture || b.gen != null
+                        ? b
+                        : (b.copy(sameSeed: true)..text = applyMerge(b.text, row, now: now)),
+                ];
+          for (final (colour, group) in groupByColour(boxes)) {
+            final name = [
+              base,
+              if (row != null) slug(row.values.isEmpty ? 'row' : row.values.first, words: 2),
+              if (pages.length > 1) 'p${pi + 1}',
+              slug(colour, words: 2),
+            ].join('_');
+            final r = await _call((a) => a.send(name, group, plot: _plot));
+            steps.add(PlotStep('${r['file']}', colour, (r['seconds'] as num).toInt()));
+          }
+        }
       }
+      await PlotStore.addHistory(
+        PlotRecord(base, now, [for (final s in steps) s.file], steps.fold(0, (t, s) => t + s.seconds), designJson()),
+      );
       if (mounted) widget.onSent(steps);
     } catch (e) {
       if (mounted) toast(context, cleanError('$e'));
@@ -919,51 +1814,145 @@ class _PlotEditorState extends State<PlotEditor> {
     }
   }
 
+  // --- Keys ------------------------------------------------------------------------
+
+  Map<ShortcutActivator, VoidCallback> _keys() {
+    final mac = defaultTargetPlatform == TargetPlatform.macOS || defaultTargetPlatform == TargetPlatform.iOS;
+    SingleActivator cmd(LogicalKeyboardKey k, {bool shift = false}) =>
+        SingleActivator(k, meta: mac, control: !mac, shift: shift);
+    final n = view.nudge;
+    return {
+      cmd(LogicalKeyboardKey.keyZ): _undoIt,
+      cmd(LogicalKeyboardKey.keyZ, shift: true): _redoIt,
+      cmd(LogicalKeyboardKey.keyY): _redoIt,
+      cmd(LogicalKeyboardKey.keyD): _duplicate,
+      const SingleActivator(LogicalKeyboardKey.delete): _delete,
+      const SingleActivator(LogicalKeyboardKey.backspace): _delete,
+      const SingleActivator(LogicalKeyboardKey.arrowLeft): () => _nudge(-n, 0),
+      const SingleActivator(LogicalKeyboardKey.arrowRight): () => _nudge(n, 0),
+      const SingleActivator(LogicalKeyboardKey.arrowUp): () => _nudge(0, -n),
+      const SingleActivator(LogicalKeyboardKey.arrowDown): () => _nudge(0, n),
+      const SingleActivator(LogicalKeyboardKey.arrowLeft, shift: true): () => _nudge(-n * 10, 0),
+      const SingleActivator(LogicalKeyboardKey.arrowRight, shift: true): () => _nudge(n * 10, 0),
+      const SingleActivator(LogicalKeyboardKey.arrowUp, shift: true): () => _nudge(0, -n * 10),
+      const SingleActivator(LogicalKeyboardKey.arrowDown, shift: true): () => _nudge(0, n * 10),
+      const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true): () => _nudge(-0.1, 0),
+      const SingleActivator(LogicalKeyboardKey.arrowRight, alt: true): () => _nudge(0.1, 0),
+      const SingleActivator(LogicalKeyboardKey.arrowUp, alt: true): () => _nudge(0, -0.1),
+      const SingleActivator(LogicalKeyboardKey.arrowDown, alt: true): () => _nudge(0, 0.1),
+      const SingleActivator(LogicalKeyboardKey.tab): () => _select((_sel + 1) % math.max(1, _boxes.length)),
+      const SingleActivator(LogicalKeyboardKey.tab, shift: true): () =>
+          _select((_sel - 1 + _boxes.length) % math.max(1, _boxes.length)),
+      cmd(LogicalKeyboardKey.keyL): () => _toggle('lock'),
+      cmd(LogicalKeyboardKey.keyH, shift: true): () => _toggle('hide'),
+      cmd(LogicalKeyboardKey.bracketRight): () => _order(1),
+      cmd(LogicalKeyboardKey.bracketLeft): () => _order(-1),
+      cmd(LogicalKeyboardKey.bracketRight, shift: true): () => _order(1, toEnd: true),
+      cmd(LogicalKeyboardKey.bracketLeft, shift: true): () => _order(-1, toEnd: true),
+      cmd(LogicalKeyboardKey.keyL, shift: true): () => _align(Align2.left),
+      cmd(LogicalKeyboardKey.keyR, shift: true): () => _align(Align2.right),
+      cmd(LogicalKeyboardKey.keyT, shift: true): () => _align(Align2.top),
+      cmd(LogicalKeyboardKey.keyB, shift: true): () => _align(Align2.bottom),
+      cmd(LogicalKeyboardKey.keyC, shift: true): () => _align(Align2.hcentre),
+      cmd(LogicalKeyboardKey.keyM, shift: true): () => _align(Align2.vcentre),
+      cmd(LogicalKeyboardKey.keyN): _addText,
+      cmd(LogicalKeyboardKey.keyN, shift: true): _addPage,
+      const SingleActivator(LogicalKeyboardKey.pageUp): () => _goPage(_page - 1),
+      const SingleActivator(LogicalKeyboardKey.pageDown): () => _goPage(_page + 1),
+      cmd(LogicalKeyboardKey.keyS): _saveDesign,
+      cmd(LogicalKeyboardKey.keyO): _openDesign,
+      cmd(LogicalKeyboardKey.keyT): _pickTemplate,
+      cmd(LogicalKeyboardKey.keyE): _exportSvg,
+      cmd(LogicalKeyboardKey.equal): () => _zoomBy(1),
+      cmd(LogicalKeyboardKey.minus): () => _zoomBy(-1),
+      cmd(LogicalKeyboardKey.digit0): () => _setView(() => view.zoom = 1),
+      const SingleActivator(LogicalKeyboardKey.keyG): () => _setView(() => view.grid = !view.grid),
+      const SingleActivator(LogicalKeyboardKey.keyR): () => _setView(() => view.rulers = !view.rulers),
+      const SingleActivator(LogicalKeyboardKey.keyS): () => _setView(() => view.snap = !view.snap),
+      const SingleActivator(LogicalKeyboardKey.keyF): () => _setView(() => view.frames = !view.frames),
+      const SingleActivator(LogicalKeyboardKey.keyM): () => _setView(() => view.moves = !view.moves),
+      cmd(LogicalKeyboardKey.enter): () => _sending ? null : _send(),
+      cmd(LogicalKeyboardKey.slash): () => showShortcutHelp(context),
+    };
+  }
+
+  void _zoomBy(int d) {
+    final i = kZooms.indexOf(view.zoom);
+    _setView(() => view.zoom = kZooms[((i < 0 ? 0 : i) + d).clamp(0, kZooms.length - 1)]);
+  }
+
+  // --- Build -----------------------------------------------------------------------
+
   @override
   Widget build(BuildContext context) {
     final page = _PageCanvas(
       boxes: _boxes,
       selected: _sel,
       background: _bg,
+      view: view,
       onTap: _tap,
       onDragStart: _dragStart,
       onDragMove: _dragMove,
       onDragEnd: _dragEnd,
     );
+    Widget area(double w, double h) {
+      final fit = math.min(w, h * kPage.width / kPage.height);
+      final pw = fit * view.zoom;
+      final sheet = Semantics(
+        label: 'Page ${_page + 1} preview, ${_boxes.length} box${_boxes.length == 1 ? '' : 'es'}',
+        child: SizedBox(width: pw, height: pw * kPage.height / kPage.width, child: page),
+      );
+      if (view.zoom == 1) return Center(child: sheet);
+      return Scrollbar(
+        child: SingleChildScrollView(
+          child: SingleChildScrollView(scrollDirection: Axis.horizontal, child: sheet),
+        ),
+      );
+    }
+
     final controls = _controls(context);
-    return LayoutBuilder(
-      builder: (context, c) {
-        if (c.maxWidth >= 900) {
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Center(child: page),
-                ),
-              ),
-              SizedBox(
-                width: 380,
-                child: ListView(padding: const EdgeInsets.fromLTRB(0, 16, 16, 16), children: controls),
-              ),
-            ],
-          );
-        }
-        return ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 560),
-              child: Center(child: page),
-            ),
-            const SizedBox(height: 16),
-            ...controls,
-          ],
-        );
-      },
+    return CallbackShortcuts(
+      bindings: _keys(),
+      child: Focus(
+        focusNode: _focus,
+        child: LayoutBuilder(
+          builder: (context, c) {
+            if (c.maxWidth >= 900) {
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: LayoutBuilder(builder: (_, a) => area(a.maxWidth, a.maxHeight)),
+                    ),
+                  ),
+                  SizedBox(
+                    width: 380,
+                    child: ListView(padding: const EdgeInsets.fromLTRB(0, 16, 16, 16), children: controls),
+                  ),
+                ],
+              );
+            }
+            return ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                SizedBox(height: 560, child: LayoutBuilder(builder: (_, a) => area(a.maxWidth, a.maxHeight))),
+                const SizedBox(height: 16),
+                ...controls,
+              ],
+            );
+          },
+        ),
+      ),
     );
   }
+
+  Widget _gap() => const SizedBox(height: 12);
+
+  List<(String, Color)> get _pens => penBook.value.isEmpty
+      ? [for (final e in plotColours.entries) (e.key, e.value)]
+      : [for (final p in penBook.value) (p.name, Color(p.argb))];
 
   List<Widget> _pictureFields(PlotBox b, bool phone) => [
     Wrap(
@@ -983,7 +1972,10 @@ class _PlotEditorState extends State<PlotEditor> {
         ),
         if (b.picture != null)
           OutlinedButton.icon(
-            onPressed: () => _fill(b),
+            onPressed: () {
+              _mark();
+              _fill(b);
+            },
             icon: const Icon(Icons.fit_screen_rounded),
             label: const Text('Fill the page'),
           ),
@@ -1008,6 +2000,7 @@ class _PlotEditorState extends State<PlotEditor> {
                 label: Text(e.value.$1),
                 selected: b.mode == e.key,
                 onSelected: (_) {
+                  _mark();
                   b.mode = e.key;
                   _changed(b, now: true);
                 },
@@ -1027,7 +2020,10 @@ class _PlotEditorState extends State<PlotEditor> {
               max: 200,
               divisions: 36,
               label: '${b.width.round()} mm',
-              onChanged: (v) => setState(() => b.width = v),
+              onChanged: (v) {
+                _mark('width');
+                setState(() => b.width = v);
+              },
               onChangeEnd: (_) => _changed(b, now: true),
             ),
           ),
@@ -1044,7 +2040,10 @@ class _PlotEditorState extends State<PlotEditor> {
               max: 0.8,
               divisions: 12,
               label: b.level < 0.4 ? 'only the darkest' : (b.level > 0.6 ? 'more of it' : 'middle'),
-              onChanged: (v) => setState(() => b.level = v),
+              onChanged: (v) {
+                _mark('level');
+                setState(() => b.level = v);
+              },
               onChangeEnd: (_) => _changed(b, now: true),
             ),
           ),
@@ -1053,17 +2052,424 @@ class _PlotEditorState extends State<PlotEditor> {
     ],
   ];
 
+  List<Widget> _genFields(PlotBox b) {
+    final g = _cat.byId(b.gen);
+    if (g == null) {
+      return [
+        Hint(
+          plotCatalog.value == null
+              ? 'Loading the pattern\'s settings...'
+              : 'The plot service no longer lists "${b.gen}". It can still be sent as saved.',
+          color: C.muted,
+        ),
+      ];
+    }
+    return [
+      if (g.description.isNotEmpty) ...[
+        Text(g.description, style: T.caption.copyWith(color: C.muted)),
+        const SizedBox(height: 8),
+      ],
+      if (g.presets.isNotEmpty) ...[
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final p in g.presets)
+              ActionChip(
+                label: Text(p.name),
+                onPressed: () {
+                  _mark();
+                  b.params = {...b.params, ...p.params};
+                  _changed(b, now: true);
+                },
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+      ],
+      CatalogForm(
+        params: g.params,
+        values: b.params,
+        onChanged: (k, v) {
+          _mark('param:$k');
+          setState(() => b.params[k] = v);
+        },
+        onDone: () => _changed(b, now: true),
+      ),
+      Wrap(
+        spacing: 8,
+        children: [
+          if (g.params.any((p) => p.key == 'seed'))
+            TextButton.icon(
+              onPressed: () {
+                _mark();
+                b.params['seed'] = math.Random().nextInt(1 << 20);
+                _changed(b, now: true);
+              },
+              icon: const Icon(Icons.shuffle_rounded),
+              label: const Text('Another one'),
+            ),
+          TextButton.icon(
+            onPressed: () {
+              _mark();
+              b.params = g.defaults();
+              _changed(b, now: true);
+            },
+            icon: const Icon(Icons.restart_alt_rounded),
+            label: const Text('Defaults'),
+          ),
+        ],
+      ),
+    ];
+  }
+
+  List<Widget> _textFields(PlotBox b) => [
+    TextField(
+      controller: _text,
+      minLines: 2,
+      maxLines: 6,
+      decoration: const InputDecoration(hintText: 'What should it write?'),
+      onChanged: (v) {
+        _mark('text:${identityHashCode(b)}');
+        b.text = v;
+        _changed(b);
+      },
+    ),
+    const SizedBox(height: 6),
+    Wrap(
+      spacing: 4,
+      children: [
+        TextButton.icon(
+          onPressed: _insertPhrase,
+          icon: const Icon(Icons.format_quote_rounded),
+          label: const Text('Phrase'),
+        ),
+        TextButton.icon(onPressed: _insertDate, icon: const Icon(Icons.today_rounded), label: const Text('Date')),
+        TextButton.icon(
+          onPressed: () => _insert('{name}'),
+          icon: const Icon(Icons.badge_outlined),
+          label: const Text('{name}'),
+        ),
+      ],
+    ),
+    const SizedBox(height: 6),
+    Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        for (final e in plotStyles.entries)
+          ChoiceChip(
+            label: Text(e.value),
+            selected: b.style == e.key,
+            onSelected: (_) {
+              _mark();
+              b.style = e.key;
+              _changed(b, now: true);
+            },
+          ),
+      ],
+    ),
+    const SizedBox(height: 8),
+    Row(
+      children: [
+        Text('Size', style: T.small),
+        Expanded(
+          child: Slider(
+            value: b.em,
+            min: 3,
+            max: 20,
+            divisions: 34,
+            label: '${b.em.toStringAsFixed(1)} mm',
+            onChanged: (v) {
+              _mark('em');
+              setState(() => b.em = v);
+            },
+            onChangeEnd: (_) => _changed(b, now: true),
+          ),
+        ),
+        SizedBox(width: 56, child: Text('${b.em.toStringAsFixed(1)} mm', style: T.small)),
+      ],
+    ),
+    Wrap(
+      spacing: 6,
+      children: [
+        for (final e in kEmPresets)
+          ActionChip(
+            label: Text('${e.round()} mm'),
+            tooltip: 'Letters ${e.round()} mm tall',
+            onPressed: () {
+              _mark();
+              b.em = e;
+              _changed(b, now: true);
+            },
+          ),
+      ],
+    ),
+    SwitchListTile(
+      contentPadding: EdgeInsets.zero,
+      title: const Text('Wrap at a set width'),
+      subtitle: Text(b.wrap == null ? 'Off: lines run to the right edge' : '${b.wrap!.round()} mm wide'),
+      value: b.wrap != null,
+      onChanged: (v) {
+        _mark();
+        b.wrap = v ? 120 : null;
+        _changed(b, now: true);
+      },
+    ),
+    if (b.wrap != null)
+      Slider(
+        value: b.wrap!.clamp(20, 200),
+        min: 20,
+        max: 200,
+        divisions: 36,
+        label: '${b.wrap!.round()} mm',
+        onChanged: (v) {
+          _mark('wrap');
+          setState(() => b.wrap = v);
+        },
+        onChangeEnd: (_) => _changed(b, now: true),
+      ),
+    if (b.style == 'hand')
+      Row(
+        children: [
+          Expanded(
+            child: SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Messy mistakes'),
+              subtitle: const Text('Now and then a wrong letter, scribbled out'),
+              value: b.mistakes,
+              onChanged: (v) {
+                _mark();
+                b.mistakes = v;
+                _changed(b, now: true);
+              },
+            ),
+          ),
+          IconButton(
+            tooltip: 'Write it differently',
+            onPressed: () {
+              _mark();
+              b.seed = math.Random().nextInt(1 << 30);
+              _changed(b, now: true);
+            },
+            icon: const Icon(Icons.shuffle_rounded),
+          ),
+        ],
+      ),
+  ];
+
+  Widget _toolbar(PlotBox b) {
+    Widget btn(String tip, IconData icon, VoidCallback? f) =>
+        IconButton(tooltip: tip, onPressed: f, icon: Icon(icon, size: 20));
+    return Wrap(
+      children: [
+        btn('Undo', Icons.undo_rounded, _undo.canUndo ? _undoIt : null),
+        btn('Redo', Icons.redo_rounded, _undo.canRedo ? _redoIt : null),
+        btn('Duplicate', Icons.copy_rounded, _duplicate),
+        btn(
+          b.locked ? 'Unlock' : 'Lock in place',
+          b.locked ? Icons.lock_rounded : Icons.lock_open_rounded,
+          () => _toggle('lock'),
+        ),
+        btn(
+          b.hidden ? 'Show (and plot)' : 'Hide (don\'t plot)',
+          b.hidden ? Icons.visibility_off_rounded : Icons.visibility_rounded,
+          () => _toggle('hide'),
+        ),
+        btn('Bring forward', Icons.flip_to_front_rounded, () => _order(1)),
+        btn('Send backward', Icons.flip_to_back_rounded, () => _order(-1)),
+        PopupMenuButton<String>(
+          tooltip: 'Align and arrange',
+          icon: const Icon(Icons.align_horizontal_left_rounded, size: 20),
+          onSelected: (v) {
+            switch (v) {
+              case 'left':
+                _align(Align2.left);
+              case 'hcentre':
+                _align(Align2.hcentre);
+              case 'right':
+                _align(Align2.right);
+              case 'top':
+                _align(Align2.top);
+              case 'vcentre':
+                _align(Align2.vcentre);
+              case 'bottom':
+                _align(Align2.bottom);
+              case 'centre':
+                _centre();
+              case 'spreadV':
+                _spread(true);
+              case 'spreadH':
+                _spread(false);
+              case 'front':
+                _order(1, toEnd: true);
+              case 'back':
+                _order(-1, toEnd: true);
+              case 'repeat':
+                _repeat();
+              case 'rename':
+                _rename();
+              default:
+                _all(v);
+            }
+          },
+          itemBuilder: (_) => const [
+            PopupMenuItem(value: 'left', child: Text('Align to the left edge')),
+            PopupMenuItem(value: 'hcentre', child: Text('Centre across')),
+            PopupMenuItem(value: 'right', child: Text('Align to the right edge')),
+            PopupMenuItem(value: 'top', child: Text('Align to the top')),
+            PopupMenuItem(value: 'vcentre', child: Text('Centre down')),
+            PopupMenuItem(value: 'bottom', child: Text('Align to the bottom')),
+            PopupMenuItem(value: 'centre', child: Text('Centre on the paper')),
+            PopupMenuDivider(),
+            PopupMenuItem(value: 'spreadV', child: Text('Space all boxes evenly down')),
+            PopupMenuItem(value: 'spreadH', child: Text('Space all boxes evenly across')),
+            PopupMenuItem(value: 'front', child: Text('Bring to front')),
+            PopupMenuItem(value: 'back', child: Text('Send to back')),
+            PopupMenuDivider(),
+            PopupMenuItem(value: 'repeat', child: Text('Repeat in a grid...')),
+            PopupMenuItem(value: 'rename', child: Text('Name this box...')),
+            PopupMenuDivider(),
+            PopupMenuItem(value: 'onePen', child: Text('Every box on this page to this pen')),
+            PopupMenuItem(value: 'everyPage', child: Text('Copy this box to every page')),
+            PopupMenuItem(value: 'lockAll', child: Text('Lock every box')),
+            PopupMenuItem(value: 'unlockAll', child: Text('Unlock every box')),
+            PopupMenuItem(value: 'showAll', child: Text('Show every box')),
+            PopupMenuItem(value: 'dropHidden', child: Text('Remove hidden boxes')),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _nudgePad() => Wrap(
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: [
+      Text('Nudge', style: T.small),
+      IconButton(
+        tooltip: 'Nudge left',
+        onPressed: () => _nudge(-view.nudge, 0),
+        icon: const Icon(Icons.arrow_back_rounded, size: 20),
+      ),
+      IconButton(
+        tooltip: 'Nudge up',
+        onPressed: () => _nudge(0, -view.nudge),
+        icon: const Icon(Icons.arrow_upward_rounded, size: 20),
+      ),
+      IconButton(
+        tooltip: 'Nudge down',
+        onPressed: () => _nudge(0, view.nudge),
+        icon: const Icon(Icons.arrow_downward_rounded, size: 20),
+      ),
+      IconButton(
+        tooltip: 'Nudge right',
+        onPressed: () => _nudge(view.nudge, 0),
+        icon: const Icon(Icons.arrow_forward_rounded, size: 20),
+      ),
+      PopupMenuButton<double>(
+        tooltip: 'Nudge step',
+        initialValue: view.nudge,
+        onSelected: (v) => _setView(() => view.nudge = v),
+        itemBuilder: (_) => [for (final s in kNudgeSteps) PopupMenuItem(value: s, child: Text('${_mm(s)} mm'))],
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Text('${_mm(view.nudge)} mm', style: T.small.copyWith(color: C.muted)),
+        ),
+      ),
+    ],
+  );
+
+  static String _mm(double v) => v == v.roundToDouble() ? '${v.round()}' : '$v';
+
+  Widget _penPicker(PlotBox b) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Row(
+        children: [
+          Expanded(child: Text('Pen', style: T.small)),
+          TextButton(
+            onPressed: () => showPenLibrary(context).then((_) => setState(() {})),
+            child: const Text('Pens...'),
+          ),
+        ],
+      ),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final (name, colour) in _pens)
+            Tooltip(
+              message: name,
+              child: Semantics(
+                button: true,
+                selected: b.colour == name,
+                label: '$name pen',
+                child: InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: () {
+                    _mark();
+                    setState(() => b.colour = name);
+                  },
+                  child: Container(
+                    width: 32,
+                    height: 32,
+                    decoration: BoxDecoration(
+                      color: colour,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: b.colour == name ? C.text : C.border, width: b.colour == name ? 3 : 1),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    ],
+  );
+
   List<Widget> _controls(BuildContext context) {
     final b = _box;
-    final total = _boxes.fold<int>(0, (t, b) => t + (b.hasContent ? b.seconds : 0));
-    final colours = {
-      for (final b in _boxes)
-        if (b.hasContent) b.colour,
-    };
+    final all = [for (final p in _pages) ...p];
+    final visible = all.where((x) => x.hasContent && !x.hidden);
+    final total = visible.fold<int>(0, (t, x) => t + x.seconds);
+    final colours = {for (final x in visible) x.colour};
+    final rows = _rows;
+    final copies = rows.isEmpty ? 1 : rows.length;
     final phone =
         !kIsWeb && (defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.android);
+    final cat = _cat;
+    final paperFit = paperFits(view.paper, landscape: !view.landscape);
     return [
-      if (widget.worksheet && !widget.draw)
+      if (widget.make) ...[
+        Panel(
+          title: 'Make',
+          icon: Icons.auto_awesome_rounded,
+          trailing: IconButton(
+            tooltip: 'Reload patterns',
+            onPressed: () => loadCatalog(() => _call((a) => a.catalog()), force: true),
+            icon: const Icon(Icons.refresh_rounded),
+          ),
+          child: ValueListenableBuilder(
+            valueListenable: plotCatalogError,
+            builder: (context, err, _) {
+              if (plotCatalog.value == null && err == null) {
+                return const SizedBox(height: 48, child: Center(child: CircularProgressIndicator()));
+              }
+              if (cat.generators.isEmpty) {
+                return Text(
+                  err != null
+                      ? 'Couldn\'t load the patterns: $err'
+                      : 'The plot service doesn\'t offer patterns yet. Update it on the home bridge, then tap reload.',
+                  style: T.small.copyWith(color: C.muted),
+                );
+              }
+              return MakeBrowser(catalog: cat, onAdd: addGenerator);
+            },
+          ),
+        ),
+        _gap(),
+      ],
+      if (widget.worksheet && !widget.draw && !widget.make) ...[
         Panel(
           title: 'The page',
           icon: Icons.image_rounded,
@@ -1074,8 +2480,7 @@ class _PlotEditorState extends State<PlotEditor> {
                 spacing: 8,
                 runSpacing: 8,
                 children: [
-                  if (!kIsWeb &&
-                      (defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.android))
+                  if (phone)
                     OutlinedButton.icon(
                       onPressed: () => _pickBackground(camera: true),
                       icon: const Icon(Icons.photo_camera_rounded),
@@ -1105,178 +2510,462 @@ class _PlotEditorState extends State<PlotEditor> {
             ],
           ),
         ),
-      if (widget.worksheet && !widget.draw) const SizedBox(height: 12),
-      Panel(
-        title: !widget.worksheet ? 'Text' : '${b.isPicture ? 'Picture' : 'Text box'} ${_sel + 1} of ${_boxes.length}',
-        icon: b.isPicture ? Icons.draw_rounded : Icons.edit_rounded,
-        trailing: widget.worksheet
-            ? Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (_boxes.length > 1)
+        _gap(),
+      ],
+      if (b == null)
+        Panel(
+          title: 'Nothing here yet',
+          icon: Icons.add_rounded,
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                onPressed: _addText,
+                icon: const Icon(Icons.text_fields_rounded),
+                label: const Text('Text'),
+              ),
+              OutlinedButton.icon(
+                onPressed: _addPicture,
+                icon: const Icon(Icons.add_photo_alternate_outlined),
+                label: const Text('Picture'),
+              ),
+            ],
+          ),
+        )
+      else
+        Panel(
+          title: !widget.worksheet
+              ? 'Text'
+              : '${b.gen != null ? 'Pattern' : (b.isPicture ? 'Picture' : 'Text box')} ${_sel + 1} of ${_boxes.length}',
+          icon: b.gen != null ? Icons.auto_awesome_rounded : (b.isPicture ? Icons.draw_rounded : Icons.edit_rounded),
+          trailing: widget.worksheet
+              ? Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_boxes.length > 1 || widget.make)
+                      IconButton(
+                        tooltip: 'Delete this box',
+                        onPressed: _delete,
+                        icon: const Icon(Icons.delete_outline_rounded),
+                      ),
                     IconButton(
-                      tooltip: 'Delete this box',
-                      onPressed: () {
-                        _timers.remove(b)?.cancel();
-                        setState(() => _boxes.removeAt(_sel));
-                        _select(math.min(_sel, _boxes.length - 1));
-                      },
-                      icon: const Icon(Icons.delete_outline_rounded),
+                      tooltip: 'Add a picture',
+                      onPressed: _addPicture,
+                      icon: const Icon(Icons.add_photo_alternate_outlined),
                     ),
-                  IconButton(
-                    tooltip: 'Add a picture',
-                    onPressed: () {
-                      final p = PlotBox(isPicture: true, colour: _boxes.last.colour, pos: const Offset(10, 10));
-                      _boxes.add(p);
-                      _select(_boxes.length - 1);
-                      _pickPicture(p);
-                    },
-                    icon: const Icon(Icons.add_photo_alternate_outlined),
+                    IconButton(tooltip: 'Add a text box', onPressed: _addText, icon: const Icon(Icons.add_rounded)),
+                  ],
+                )
+              : null,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (b.gen != null)
+                ..._genFields(b)
+              else if (b.isPicture)
+                ..._pictureFields(b, phone)
+              else
+                ..._textFields(b),
+              const SizedBox(height: 8),
+              _penPicker(b),
+              const SizedBox(height: 8),
+              _toolbar(b),
+              _nudgePad(),
+              if (b.locked || b.hidden)
+                Text(
+                  [if (b.locked) 'Locked: it won\'t move.', if (b.hidden) 'Hidden: it won\'t be plotted.'].join(' '),
+                  style: T.caption.copyWith(color: C.muted),
+                ),
+              const SizedBox(height: 8),
+              if (b.error != null)
+                Hint(b.error!, color: C.danger)
+              else
+                Text(
+                  b.busy
+                      ? 'Updating the preview...'
+                      : (b.isPicture || b.gen != null)
+                      ? 'Drag it to move it. Tap empty paper to move it there.'
+                      : widget.worksheet
+                      ? 'Tap a box to pick it, drag to move it. Tap empty paper to move the picked box there.'
+                      : 'Tap or drag on the page to place the text.',
+                  style: T.caption.copyWith(color: C.muted),
+                ),
+            ],
+          ),
+        ),
+      if (b != null && b.gen == null && !b.isPicture && cat.textOptions.isNotEmpty) ...[
+        _gap(),
+        FoldPanel(
+          key: const ValueKey('fold-opts'),
+          title: 'Text options',
+          icon: Icons.tune_rounded,
+          trailing: TextButton(
+            onPressed: () {
+              _mark();
+              b.opts = {};
+              _changed(b, now: true);
+            },
+            child: const Text('Reset'),
+          ),
+          child: CatalogForm(
+            params: cat.textOptions,
+            values: b.opts,
+            onChanged: (k, v) {
+              _mark('opt:$k');
+              setState(() => b.opts[k] = v);
+            },
+            onDone: () => _changed(b, now: true),
+          ),
+        ),
+      ],
+      if (b != null && cat.transforms.isNotEmpty) ...[
+        _gap(),
+        FoldPanel(
+          key: const ValueKey('fold-tf'),
+          title: 'Transform',
+          icon: Icons.transform_rounded,
+          open: b.tf.isNotEmpty,
+          trailing: TextButton(
+            onPressed: () {
+              _mark();
+              b.tf = {};
+              _changed(b, now: true);
+            },
+            child: const Text('Clear'),
+          ),
+          child: CatalogForm(
+            params: cat.transforms,
+            values: b.tf,
+            onChanged: (k, v) {
+              _mark('tf:$k');
+              setState(() => b.tf[k] = v);
+            },
+            onDone: () => _changed(b, now: true),
+          ),
+        ),
+      ],
+      if (widget.worksheet && _boxes.length > 1) ...[
+        _gap(),
+        FoldPanel(
+          key: const ValueKey('fold-boxes'),
+          title: 'Boxes (${_boxes.length})',
+          icon: Icons.layers_rounded,
+          child: Column(
+            children: [
+              for (final (i, x) in _boxes.indexed.toList().reversed)
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  selected: i == _sel,
+                  leading: CircleAvatar(radius: 8, backgroundColor: penColor(x.colour)),
+                  title: Text(_boxName(x), overflow: TextOverflow.ellipsis),
+                  subtitle: x.error == null ? null : Text(x.error!, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  onTap: () => _select(i),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (x.locked) Icon(Icons.lock_rounded, size: 16, color: C.muted, semanticLabel: 'locked'),
+                      if (x.hidden)
+                        Icon(Icons.visibility_off_rounded, size: 16, color: C.muted, semanticLabel: 'hidden'),
+                    ],
                   ),
-                  IconButton(
-                    tooltip: 'Add a text box',
-                    onPressed: () {
-                      final last = _boxes.last;
-                      _boxes.add(
-                        PlotBox(
-                          style: last.style,
-                          em: last.em,
-                          colour: last.colour,
-                          mistakes: last.mistakes,
-                          pos: _clamp(last.pos + Offset(0, math.max(last.size.height, 10) + 10)),
-                        ),
-                      );
-                      _select(_boxes.length - 1);
-                    },
-                    icon: const Icon(Icons.add_rounded),
-                  ),
-                ],
-              )
-            : null,
+                ),
+            ],
+          ),
+        ),
+      ],
+      _gap(),
+      FoldPanel(
+        key: const ValueKey('fold-pages'),
+        title: 'Pages (${_pages.length})',
+        icon: Icons.auto_stories_rounded,
+        open: _pages.length > 1,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (b.isPicture)
-              ..._pictureFields(b, phone)
-            else ...[
-              TextField(
-                controller: _text,
-                minLines: 2,
-                maxLines: 6,
-                decoration: const InputDecoration(hintText: 'What should it write?'),
-                onChanged: (v) {
-                  b.text = v;
-                  _changed(b);
-                },
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final e in plotStyles.entries)
-                    ChoiceChip(
-                      label: Text(e.value),
-                      selected: b.style == e.key,
-                      onSelected: (_) {
-                        b.style = e.key;
-                        _changed(b, now: true);
-                      },
-                    ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Text('Size', style: T.small),
-                  Expanded(
-                    child: Slider(
-                      value: b.em,
-                      min: 3,
-                      max: 20,
-                      divisions: 34,
-                      label: '${b.em.toStringAsFixed(1)} mm',
-                      onChanged: (v) => setState(() => b.em = v),
-                      onChangeEnd: (_) => _changed(b, now: true),
-                    ),
-                  ),
-                  SizedBox(width: 56, child: Text('${b.em.toStringAsFixed(1)} mm', style: T.small)),
-                ],
-              ),
-              if (b.style == 'hand')
-                Row(
-                  children: [
-                    Expanded(
-                      child: SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('Messy mistakes'),
-                        subtitle: const Text('Now and then a wrong letter, scribbled out'),
-                        value: b.mistakes,
-                        onChanged: (v) {
-                          b.mistakes = v;
-                          _changed(b, now: true);
-                        },
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Write it differently',
-                      onPressed: () {
-                        b.seed = math.Random().nextInt(1 << 30);
-                        _changed(b, now: true);
-                      },
-                      icon: const Icon(Icons.shuffle_rounded),
-                    ),
-                  ],
-                ),
-            ],
-            const SizedBox(height: 8),
-            Text('Pen colour', style: T.small),
-            const SizedBox(height: 6),
             Wrap(
-              spacing: 8,
+              spacing: 6,
+              runSpacing: 6,
               children: [
-                for (final e in plotColours.entries)
-                  Tooltip(
-                    message: e.key,
-                    child: InkWell(
-                      customBorder: const CircleBorder(),
-                      onTap: () => setState(() => b.colour = e.key),
-                      child: Container(
-                        width: 32,
-                        height: 32,
-                        decoration: BoxDecoration(
-                          color: e.value,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: b.colour == e.key ? C.text : Colors.transparent, width: 3),
-                        ),
-                      ),
-                    ),
-                  ),
+                for (var i = 0; i < _pages.length; i++)
+                  ChoiceChip(label: Text('Page ${i + 1}'), selected: i == _page, onSelected: (_) => _goPage(i)),
               ],
             ),
-            const SizedBox(height: 12),
-            if (b.error != null)
-              Hint(b.error!, color: C.danger)
-            else
-              Text(
-                b.busy
-                    ? 'Updating the preview…'
-                    : b.isPicture
-                    ? 'Drag it to move it. Tap empty paper to move it there.'
-                    : widget.worksheet
-                    ? 'Tap a box to pick it, drag to move it. Tap empty paper to move the picked box there.'
-                    : 'Tap or drag on the page to place the text.',
-                style: T.caption.copyWith(color: C.muted),
-              ),
+            const SizedBox(height: 8),
+            Wrap(
+              children: [
+                IconButton(tooltip: 'New page', onPressed: _addPage, icon: const Icon(Icons.note_add_outlined)),
+                IconButton(
+                  tooltip: 'Copy this page',
+                  onPressed: () => _addPage(copy: true),
+                  icon: const Icon(Icons.file_copy_outlined),
+                ),
+                IconButton(
+                  tooltip: 'Move page earlier',
+                  onPressed: _page > 0 ? () => _movePage(-1) : null,
+                  icon: const Icon(Icons.chevron_left_rounded),
+                ),
+                IconButton(
+                  tooltip: 'Move page later',
+                  onPressed: _page < _pages.length - 1 ? () => _movePage(1) : null,
+                  icon: const Icon(Icons.chevron_right_rounded),
+                ),
+                IconButton(
+                  tooltip: 'Delete this page',
+                  onPressed: _pages.length > 1 ? _deletePage : null,
+                  icon: const Icon(Icons.delete_outline_rounded),
+                ),
+              ],
+            ),
+            Text(
+              'Each page becomes its own file(s); you put in a fresh sheet between them.',
+              style: T.caption.copyWith(color: C.muted),
+            ),
           ],
         ),
       ),
-      const SizedBox(height: 12),
+      _gap(),
+      FoldPanel(
+        key: const ValueKey('fold-view'),
+        title: 'Paper and view',
+        icon: Icons.crop_portrait_rounded,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            DropdownButtonFormField<String>(
+              initialValue: view.paper.name,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Paper'),
+              items: [
+                for (final p in kPapers)
+                  DropdownMenuItem(value: p.name, child: Text('${p.name}  ${_mm(p.w)} x ${_mm(p.h)} mm')),
+              ],
+              onChanged: (v) => _setView(() {
+                view.paper = kPapers.firstWhere((p) => p.name == v);
+                if (!paperFits(view.paper, landscape: view.landscape)) view.landscape = !view.landscape;
+              }),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Landscape'),
+              subtitle: Text(
+                view.paper == kA4 ? 'The tray is portrait A4' : 'Sits in the back-left corner of the tray',
+              ),
+              value: view.landscape,
+              onChanged: paperFit ? (v) => _setView(() => view.landscape = v) : null,
+            ),
+            Text('Zoom', style: T.small),
+            Wrap(
+              spacing: 6,
+              children: [
+                for (final z in kZooms)
+                  ChoiceChip(
+                    label: Text(z == 1 ? 'Fit' : '${(z * 100).round()}%'),
+                    selected: view.zoom == z,
+                    onSelected: (_) => _setView(() => view.zoom = z),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                FilterChip(
+                  label: const Text('Grid'),
+                  selected: view.grid,
+                  onSelected: (v) => _setView(() => view.grid = v),
+                ),
+                FilterChip(
+                  label: const Text('Snap to grid'),
+                  selected: view.snap,
+                  onSelected: (v) => _setView(() => view.snap = v),
+                ),
+                FilterChip(
+                  label: const Text('Rulers'),
+                  selected: view.rulers,
+                  onSelected: (v) => _setView(() => view.rulers = v),
+                ),
+                FilterChip(
+                  label: const Text('Box frames'),
+                  selected: view.frames,
+                  onSelected: (v) => _setView(() => view.frames = v),
+                ),
+                FilterChip(
+                  label: const Text('Pen moves'),
+                  selected: view.moves,
+                  onSelected: (v) => _setView(() => view.moves = v),
+                ),
+                FilterChip(
+                  label: const Text('Origin'),
+                  selected: view.origin,
+                  onSelected: (v) => _setView(() => view.origin = v),
+                ),
+                FilterChip(
+                  label: const Text('Centre lines'),
+                  selected: view.centre,
+                  onSelected: (v) => _setView(() => view.centre = v),
+                ),
+              ],
+            ),
+            if (view.grid || view.snap) ...[
+              const SizedBox(height: 8),
+              Text('Grid step', style: T.small),
+              Wrap(
+                spacing: 6,
+                children: [
+                  for (final g in kGridSteps)
+                    ChoiceChip(
+                      label: Text('${_mm(g)} mm'),
+                      selected: view.gridStep == g,
+                      onSelected: (_) => _setView(() => view.gridStep = g),
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: () async {
+                final g = await pickFromList<Guide>(context, 'Guide lines (on screen only)', [
+                  const PickItem('None', Guide('None', 'none')),
+                  for (final g in kGuides) PickItem(g.name, g),
+                ]);
+                if (g != null && mounted) _setView(() => view.guide = g.kind == 'none' ? null : g);
+              },
+              icon: const Icon(Icons.view_headline_rounded),
+              label: Text(view.guide == null ? 'Guide lines' : view.guide!.name),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Grey bands are under the tray\'s lips. Guides, grid and rulers are only on screen.',
+              style: T.caption.copyWith(color: C.muted),
+            ),
+          ],
+        ),
+      ),
+      _gap(),
+      FoldPanel(
+        key: const ValueKey('fold-design'),
+        title: 'Design',
+        icon: Icons.folder_open_rounded,
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            OutlinedButton.icon(
+              onPressed: _pickTemplate,
+              icon: const Icon(Icons.dashboard_customize_outlined),
+              label: const Text('Templates'),
+            ),
+            OutlinedButton.icon(
+              onPressed: _saveDesign,
+              icon: const Icon(Icons.save_outlined),
+              label: const Text('Save'),
+            ),
+            OutlinedButton.icon(
+              onPressed: _openDesign,
+              icon: const Icon(Icons.folder_open_rounded),
+              label: const Text('Open'),
+            ),
+            OutlinedButton.icon(
+              onPressed: _exportSvg,
+              icon: const Icon(Icons.ios_share_rounded),
+              label: const Text('Export SVG'),
+            ),
+            TextButton(onPressed: () => _exportSvg(copy: true), child: const Text('Copy SVG')),
+            TextButton(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: designJson()));
+                if (context.mounted) toast(context, 'Design copied');
+              },
+              child: const Text('Copy design'),
+            ),
+            TextButton(onPressed: _pasteDesign, child: const Text('Paste design')),
+            TextButton(onPressed: _clearPage, child: const Text('Clear page')),
+            if (!phone) TextButton(onPressed: () => showShortcutHelp(context), child: const Text('Shortcuts')),
+          ],
+        ),
+      ),
+      if (!widget.draw) ...[
+        _gap(),
+        FoldPanel(
+          key: const ValueKey('fold-merge'),
+          title: 'Mail merge',
+          icon: Icons.contacts_rounded,
+          open: _fields.isNotEmpty,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                _fields.isEmpty
+                    ? 'Put {name} (or any {field}) in a text box, then list names here, one per line, '
+                          'or paste CSV with a header row. Each line gets its own copy.'
+                    : 'Fields: ${_fields.map((f) => '{$f}').join(', ')}. One name per line, or CSV with a header row.',
+                style: T.caption.copyWith(color: C.muted),
+              ),
+              const SizedBox(height: 8),
+              TextFormField(
+                initialValue: _mergeRows,
+                minLines: 3,
+                maxLines: 8,
+                decoration: const InputDecoration(hintText: 'Omar\nSara\nYousef'),
+                onChanged: (v) => setState(() => _mergeRows = v),
+              ),
+              const SizedBox(height: 6),
+              if (_fields.isNotEmpty)
+                Text(
+                  rows.isEmpty
+                      ? 'No rows yet.'
+                      : '${rows.length} cop${rows.length == 1 ? 'y' : 'ies'}: ${applyMerge('{${_fields.first}}', rows.first)}'
+                            '${rows.length > 1 ? ', ${applyMerge('{${_fields.first}}', rows[1])}...' : ''}',
+                  style: T.small,
+                ),
+              if (_fields.isNotEmpty && rows.isNotEmpty)
+                for (final f in _fields)
+                  if (!rows.first.containsKey(f) && f != 'date')
+                    Hint('No "$f" column; {$f} will be left as it is.', color: C.warn),
+            ],
+          ),
+        ),
+      ],
+      _gap(),
+      FoldPanel(
+        key: const ValueKey('fold-stats'),
+        title: 'Stats',
+        icon: Icons.analytics_outlined,
+        child: PlotStatsView(
+          stats: PlotStats.of(_boxes),
+          serviceSeconds: _boxes.fold(0, (t, x) => t + (x.hasContent && !x.hidden ? x.seconds : 0)),
+        ),
+      ),
+      if (cat.plotOptions.isNotEmpty) ...[
+        _gap(),
+        FoldPanel(
+          key: const ValueKey('fold-plot'),
+          title: 'Plot options',
+          icon: Icons.speed_rounded,
+          trailing: TextButton(
+            onPressed: () {
+              setState(() => _plot = {});
+              _savePrefs();
+            },
+            child: const Text('Reset'),
+          ),
+          child: CatalogForm(
+            params: cat.plotOptions,
+            values: _plot,
+            onChanged: (k, v) => setState(() => _plot[k] = v),
+            onDone: _savePrefs,
+          ),
+        ),
+      ],
+      _gap(),
       if (total > 3600) ...[
         Hint(
           'That\'s a long plot (about ${fmtDuration(total)}). Outline, a lighter darkness or a smaller size is quicker.',
         ),
-        const SizedBox(height: 12),
+        _gap(),
       ],
       FilledButton.icon(
         onPressed: _sending ? null : _send,
@@ -1285,27 +2974,37 @@ class _PlotEditorState extends State<PlotEditor> {
             : const Icon(Icons.upload_rounded),
         label: Text(colours.length > 1 ? 'Send to the plotter (${colours.length} pens)' : 'Send to the plotter'),
       ),
+      if (_pages.length > 1)
+        TextButton(
+          onPressed: _sending ? null : () => _send(thisPage: true),
+          child: Text('Send only page ${_page + 1}'),
+        ),
       const SizedBox(height: 6),
       Text(
-        '${total > 0 ? 'About ${fmtDuration(total)} of plotting. ' : ''}'
-        'Sending only uploads it; you start it on the Plot tab${colours.length > 1 ? ', one pen at a time' : ''}.',
+        '${total > 0 ? 'About ${fmtDuration(total * copies)} of plotting. ' : ''}'
+        '${_pages.length > 1 ? '${_pages.length} pages. ' : ''}'
+        '${copies > 1 ? '$copies merged copies. ' : ''}'
+        'Sending only uploads it; you start it on the Plot tab'
+        '${colours.length > 1 || _pages.length > 1 || copies > 1 ? ', one file at a time' : ''}.',
         style: T.caption.copyWith(color: C.muted),
       ),
     ];
   }
 }
 
-/// The A4 sheet with the background and every box's preview, in mm.
+/// The A4 sheet with the background, guides and every box's preview, in mm.
 class _PageCanvas extends StatelessWidget {
   final List<PlotBox> boxes;
   final int selected;
   final _Background? background;
+  final PlotView view;
   final void Function(Offset mm) onTap, onDragStart, onDragMove;
   final VoidCallback onDragEnd;
   const _PageCanvas({
     required this.boxes,
     required this.selected,
     required this.background,
+    required this.view,
     required this.onTap,
     required this.onDragStart,
     required this.onDragMove,
@@ -1367,7 +3066,10 @@ class _PageCanvas extends StatelessWidget {
                       ),
                     ),
                   ),
-                Positioned.fill(child: CustomPaint(painter: _BoxesPainter(boxes, selected, k))),
+                Positioned.fill(
+                  child: IgnorePointer(child: CustomPaint(painter: _GuidePainter(view, k))),
+                ),
+                Positioned.fill(child: CustomPaint(painter: _BoxesPainter(boxes, selected, k, view))),
               ],
             ),
           ),
@@ -1377,34 +3079,233 @@ class _PageCanvas extends StatelessWidget {
   );
 }
 
+/// Paper outline, grid, guide lines, centre lines, origin and rulers.
+class _GuidePainter extends CustomPainter {
+  final PlotView v;
+  final double k;
+  _GuidePainter(this.v, this.k);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final p = v.paperArea;
+    Offset o(double x, double y) => Offset(x * k, y * k);
+    Rect px(Rect r) => Rect.fromLTRB(r.left * k, r.top * k, r.right * k, r.bottom * k);
+    final light = Paint()
+      ..color = const Color(0x332962FF)
+      ..strokeWidth = 1;
+    final mid = Paint()
+      ..color = const Color(0x662962FF)
+      ..strokeWidth = 1
+      ..style = PaintingStyle.stroke;
+    void h(double y, [Paint? pt]) {
+      if (y >= p.top && y <= p.bottom) canvas.drawLine(o(p.left, y), o(p.right, y), pt ?? light);
+    }
+
+    void vt(double x, [Paint? pt]) {
+      if (x >= p.left && x <= p.right) canvas.drawLine(o(x, p.top), o(x, p.bottom), pt ?? light);
+    }
+
+    // Outside a smaller paper: shaded.
+    if (v.paper != kA4) {
+      final shade = Paint()..color = const Color(0x22000000);
+      canvas.drawRect(Rect.fromLTRB(p.right * k, 0, size.width, size.height), shade);
+      canvas.drawRect(Rect.fromLTRB(0, p.bottom * k, p.right * k, size.height), shade);
+      canvas.drawRect(
+        px(p),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..color = const Color(0xAA2962FF)
+          ..strokeWidth = 1.5,
+      );
+    }
+    if (v.grid && v.gridStep * k >= 3) {
+      for (var x = p.left; x <= p.right; x += v.gridStep) {
+        vt(x);
+      }
+      for (var y = p.top; y <= p.bottom; y += v.gridStep) {
+        h(y);
+      }
+    }
+    final g = v.guide;
+    if (g != null) {
+      switch (g.kind) {
+        case 'ruled':
+          for (var y = p.top + g.a * 3; y < p.bottom - g.a; y += g.a) {
+            h(y);
+          }
+          if (g.b > 0) vt(p.left + g.b, Paint()..color = const Color(0x66D32F2F));
+        case 'grid':
+          for (var x = p.left; x <= p.right; x += g.a) {
+            vt(x);
+          }
+          for (var y = p.top; y <= p.bottom; y += g.a) {
+            h(y);
+          }
+        case 'dots':
+          final dot = Paint()..color = const Color(0x882962FF);
+          for (var x = p.left + g.a; x < p.right; x += g.a) {
+            for (var y = p.top + g.a; y < p.bottom; y += g.a) {
+              canvas.drawCircle(o(x, y), math.max(1, 0.3 * k), dot);
+            }
+          }
+        case 'iso':
+          final dx = g.a * math.cos(math.pi / 6);
+          for (var x = p.left; x <= p.right; x += dx) {
+            vt(x);
+          }
+          final t = math.tan(math.pi / 6);
+          canvas.save();
+          canvas.clipRect(px(p));
+          for (var y = p.top - p.width * t; y <= p.bottom + p.width * t; y += g.a) {
+            canvas.drawLine(o(p.left, y), o(p.right, y + p.width * t), light);
+            canvas.drawLine(o(p.left, y), o(p.right, y - p.width * t), light);
+          }
+          canvas.restore();
+        case 'staff':
+          for (var y = p.top + 15; y + 4 * g.a < p.bottom - 10; y += 4 * g.a + g.b) {
+            for (var i = 0; i < 5; i++) {
+              h(y + i * g.a, mid);
+            }
+          }
+        case 'calli':
+          for (var y = p.top + 10; y + 4 * g.a < p.bottom - 5; y += 5 * g.a) {
+            h(y);
+            h(y + 1.5 * g.a, mid);
+            h(y + 2.5 * g.a, Paint()..color = const Color(0x99D32F2F));
+            h(y + 4 * g.a);
+          }
+        case 'cols':
+          final wa = workArea(p);
+          for (var i = 1; i < g.a; i++) {
+            vt(wa.left + wa.width * i / g.a, mid);
+          }
+        case 'cornell':
+          final top = p.top + 25, bottom = p.bottom - 50;
+          h(top, mid);
+          h(bottom, mid);
+          canvas.drawLine(o(p.left + p.width * 0.3, top), o(p.left + p.width * 0.3, bottom), mid);
+        case 'thirds':
+          vt(p.left + p.width / 3, mid);
+          vt(p.left + p.width * 2 / 3, mid);
+          h(p.top + p.height / 3, mid);
+          h(p.top + p.height * 2 / 3, mid);
+        case 'cross':
+        case 'quarter':
+          vt(p.center.dx, mid);
+          h(p.center.dy, mid);
+        case 'golden':
+          for (final f in [0.382, 0.618]) {
+            vt(p.left + p.width * f, mid);
+            h(p.top + p.height * f, mid);
+          }
+        case 'fold':
+          h(p.top + g.a, mid);
+        case 'envelope':
+          canvas.drawRect(
+            px(
+              Rect.fromLTRB(
+                p.left + p.width * 0.4,
+                p.top + p.height * 0.45,
+                p.right - p.width * 0.05,
+                p.bottom - p.height * 0.15,
+              ),
+            ),
+            mid,
+          );
+          canvas.drawRect(px(Rect.fromLTWH(p.right - 30, p.top + 8, 22, 26)), mid);
+        case 'labels':
+          final cols = g.a.round(), rows = g.b.round();
+          for (var i = 1; i < cols; i++) {
+            vt(p.left + p.width * i / cols, mid);
+          }
+          for (var i = 1; i < rows; i++) {
+            h(p.top + p.height * i / rows, mid);
+          }
+      }
+    }
+    if (v.centre) {
+      final red = Paint()
+        ..color = const Color(0x88D32F2F)
+        ..strokeWidth = 1;
+      vt(p.center.dx, red);
+      h(p.center.dy, red);
+    }
+    if (v.origin) {
+      final red = Paint()
+        ..color = const Color(0xFFD32F2F)
+        ..strokeWidth = 2;
+      canvas.drawLine(o(0, 0), o(12, 0), red);
+      canvas.drawLine(o(0, 0), o(0, 12), red);
+      canvas.drawCircle(o(kLips.left, kLips.top), 3, red);
+    }
+    if (v.rulers) {
+      final tick = Paint()
+        ..color = const Color(0xAA000000)
+        ..strokeWidth = 1;
+      final labelEvery = k * 10 >= 24 ? 10 : 50;
+      for (var mm = 0; mm <= kPage.height; mm++) {
+        if (mm % 5 != 0 && k < 3) continue;
+        final len = mm % 10 == 0 ? 10.0 : (mm % 5 == 0 ? 6.0 : 3.0);
+        if (mm <= kPage.width) canvas.drawLine(Offset(mm * k, 0), Offset(mm * k, len), tick);
+        canvas.drawLine(Offset(0, mm * k), Offset(len, mm * k), tick);
+        if (mm % labelEvery == 0 && mm > 0) {
+          final tp = TextPainter(
+            text: TextSpan(
+              text: '$mm',
+              style: const TextStyle(fontSize: 11, color: Color(0xAA000000)),
+            ),
+            textDirection: TextDirection.ltr,
+          )..layout();
+          if (mm <= kPage.width) tp.paint(canvas, Offset(mm * k + 2, 10));
+          tp.paint(canvas, Offset(12, mm * k - tp.height / 2));
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_GuidePainter old) => true;
+}
+
 class _BoxesPainter extends CustomPainter {
   final List<PlotBox> boxes;
   final int selected;
   final double k;
-  _BoxesPainter(this.boxes, this.selected, this.k);
+  final PlotView view;
+  _BoxesPainter(this.boxes, this.selected, this.k, this.view);
 
   @override
   void paint(Canvas canvas, Size size) {
+    Offset? last;
+    final move = Paint()
+      ..color = const Color(0x88D32F2F)
+      ..strokeWidth = 1;
     for (final (i, b) in boxes.indexed) {
+      final c = penColor(b.colour);
       final pen = Paint()
-        ..color = plotColours[b.colour] ?? Colors.black
+        ..color = b.hidden ? c.withValues(alpha: 0.18) : c
         ..style = PaintingStyle.stroke
-        ..strokeWidth = math.max(1, 0.45 * k)
+        ..strokeWidth = math.max(1, penTip(b.colour) * k)
         ..strokeCap = StrokeCap.round
         ..strokeJoin = StrokeJoin.round;
       for (final s in b.paths) {
         if (s.isEmpty) continue;
-        final path = Path()..moveTo((b.pos.dx + s[0].dx) * k, (b.pos.dy + s[0].dy) * k);
+        final start = Offset((b.pos.dx + s[0].dx) * k, (b.pos.dy + s[0].dy) * k);
+        if (view.moves && !b.hidden && last != null) canvas.drawLine(last, start, move);
+        final path = Path()..moveTo(start.dx, start.dy);
         for (final p in s.skip(1)) {
           path.lineTo((b.pos.dx + p.dx) * k, (b.pos.dy + p.dy) * k);
         }
         canvas.drawPath(path, pen);
+        if (!b.hidden) last = Offset((b.pos.dx + s.last.dx) * k, (b.pos.dy + s.last.dy) * k);
       }
+      if (!view.frames && i != selected && b.error == null) continue;
+      final rr = boxRect(b);
       final r = Rect.fromLTWH(
-        b.pos.dx * k,
-        b.pos.dy * k,
-        math.max(b.size.width, 20) * k,
-        math.max(b.size.height, 8) * k,
+        rr.left * k,
+        rr.top * k,
+        math.max(rr.width, 20) * k,
+        math.max(rr.height, 8) * k,
       ).inflate(2 * k);
       canvas.drawRect(
         r,
@@ -1413,6 +3314,8 @@ class _BoxesPainter extends CustomPainter {
           ..strokeWidth = i == selected ? 1.5 : 1
           ..color = b.error != null
               ? const Color(0xFFD32F2F)
+              : b.locked
+              ? const Color(0x88808080)
               : (i == selected ? const Color(0xFF2962FF) : const Color(0x552962FF)),
       );
     }
