@@ -205,8 +205,11 @@ List<Offset> gridPositions(Offset first, Size cell, int cols, int rows, {double 
 /// speeds (draw 3000 mm/min, travel 6000 mm/min, ~0.3 s per lift).
 class PlotStats {
   int boxes = 0, strokes = 0, points = 0;
-  double down = 0, travel = 0; // mm
+  double down = 0, travel = 0, longest = 0; // mm
   Rect? bounds;
+
+  /// Share of all pen movement done with the pen up, 0-100.
+  int get upShare => down + travel == 0 ? 0 : (travel * 100 / (down + travel)).round();
   final perColour = <String, double>{};
 
   int get lifts => strokes;
@@ -231,6 +234,7 @@ class PlotStats {
           len += (st[i] - st[i - 1]).distance;
         }
         s.down += len;
+        s.longest = math.max(s.longest, len);
         s.perColour[b.colour] = (s.perColour[b.colour] ?? 0) + len;
         at = b.pos + st.last;
         for (final p in st) {

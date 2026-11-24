@@ -2,9 +2,14 @@
 // catalog, the Make browser, a searchable picker, the pen library, job
 // history, keyboard-shortcut help and plot stats. None of them talks to the
 // plotter itself; uploads and motion stay in plotter_page.dart.
+import 'dart:convert';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'plotter_data.dart';
+import 'plotter_more.dart';
 import 'plotter_page.dart';
 import 'plotter_tools.dart';
 import 'ui.dart';
@@ -252,6 +257,7 @@ class MakeBrowser extends StatefulWidget {
 class _MakeBrowserState extends State<MakeBrowser> {
   String _q = '';
   String _cat = 'All';
+  bool _az = false;
   List<String> _favs = [], _recent = [];
 
   @override
@@ -279,6 +285,13 @@ class _MakeBrowserState extends State<MakeBrowser> {
       };
     }).toList();
     if (_cat == 'Recent') gens.sort((a, b) => _recent.indexOf(a.id).compareTo(_recent.indexOf(b.id)));
+    if (_az) gens.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    int count(String k) => switch (k) {
+      'All' => c.generators.length,
+      'Favourites' => c.generators.where((g) => _favs.contains(g.id)).length,
+      'Recent' => c.generators.where((g) => _recent.contains(g.id)).length,
+      _ => c.generators.where((g) => g.category == k).length,
+    };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -292,7 +305,28 @@ class _MakeBrowserState extends State<MakeBrowser> {
           runSpacing: 6,
           children: [
             for (final k in ['All', 'Favourites', 'Recent', ...c.categories])
-              ChoiceChip(label: Text(k), selected: _cat == k, onSelected: (_) => setState(() => _cat = k)),
+              ChoiceChip(
+                label: Text('$k ${count(k)}'),
+                selected: _cat == k,
+                onSelected: (_) => setState(() => _cat = k),
+              ),
+          ],
+        ),
+        Wrap(
+          spacing: 4,
+          children: [
+            TextButton.icon(
+              onPressed: gens.isEmpty
+                  ? null
+                  : () {
+                      final g = gens[math.Random().nextInt(gens.length)];
+                      PlotStore.used(g.id);
+                      widget.onAdd(g);
+                    },
+              icon: const Icon(Icons.casino_outlined),
+              label: Text(_cat == 'All' ? 'Random pattern' : 'Random from $_cat'),
+            ),
+            FilterChip(label: const Text('A to Z'), selected: _az, onSelected: (v) => setState(() => _az = v)),
           ],
         ),
         const SizedBox(height: 8),
@@ -446,6 +480,25 @@ class _PenLibrary extends StatefulWidget {
 
 class _PenLibraryState extends State<_PenLibrary> {
   List<UserPen> get _pens => penBook.value;
+  String _q = '';
+
+  Future<void> _copyPens() async {
+    await Clipboard.setData(ClipboardData(text: jsonEncode([for (final p in _pens) p.toJson()])));
+    if (mounted) toast(context, 'Pens copied');
+  }
+
+  Future<void> _pastePens() async {
+    final t = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
+    try {
+      final add = [for (final j in jsonDecode(t) as List) UserPen.fromJson(j as Map)];
+      if (add.isEmpty) throw const FormatException();
+      final names = {for (final p in add) p.name};
+      await _save([..._pens.where((p) => !names.contains(p.name)), ...add]);
+      if (mounted) toast(context, 'Added ${add.length} pen${add.length == 1 ? '' : 's'}');
+    } catch (_) {
+      if (mounted) toast(context, 'The clipboard doesn\'t hold a pen list');
+    }
+  }
 
   Future<void> _save(List<UserPen> pens) async {
     penBook.value = [...pens];
@@ -566,7 +619,24 @@ class _PenLibraryState extends State<_PenLibrary> {
       child: ListView(
         shrinkWrap: true,
         children: [
-          for (final p in _pens)
+          if (_pens.length > 8)
+            TextField(
+              decoration: const InputDecoration(prefixIcon: Icon(Icons.search_rounded), hintText: 'Search pens'),
+              onChanged: (v) => setState(() => _q = v.toLowerCase()),
+            ),
+          Wrap(
+            spacing: 4,
+            children: [
+              TextButton(
+                onPressed: () =>
+                    _save([..._pens]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()))),
+                child: const Text('Sort A to Z'),
+              ),
+              TextButton(onPressed: _copyPens, child: const Text('Copy list')),
+              TextButton(onPressed: _pastePens, child: const Text('Paste list')),
+            ],
+          ),
+          for (final p in _pens.where((p) => '${p.name} ${p.notes}'.toLowerCase().contains(_q)))
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: CircleAvatar(radius: 12, backgroundColor: Color(p.argb)),
@@ -575,10 +645,26 @@ class _PenLibraryState extends State<_PenLibrary> {
                 ['${p.tip.toStringAsFixed(p.tip < 1 ? 2 : 1)} mm', if (p.notes.isNotEmpty) p.notes].join(' · '),
               ),
               onTap: () => _edit(p),
-              trailing: IconButton(
-                tooltip: 'Remove ${p.name}',
-                onPressed: _pens.length <= 1 ? null : () => _save([..._pens]..remove(p)),
-                icon: const Icon(Icons.delete_outline_rounded),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: 'Duplicate ${p.name}',
+                    onPressed: () {
+                      var n = '${p.name} copy';
+                      for (var i = 2; _pens.any((x) => x.name == n); i++) {
+                        n = '${p.name} copy $i';
+                      }
+                      _save([..._pens, UserPen(n, p.argb, tip: p.tip, notes: p.notes)]);
+                    },
+                    icon: const Icon(Icons.copy_rounded),
+                  ),
+                  IconButton(
+                    tooltip: 'Remove ${p.name}',
+                    onPressed: _pens.length <= 1 ? null : () => _save([..._pens]..remove(p)),
+                    icon: const Icon(Icons.delete_outline_rounded),
+                  ),
+                ],
               ),
             ),
         ],
@@ -627,7 +713,7 @@ class PlotHistoryPanel extends StatefulWidget {
 
 class _PlotHistoryPanelState extends State<PlotHistoryPanel> {
   late Future<List<PlotRecord>> _h = PlotStore.history();
-  String _q = '';
+  String _q = '', _tab = 'All', _sort = 'new';
 
   Future<void> _set(List<PlotRecord> h) async {
     await PlotStore.setHistory(h);
@@ -650,7 +736,19 @@ class _PlotHistoryPanelState extends State<PlotHistoryPanel> {
         final all = snap.data!;
         if (all.isEmpty) return Text('Nothing sent from this device yet.', style: T.small.copyWith(color: C.muted));
         final q = _q.toLowerCase();
-        final shown = all.where((r) => '${r.name} ${r.files.join(' ')}'.toLowerCase().contains(q)).toList();
+        final shown =
+            all
+                .where((r) => '${r.name} ${r.files.join(' ')}'.toLowerCase().contains(q))
+                .where((r) => _tab == 'All' || kindName(r.design) == _tab)
+                .toList()
+              ..sort(
+                (a, b) => switch (_sort) {
+                  'old' => a.when.compareTo(b.when),
+                  'long' => b.seconds.compareTo(a.seconds),
+                  'az' => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+                  _ => b.when.compareTo(a.when),
+                },
+              );
         final total = all.fold<int>(0, (t, r) => t + r.seconds);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -665,6 +763,27 @@ class _PlotHistoryPanelState extends State<PlotHistoryPanel> {
                 decoration: const InputDecoration(prefixIcon: Icon(Icons.search_rounded), hintText: 'Search history'),
                 onChanged: (v) => setState(() => _q = v),
               ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final t in const ['All', 'Write', 'On a page', 'Draw', 'Make'])
+                  ChoiceChip(label: Text(t), selected: _tab == t, onSelected: (_) => setState(() => _tab = t)),
+                PopupMenuButton<String>(
+                  tooltip: 'Sort history',
+                  initialValue: _sort,
+                  onSelected: (v) => setState(() => _sort = v),
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(value: 'new', child: Text('Newest first')),
+                    PopupMenuItem(value: 'old', child: Text('Oldest first')),
+                    PopupMenuItem(value: 'long', child: Text('Longest plot first')),
+                    PopupMenuItem(value: 'az', child: Text('Name A to Z')),
+                  ],
+                  child: const Padding(padding: EdgeInsets.all(8), child: Icon(Icons.sort_rounded, size: 20)),
+                ),
+              ],
+            ),
             for (final r in shown.take(30))
               ListTile(
                 contentPadding: EdgeInsets.zero,
@@ -694,6 +813,18 @@ class _PlotHistoryPanelState extends State<PlotHistoryPanel> {
                   }
                 },
                 child: const Text('Clear history'),
+              ),
+            ),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: historyCsv(shown)));
+                  if (context.mounted) {
+                    toast(context, 'Copied ${shown.length} row${shown.length == 1 ? '' : 's'} as CSV');
+                  }
+                },
+                child: const Text('Copy as CSV'),
               ),
             ),
           ],
@@ -738,6 +869,21 @@ const kShortcutHelp = <(String, String)>[
   ('M', 'Show pen moves'),
   ('Cmd Enter', 'Send to the plotter (upload only)'),
   ('Cmd /', 'This list'),
+  ('Home / End', 'First / last page'),
+  ('Cmd F', 'Find and replace'),
+  ('Cmd Shift D', 'Copy this page'),
+  ('Cmd Shift E', 'Copy SVG'),
+  ('Cmd P', 'Check first: list the files a send would upload'),
+  ('Cmd Shift P', 'Add page numbers'),
+  ('Cmd J', 'Centre on the paper'),
+  ('Cmd U / Cmd Shift U', 'UPPER / lower case'),
+  ('Cmd K / Cmd Shift K', 'Copy / paste pattern settings'),
+  ('Cmd Shift F', 'Pattern fills the work area'),
+  ('Cmd R', 'Random pattern (Make)'),
+  ('Alt 1 - Alt 9', 'Move to a spot: 1 top left ... 9 bottom right'),
+  ('B', 'Box numbers on or off'),
+  ('D', 'Dim other boxes'),
+  ('P', 'Stroke starts on or off'),
 ];
 
 Future<void> showShortcutHelp(BuildContext context) => showDialog(
@@ -802,6 +948,9 @@ class PlotStatsView extends StatelessWidget {
             StatTile(label: 'Service time', value: serviceSeconds > 0 ? fmtDuration(serviceSeconds) : '—'),
             StatTile(label: 'Our estimate', value: s.strokes > 0 ? fmtDuration(s.seconds) : '—'),
             StatTile(label: 'Drawn area', value: b == null ? '—' : '${b.width.round()} x ${b.height.round()} mm'),
+            StatTile(label: 'Longest stroke', value: s.strokes > 0 ? m(s.longest) : '—'),
+            StatTile(label: 'Pen up', value: s.strokes > 0 ? '${s.upShare}% of moves' : '—'),
+            StatTile(label: 'Per stroke', value: s.strokes > 0 ? m(s.down / s.strokes) : '—'),
           ],
         ),
         if (s.perColour.length > 1) ...[
