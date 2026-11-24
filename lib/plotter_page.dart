@@ -24,6 +24,11 @@ import 'ui.dart';
 
 const kPage = Size(210, 297); // A4, mm
 
+/// Where the paper tray's lips cover the sheet (4 mm + 1 mm so the pen clears
+/// them): left, right and the top (back) edge. The front is open. Same as the
+/// plot service's LIPS, which refuses anything under them.
+const kLips = EdgeInsets.fromLTRB(5, 5, 5, 0);
+
 /// Pen colours: the plotter has one pen, so a colour is whichever pen is loaded.
 const plotColours = {
   'black': Color(0xFF1B1B1F),
@@ -101,8 +106,11 @@ class PlotBox {
 
   /// Off the A4 sheet? Pictures check here as they move (their lines don't change).
   String? get offPage =>
-      pos.dx < 0 || pos.dy < 0 || pos.dx + size.width > kPage.width || pos.dy + size.height > kPage.height
-      ? 'This runs off the A4 page; move it or make it smaller'
+      pos.dx < kLips.left ||
+          pos.dy < kLips.top ||
+          pos.dx + size.width > kPage.width - kLips.right ||
+          pos.dy + size.height > kPage.height - kLips.bottom
+      ? 'This runs under the paper tray\'s lips or off the page; move it in or make it smaller'
       : null;
 }
 
@@ -311,15 +319,17 @@ class _ControlTab extends StatelessWidget {
             if (client.linkError != null) ...[
               const SizedBox(height: 8),
               Text(
-                  'Check that the YUMI pad is switched on and its screen shows Wi-Fi connected, then wait a minute. '
-                  'If it got a new address, change it under Edit printer (now ${client.host}).\n\n${client.linkError}',
-                  style: T.caption.copyWith(color: C.muted)),
+                'Check that the YUMI pad is switched on and its screen shows Wi-Fi connected, then wait a minute. '
+                'If it got a new address, change it under Edit printer (now ${client.host}).\n\n${client.linkError}',
+                style: T.caption.copyWith(color: C.muted),
+              ),
             ],
             const SizedBox(height: 8),
-            Text('Write, On a page and Draw still preview, so you can prepare a plot now; Send works once the pad is back.',
-                style: T.caption.copyWith(color: C.muted)),
-          ]
-          else if (s.klippy != 'ready')
+            Text(
+              'Write, On a page and Draw still preview, so you can prepare a plot now; Send works once the pad is back.',
+              style: T.caption.copyWith(color: C.muted),
+            ),
+          ] else if (s.klippy != 'ready')
             Hint('Klipper is ${s.klippy}. ${s.klippyMessage ?? ''}'.trim(), color: C.danger)
           else ...[
             if (!s.homed) ...[
@@ -759,7 +769,8 @@ class _PlotEditorState extends State<PlotEditor> {
     return null;
   }
 
-  Offset _clamp(Offset p) => Offset(p.dx.clamp(0, kPage.width - 10), p.dy.clamp(0, kPage.height - 5));
+  Offset _clamp(Offset p) =>
+      Offset(p.dx.clamp(kLips.left, kPage.width - kLips.right - 10), p.dy.clamp(kLips.top, kPage.height - 5));
 
   void _tap(Offset mm) {
     final i = _hit(mm);
@@ -1336,6 +1347,24 @@ class _PageCanvas extends StatelessWidget {
                         Offset(0, c.maxHeight),
                       ]),
                       child: Image.memory(bg.bytes, fit: BoxFit.fill, gaplessPlayback: true),
+                    ),
+                  ),
+                // The tray's lips: nothing can be plotted under them.
+                for (final r in [
+                  Rect.fromLTWH(0, 0, kLips.left, kPage.height),
+                  Rect.fromLTWH(kPage.width - kLips.right, 0, kLips.right, kPage.height),
+                  Rect.fromLTWH(0, 0, kPage.width, kLips.top),
+                ])
+                  Positioned(
+                    left: r.left * k,
+                    top: r.top * k,
+                    width: r.width * k,
+                    height: r.height * k,
+                    child: const IgnorePointer(
+                      child: Tooltip(
+                        message: 'Covered by the paper tray',
+                        child: ColoredBox(color: Color(0x33808080)),
+                      ),
                     ),
                   ),
                 Positioned.fill(child: CustomPaint(painter: _BoxesPainter(boxes, selected, k))),

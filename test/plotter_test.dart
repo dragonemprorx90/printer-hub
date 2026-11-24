@@ -60,7 +60,11 @@ void main() {
     expect(b.toJson(), {'image': 'iVBORw0KGgo=', 'mode': 'shade', 'w_mm': 190, 'x_mm': 10, 'y_mm': 10, 'level': 0.5});
     expect(b.offPage, isNull);
     b.pos = const Offset(30, 10);
-    expect(b.offPage, contains('off the A4'));
+    expect(b.offPage, contains('lips'));
+    b.pos = const Offset(3, 10); // under the left lip
+    expect(b.offPage, isNotNull);
+    b.pos = const Offset(10, 297 - 120); // flush with the open front edge
+    expect(b.offPage, isNull);
     expect(PlotBox(isPicture: true).hasContent, isFalse);
   });
 
