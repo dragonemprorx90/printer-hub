@@ -289,7 +289,7 @@ class _ControlTab extends StatelessWidget {
           if (steps.isNotEmpty) ...[const SizedBox(height: 12), _queue(context, idle)],
           if (idle) ...[const SizedBox(height: 12), _pen(context, s)],
           const SizedBox(height: 12),
-          _PlotFiles(key: ValueKey(filesEpoch), client: client, canPlot: idle),
+          if (s.online) _PlotFiles(key: ValueKey('$filesEpoch'), client: client, canPlot: idle),
         ],
       );
     },
@@ -306,8 +306,19 @@ class _ControlTab extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (!s.online)
-            Text(client.linkError ?? 'Connecting…', style: T.small.copyWith(color: C.muted))
+          if (!s.online) ...[
+            Hint(client.linkError == null ? 'Connecting…' : 'Can\'t reach the plotter\'s pad.', color: C.muted),
+            if (client.linkError != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                  'Check that the YUMI pad is switched on and its screen shows Wi-Fi connected, then wait a minute. '
+                  'If it got a new address, change it under Edit printer (now ${client.host}).\n\n${client.linkError}',
+                  style: T.caption.copyWith(color: C.muted)),
+            ],
+            const SizedBox(height: 8),
+            Text('Write, On a page and Draw still preview, so you can prepare a plot now; Send works once the pad is back.',
+                style: T.caption.copyWith(color: C.muted)),
+          ]
           else if (s.klippy != 'ready')
             Hint('Klipper is ${s.klippy}. ${s.klippyMessage ?? ''}'.trim(), color: C.danger)
           else ...[
