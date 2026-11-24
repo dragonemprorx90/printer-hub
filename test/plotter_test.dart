@@ -76,13 +76,22 @@ void main() {
       ..applyDelta({
         'webhooks': {'state': 'ready'},
         'print_stats': {'state': 'standby'},
-        'toolhead': {'homed_axes': '', 'position': [0, 0, 0, 0]},
-        'save_variables': {'variables': {'plot_zdown': 5.4}},
+        'toolhead': {
+          'homed_axes': '',
+          'position': [0, 0, 0, 0],
+        },
+        'save_variables': {
+          'variables': {'plot_zdown': 5.4},
+        },
       });
     t.view.physicalSize = const Size(390 * 3, 844 * 3);
     t.view.devicePixelRatio = 3;
     addTearDown(t.view.reset);
-    await t.pumpWidget(MaterialApp(home: PlotterPage(printer: _plotter, client: c)));
+    await t.pumpWidget(
+      MaterialApp(
+        home: PlotterPage(printer: _plotter, client: c),
+      ),
+    );
     await t.pumpAndSettle();
     expect(find.textContaining('Not homed'), findsWidgets);
     expect(find.text('Pen up'), findsNothing);
@@ -98,9 +107,15 @@ void main() {
     expect(c.sent, isEmpty);
 
     // Homed and idle: pen setup appears; the pen height step only saves a variable.
-    c.status.applyDelta({'toolhead': {'homed_axes': 'xyz'}});
+    c.status.applyDelta({
+      'toolhead': {'homed_axes': 'xyz'},
+    });
     await t.pumpWidget(const SizedBox());
-    await t.pumpWidget(MaterialApp(home: PlotterPage(printer: _plotter, client: c)));
+    await t.pumpWidget(
+      MaterialApp(
+        home: PlotterPage(printer: _plotter, client: c),
+      ),
+    );
     await t.pumpAndSettle();
     expect(find.text('Pen up'), findsOneWidget);
     await t.tap(find.byTooltip('Raise 0.1 mm (lighter)'));
@@ -111,35 +126,46 @@ void main() {
 
   testWidgets('Sending uploads one file per pen colour and never starts it', (t) async {
     final calls = <(String, Map)>[];
-    final api = PlotApi(MockClient((r) async {
-      final body = jsonDecode(r.body) as Map;
-      calls.add((r.url.path, body));
-      if (r.url.path.endsWith('/preview')) {
-        return http.Response(
+    final api = PlotApi(
+      MockClient((r) async {
+        final body = jsonDecode(r.body) as Map;
+        calls.add((r.url.path, body));
+        if (r.url.path.endsWith('/preview')) {
+          return http.Response(
             jsonEncode({
               'boxes': [
                 {
                   'paths': [
-                    [[0, 0], [10, 5]]
+                    [
+                      [0, 0],
+                      [10, 5],
+                    ],
                   ],
                   'w': 10,
                   'h': 5,
-                  'svg': '<svg/>'
-                }
+                  'svg': '<svg/>',
+                },
               ],
               'seconds': 30,
               'fits': true,
             }),
-            200);
-      }
-      return http.Response(jsonEncode({'file': '${body['name']}.gcode', 'seconds': 30}), 200);
-    }));
+            200,
+          );
+        }
+        return http.Response(jsonEncode({'file': '${body['name']}.gcode', 'seconds': 30}), 200);
+      }),
+    );
     List<PlotStep>? steps;
-    t.view.physicalSize = const Size(1400, 1000);
+    t.view.physicalSize = const Size(1400, 3000);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
-    await t.pumpWidget(MaterialApp(
-        home: Scaffold(body: PlotEditor(client: _Fake(), worksheet: true, api: api, onSent: (s) => steps = s))));
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PlotEditor(client: _Fake(), worksheet: true, api: api, onSent: (s) => steps = s),
+        ),
+      ),
+    );
     await t.enterText(find.byType(TextField), 'Name: Omar');
     await t.pump(const Duration(seconds: 1));
     await t.tap(find.byTooltip('Add a text box'));
