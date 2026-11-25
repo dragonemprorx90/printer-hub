@@ -23,6 +23,10 @@ extension _EditorMore on PlotEditorState {
     _moved(b);
   }
 
+  /// Moves [b] so what it draws (not its frame) starts at [topLeft]: lines that
+  /// reach past the frame would otherwise put it off by their overhang.
+  void _setCover(PlotBox b, Offset topLeft) => _setPos(b, b.pos + (topLeft - _rectOf(b).topLeft));
+
   // --- Text -----------------------------------------------------------------------
 
   Future<void> _textTool(TextTool t) async {
@@ -159,13 +163,13 @@ extension _EditorMore on PlotEditorState {
   void _anchor(int i) {
     final b = _box;
     if (b == null) return;
-    _setPos(b, anchorPos(i, _area, _rectOf(b).size));
+    _setCover(b, anchorPos(i, _area, _rectOf(b).size));
   }
 
   void _backOnPaper() {
     final b = _box;
     if (b == null) return;
-    _setPos(b, keepInside(_rectOf(b), _area));
+    _setCover(b, keepInside(_rectOf(b), _area));
   }
 
   /// The box's mirror image position across (or down) the work area.
@@ -173,7 +177,7 @@ extension _EditorMore on PlotEditorState {
     final b = _box;
     if (b == null) return;
     final r = _rectOf(b), a = _area;
-    _setPos(b, across ? Offset(a.left + a.right - r.right, r.top) : Offset(r.left, a.top + a.bottom - r.bottom));
+    _setCover(b, across ? Offset(a.left + a.right - r.right, r.top) : Offset(r.left, a.top + a.bottom - r.bottom));
   }
 
   void _swapNext() {
@@ -243,9 +247,9 @@ extension _EditorMore on PlotEditorState {
         children: [
           Row(
             children: [
-              field('X (from the left)', r.left, (v) => _setPos(b, Offset(v.clamp(0, kPage.width - 1), b.pos.dy))),
+              field('X (from the left)', r.left, (v) => _setCover(b, Offset(v, r.top))),
               const SizedBox(width: 12),
-              field('Y (from the top)', r.top, (v) => _setPos(b, Offset(b.pos.dx, v.clamp(0, kPage.height - 1)))),
+              field('Y (from the top)', r.top, (v) => _setCover(b, Offset(r.left, v))),
             ],
           ),
           Wrap(
@@ -682,6 +686,7 @@ extension _EditorMore on PlotEditorState {
       }
       _sel = 0;
     });
+    _text.text = _box?.text ?? '';
   }
 
   Widget _pageExtras() => Wrap(
@@ -759,7 +764,12 @@ extension _EditorMore on PlotEditorState {
             if (pages.length > 1) 'p${pi + 1}',
             slug(colour, words: 2),
           ].join('_');
-          out.add((name, colour, group));
+          // Two rows (or pens) that slug alike would overwrite each other's file.
+          var unique = name;
+          for (var n = 2; out.any((o) => o.$1 == unique); n++) {
+            unique = '${name}_$n';
+          }
+          out.add((unique, colour, group));
         }
       }
     }
@@ -999,6 +1009,7 @@ extension _EditorMore on PlotEditorState {
   Future<void> _labelSheet() async {
     final b = _box;
     if (b == null) return;
+    if (b.locked) return toast(context, 'This box is locked');
     final l = await pickFromList<LabelLayout>(context, 'Fill a label sheet (A4)', [
       for (final x in kLabelLayouts) PickItem(x.name, x, subtitle: '${x.cols * x.rows} labels'),
     ]);
@@ -1010,13 +1021,14 @@ extension _EditorMore on PlotEditorState {
     ];
     if (spots.isEmpty) return toast(context, 'No label on that sheet holds this box clear of the tray\'s lips');
     _mark();
+    final copies = [for (final p in spots.skip(1)) b.copy(sameSeed: true)..pos = p];
     _ss(() {
       b.pos = spots.first;
-      for (final p in spots.skip(1)) {
-        _boxes.add(b.copy(sameSeed: true)..pos = p);
-      }
+      _boxes.addAll(copies);
     });
-    _moved(b);
+    for (final c in [b, ...copies]) {
+      _moved(c); // text wraps where it starts: each copy needs its own preview
+    }
     final left = l.cols * l.rows - spots.length;
     toast(context, 'Filled ${spots.length} labels${left > 0 ? '; $left are under the tray\'s lips or too small' : ''}');
   }

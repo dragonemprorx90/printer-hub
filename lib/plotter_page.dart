@@ -937,6 +937,7 @@ class PlotEditorState extends State<PlotEditor> {
   int _sel = 0;
   final _text = TextEditingController();
   final _timers = <PlotBox, Timer>{};
+  final _asked = <PlotBox, String>{}; // the newest preview asked for, per box
   final _focus = FocusNode(debugLabel: 'plot page');
   final _undo = UndoStack();
   String? _lastTag;
@@ -983,6 +984,10 @@ class PlotEditorState extends State<PlotEditor> {
   }
 
   List<PlotBox> get _boxes => _pages[_page];
+
+  /// The boxes on the page shown (tests look at their previews).
+  @visibleForTesting
+  List<PlotBox> get pageBoxes => _boxes;
   PlotBox? get _box => _boxes.isEmpty ? null : _boxes[_sel.clamp(0, _boxes.length - 1)];
   PlotCatalog get _cat => plotCatalog.value ?? PlotCatalog.empty;
 
@@ -1052,21 +1057,41 @@ class PlotEditorState extends State<PlotEditor> {
 
   /// [f] on the plot service; once more on a fresh link if the relay link dropped.
   Future<V> _call<V>(Future<V> Function(PlotApi) f) async {
-    Future<void> connect() async {
-      final (h, release) = await widget.client.bridgeClient();
-      _release = release;
-      _api = PlotApi(h);
-    }
-
-    if (_api == null) await connect();
+    final a = await _link();
     try {
-      return await f(_api!);
+      return await f(a);
     } on RelayError {
       if (widget.api != null) rethrow;
-      _release();
-      await connect();
-      return f(_api!);
+      return f(await _link(dead: a));
     }
+  }
+
+  Future<PlotApi>? _linking;
+
+  /// The link to the plot service. Calls made at the same moment (the catalog
+  /// and several previews) share one link instead of each opening its own and
+  /// leaving the others open; [dead] is replaced once, however many saw it drop.
+  Future<PlotApi> _link({PlotApi? dead}) {
+    final a = _api;
+    if (a != null && !identical(a, dead)) return Future.value(a);
+    return _linking ??= () async {
+      try {
+        if (_api != null) {
+          _release();
+          _release = () {};
+          _api = null;
+        }
+        final (h, release) = await widget.client.bridgeClient();
+        if (!mounted) {
+          release(); // the editor closed while connecting
+          throw MoonrakerError('Closed');
+        }
+        _release = release;
+        return _api = PlotApi(h);
+      } finally {
+        _linking = null;
+      }
+    }();
   }
 
   // --- Undo ----------------------------------------------------------------------
@@ -1082,10 +1107,10 @@ class PlotEditorState extends State<PlotEditor> {
   /// Remember the state before a change. Changes with the same [tag] (typing
   /// in one box, dragging one slider) make one undo step.
   void _mark([String tag = '']) {
+    _autosaveSoon(); // every change, even the 20th letter of one typing step
     if (tag.isNotEmpty && tag == _lastTag) return;
     _undo.push(_snapshot());
     _lastTag = tag.isEmpty ? null : tag;
-    _autosaveSoon();
   }
 
   void _restore(String snap) {
@@ -1308,23 +1333,35 @@ class PlotEditorState extends State<PlotEditor> {
     if (!mounted) return;
     setState(() => b.busy = true);
     final key = jsonEncode(b.toJson());
+    _asked[b] = key;
     try {
       final r = await _call((a) => a.preview(b));
       final box = (r['boxes'] as List).first as Map;
-      b.paths = [
+      final paths = [
         for (final s in box['paths'] as List)
           [for (final p in s as List) Offset(((p as List)[0] as num).toDouble(), (p[1] as num).toDouble())],
       ];
-      b.size = Size((box['w'] as num).toDouble(), (box['h'] as num).toDouble());
-      b.seconds = (r['seconds'] as num).toInt();
-      b.error = r['error'] as String?;
-      _cache[key] = (b.paths, b.size, b.seconds, b.error);
+      final size = Size((box['w'] as num).toDouble(), (box['h'] as num).toDouble());
+      _cache[key] = (paths, size, (r['seconds'] as num).toInt(), r['error'] as String?);
       if (_cache.length > 200) _cache.remove(_cache.keys.first);
+      // A newer preview of this box was asked for while this one was on its
+      // way: don't paint these older lines over it.
+      if (_asked[b] != key) return;
+      b
+        ..paths = paths
+        ..size = size
+        ..seconds = _cache[key]!.$3
+        ..error = _cache[key]!.$4;
       _settle(b);
     } catch (e) {
+      if (_asked[b] != key) return;
       b.error = cleanError('$e');
+    } finally {
+      if (_asked[b] == key) {
+        _asked.remove(b);
+        if (mounted) setState(() => b.busy = false);
+      }
     }
-    if (mounted) setState(() => b.busy = false);
   }
 
   /// Off the paper preset, or under the tray's lips?
@@ -1504,11 +1541,11 @@ class PlotEditorState extends State<PlotEditor> {
       for (final p in all)
         if (fitsIn(b.copy(sameSeed: true)..pos = p, area)) p,
     ];
-    setState(() {
-      for (final p in spots) {
-        _boxes.add(b.copy(sameSeed: true)..pos = p);
-      }
-    });
+    final copies = [for (final p in spots) b.copy(sameSeed: true)..pos = p];
+    setState(() => _boxes.addAll(copies));
+    for (final c in copies) {
+      _moved(c); // text wraps where it starts: each copy needs its own preview
+    }
     final left = all.length - spots.length;
     toast(context, 'Added ${spots.length} copies${left > 0 ? '; $left didn\'t fit on the paper' : ''}');
   }
@@ -1829,7 +1866,19 @@ class PlotEditorState extends State<PlotEditor> {
 
   List<Map<String, String>> get _rows => _fields.isEmpty ? const [] : parseMergeRows(_mergeRows);
 
+  /// One send at a time: the button is off from the first tap, through the
+  /// previews and questions, until the uploads finish.
   Future<void> _send({bool thisPage = false, bool onlyPicked = false}) async {
+    if (_sending) return;
+    setState(() => _sending = true);
+    try {
+      await _sendNow(thisPage: thisPage, onlyPicked: onlyPicked);
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _sendNow({bool thisPage = false, bool onlyPicked = false}) async {
     final pages = _toSend(thisPage: thisPage, onlyPicked: onlyPicked);
     if (pages.isEmpty) {
       return toast(
@@ -1871,7 +1920,6 @@ class PlotEditorState extends State<PlotEditor> {
       );
       if (!go || !mounted) return;
     }
-    setState(() => _sending = true);
     try {
       final steps = <PlotStep>[];
       for (final (name, colour, group) in plan) {
@@ -1885,8 +1933,6 @@ class PlotEditorState extends State<PlotEditor> {
       if (mounted) widget.onSent(steps);
     } catch (e) {
       if (mounted) toast(context, cleanError('$e'));
-    } finally {
-      if (mounted) setState(() => _sending = false);
     }
   }
 
@@ -1896,26 +1942,11 @@ class PlotEditorState extends State<PlotEditor> {
     final mac = defaultTargetPlatform == TargetPlatform.macOS || defaultTargetPlatform == TargetPlatform.iOS;
     SingleActivator cmd(LogicalKeyboardKey k, {bool shift = false}) =>
         SingleActivator(k, meta: mac, control: !mac, shift: shift);
-    final n = view.nudge;
     return {
       cmd(LogicalKeyboardKey.keyZ): _undoIt,
       cmd(LogicalKeyboardKey.keyZ, shift: true): _redoIt,
       cmd(LogicalKeyboardKey.keyY): _redoIt,
       cmd(LogicalKeyboardKey.keyD): _duplicate,
-      const SingleActivator(LogicalKeyboardKey.delete): _delete,
-      const SingleActivator(LogicalKeyboardKey.backspace): _delete,
-      const SingleActivator(LogicalKeyboardKey.arrowLeft): () => _nudge(-n, 0),
-      const SingleActivator(LogicalKeyboardKey.arrowRight): () => _nudge(n, 0),
-      const SingleActivator(LogicalKeyboardKey.arrowUp): () => _nudge(0, -n),
-      const SingleActivator(LogicalKeyboardKey.arrowDown): () => _nudge(0, n),
-      const SingleActivator(LogicalKeyboardKey.arrowLeft, shift: true): () => _nudge(-n * 10, 0),
-      const SingleActivator(LogicalKeyboardKey.arrowRight, shift: true): () => _nudge(n * 10, 0),
-      const SingleActivator(LogicalKeyboardKey.arrowUp, shift: true): () => _nudge(0, -n * 10),
-      const SingleActivator(LogicalKeyboardKey.arrowDown, shift: true): () => _nudge(0, n * 10),
-      const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true): () => _nudge(-0.1, 0),
-      const SingleActivator(LogicalKeyboardKey.arrowRight, alt: true): () => _nudge(0.1, 0),
-      const SingleActivator(LogicalKeyboardKey.arrowUp, alt: true): () => _nudge(0, -0.1),
-      const SingleActivator(LogicalKeyboardKey.arrowDown, alt: true): () => _nudge(0, 0.1),
       cmd(LogicalKeyboardKey.keyL): () => _toggle('lock'),
       cmd(LogicalKeyboardKey.keyH, shift: true): () => _toggle('hide'),
       cmd(LogicalKeyboardKey.bracketRight): () => _order(1),
@@ -1930,8 +1961,6 @@ class PlotEditorState extends State<PlotEditor> {
       cmd(LogicalKeyboardKey.keyM, shift: true): () => _align(Align2.vcentre),
       cmd(LogicalKeyboardKey.keyN): _addText,
       cmd(LogicalKeyboardKey.keyN, shift: true): _addPage,
-      const SingleActivator(LogicalKeyboardKey.pageUp): () => _goPage(_page - 1),
-      const SingleActivator(LogicalKeyboardKey.pageDown): () => _goPage(_page + 1),
       cmd(LogicalKeyboardKey.keyS): _saveDesign,
       cmd(LogicalKeyboardKey.keyO): _openDesign,
       cmd(LogicalKeyboardKey.keyT): _pickTemplate,
@@ -1939,11 +1968,9 @@ class PlotEditorState extends State<PlotEditor> {
       cmd(LogicalKeyboardKey.equal): () => _zoomBy(1),
       cmd(LogicalKeyboardKey.minus): () => _zoomBy(-1),
       cmd(LogicalKeyboardKey.digit0): () => _setView(() => view.zoom = 1),
-      cmd(LogicalKeyboardKey.enter): () => _sending ? null : _send(),
+      cmd(LogicalKeyboardKey.enter): _send,
       cmd(LogicalKeyboardKey.slash): () => showShortcutHelp(context),
       // Round 2
-      const SingleActivator(LogicalKeyboardKey.home): () => _goPage(0),
-      const SingleActivator(LogicalKeyboardKey.end): () => _goPage(_pages.length - 1),
       cmd(LogicalKeyboardKey.keyF): _findReplace,
       cmd(LogicalKeyboardKey.keyD, shift: true): () => _addPage(copy: true),
       cmd(LogicalKeyboardKey.keyE, shift: true): () => _exportSvg(copy: true),
@@ -1968,33 +1995,55 @@ class PlotEditorState extends State<PlotEditor> {
     };
   }
 
-  /// Plain-letter and Alt-digit keys: only while the page itself has the
-  /// keyboard, so typing in a text field never toggles the view or eats letters.
-  Map<SingleActivator, VoidCallback> _pageKeys() => {
-    const SingleActivator(LogicalKeyboardKey.tab): () => _select((_sel + 1) % math.max(1, _boxes.length)),
-    const SingleActivator(LogicalKeyboardKey.tab, shift: true): () =>
-        _select((_sel - 1 + _boxes.length) % math.max(1, _boxes.length)),
-    const SingleActivator(LogicalKeyboardKey.keyG): () => _setView(() => view.grid = !view.grid),
-    const SingleActivator(LogicalKeyboardKey.keyR): () => _setView(() => view.rulers = !view.rulers),
-    const SingleActivator(LogicalKeyboardKey.keyS): () => _setView(() => view.snap = !view.snap),
-    const SingleActivator(LogicalKeyboardKey.keyF): () => _setView(() => view.frames = !view.frames),
-    const SingleActivator(LogicalKeyboardKey.keyM): () => _setView(() => view.moves = !view.moves),
-    const SingleActivator(LogicalKeyboardKey.keyB): () => _setView(() => view.numbers = !view.numbers),
-    const SingleActivator(LogicalKeyboardKey.keyD): () => _setView(() => view.dim = !view.dim),
-    const SingleActivator(LogicalKeyboardKey.keyP): () => _setView(() => view.starts = !view.starts),
-    for (final (i, k) in const [
-      LogicalKeyboardKey.digit1,
-      LogicalKeyboardKey.digit2,
-      LogicalKeyboardKey.digit3,
-      LogicalKeyboardKey.digit4,
-      LogicalKeyboardKey.digit5,
-      LogicalKeyboardKey.digit6,
-      LogicalKeyboardKey.digit7,
-      LogicalKeyboardKey.digit8,
-      LogicalKeyboardKey.digit9,
-    ].indexed)
-      SingleActivator(k, alt: true): () => _anchor(i),
-  };
+  /// Plain-letter, arrow, Delete, Home/End and Alt-digit keys: only while the
+  /// page itself has the keyboard, so typing in a text field never deletes or
+  /// moves a box, toggles the view, or eats letters.
+  Map<SingleActivator, VoidCallback> _pageKeys() {
+    final n = view.nudge;
+    return {
+      const SingleActivator(LogicalKeyboardKey.delete): _delete,
+      const SingleActivator(LogicalKeyboardKey.backspace): _delete,
+      const SingleActivator(LogicalKeyboardKey.arrowLeft): () => _nudge(-n, 0),
+      const SingleActivator(LogicalKeyboardKey.arrowRight): () => _nudge(n, 0),
+      const SingleActivator(LogicalKeyboardKey.arrowUp): () => _nudge(0, -n),
+      const SingleActivator(LogicalKeyboardKey.arrowDown): () => _nudge(0, n),
+      const SingleActivator(LogicalKeyboardKey.arrowLeft, shift: true): () => _nudge(-n * 10, 0),
+      const SingleActivator(LogicalKeyboardKey.arrowRight, shift: true): () => _nudge(n * 10, 0),
+      const SingleActivator(LogicalKeyboardKey.arrowUp, shift: true): () => _nudge(0, -n * 10),
+      const SingleActivator(LogicalKeyboardKey.arrowDown, shift: true): () => _nudge(0, n * 10),
+      const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true): () => _nudge(-0.1, 0),
+      const SingleActivator(LogicalKeyboardKey.arrowRight, alt: true): () => _nudge(0.1, 0),
+      const SingleActivator(LogicalKeyboardKey.arrowUp, alt: true): () => _nudge(0, -0.1),
+      const SingleActivator(LogicalKeyboardKey.arrowDown, alt: true): () => _nudge(0, 0.1),
+      const SingleActivator(LogicalKeyboardKey.pageUp): () => _goPage(_page - 1),
+      const SingleActivator(LogicalKeyboardKey.pageDown): () => _goPage(_page + 1),
+      const SingleActivator(LogicalKeyboardKey.home): () => _goPage(0),
+      const SingleActivator(LogicalKeyboardKey.end): () => _goPage(_pages.length - 1),
+      const SingleActivator(LogicalKeyboardKey.tab): () => _select((_sel + 1) % math.max(1, _boxes.length)),
+      const SingleActivator(LogicalKeyboardKey.tab, shift: true): () =>
+          _select((_sel - 1 + _boxes.length) % math.max(1, _boxes.length)),
+      const SingleActivator(LogicalKeyboardKey.keyG): () => _setView(() => view.grid = !view.grid),
+      const SingleActivator(LogicalKeyboardKey.keyR): () => _setView(() => view.rulers = !view.rulers),
+      const SingleActivator(LogicalKeyboardKey.keyS): () => _setView(() => view.snap = !view.snap),
+      const SingleActivator(LogicalKeyboardKey.keyF): () => _setView(() => view.frames = !view.frames),
+      const SingleActivator(LogicalKeyboardKey.keyM): () => _setView(() => view.moves = !view.moves),
+      const SingleActivator(LogicalKeyboardKey.keyB): () => _setView(() => view.numbers = !view.numbers),
+      const SingleActivator(LogicalKeyboardKey.keyD): () => _setView(() => view.dim = !view.dim),
+      const SingleActivator(LogicalKeyboardKey.keyP): () => _setView(() => view.starts = !view.starts),
+      for (final (i, k) in const [
+        LogicalKeyboardKey.digit1,
+        LogicalKeyboardKey.digit2,
+        LogicalKeyboardKey.digit3,
+        LogicalKeyboardKey.digit4,
+        LogicalKeyboardKey.digit5,
+        LogicalKeyboardKey.digit6,
+        LogicalKeyboardKey.digit7,
+        LogicalKeyboardKey.digit8,
+        LogicalKeyboardKey.digit9,
+      ].indexed)
+        SingleActivator(k, alt: true): () => _anchor(i),
+    };
+  }
 
   KeyEventResult _pageKey(FocusNode _, KeyEvent e) {
     if (!_focus.hasPrimaryFocus) return KeyEventResult.ignored;
@@ -3202,9 +3251,9 @@ class PlotEditorState extends State<PlotEditor> {
       _gap(),
       _sendSettings(),
       _gap(),
-      if (total > 3600) ...[
+      if (total * copies > 3600) ...[
         Hint(
-          'That\'s a long plot (about ${fmtDuration(total)}). Outline, a lighter darkness or a smaller size is quicker.',
+          'That\'s a long plot (about ${fmtDuration(total * copies)}). Outline, a lighter darkness or a smaller size is quicker.',
         ),
         _gap(),
       ],

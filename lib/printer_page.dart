@@ -32,6 +32,11 @@ class PrinterPage extends StatefulWidget {
   State<PrinterPage> createState() => _PrinterPageState();
 }
 
+/// Whether to show the plotter page now. Decided only while Klipper is ready:
+/// with a config error Klipper lists no macros, so a plotter would look like a
+/// printer and swap pages (dropping the unsent design) until it is fixed.
+bool plotterNow(PrinterStatus s, {required bool was}) => s.online && s.klippy == 'ready' ? s.plotter : was;
+
 class _PrinterPageState extends State<PrinterPage> {
   // Opens on the tab you last used for this printer (Settings → "Open printers on").
   late int _tab = widget.tab ??
@@ -49,9 +54,10 @@ class _PrinterPageState extends State<PrinterPage> {
   void initState() {
     super.initState();
     _kind = _client.stream.listen((s) {
-      if (!s.online || s.plotter == _plotter) return;
-      settings.setFlag('plotter.${widget.printer.key}', s.plotter);
-      setState(() => _plotter = s.plotter);
+      final now = plotterNow(s, was: _plotter);
+      if (now == _plotter) return;
+      settings.setFlag('plotter.${widget.printer.key}', now);
+      setState(() => _plotter = now);
     });
   }
 
