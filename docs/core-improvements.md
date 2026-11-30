@@ -2196,3 +2196,195 @@ Each entry is one item in a built-in list the app shows and searches (data, not 
 2016. Keep paper, cloth and other things that burn away from the hotend.
 2017. A switched power strip turns the printer and its lights off together.
 2018. Benchy is a quick all-round test after big changes.
+
+## Round 2, first half (in progress): code features
+
+Real code features only, no reference entries. Numbering continues from the list above. Each batch was checked with `flutter analyze` and `flutter test`; the half-1 audit hasn't run yet.
+
+### Printer page
+
+2019. [tool] "Last print" on an idle printer opens the History tab
+2020. [tool] Title bar shows how long the printer has been idle (from 5 minutes)
+2021. [tool] Title bar says "offline" when the printer can't be reached
+2022. [tool] Tap the pinned note to change or remove it
+2023. [tool] Long-press the pinned note to copy it
+2024. [tool] Printing: "Layers done" as a percentage
+2025. [tool] Objects sheet: how many objects are printing, how many skipped and which one is printing now
+2026. [tool] Objects sheet: "Printing now" under the current object
+2027. [tool] Objects sheet: tapping an already-skipped object says so instead of asking again
+
+### Files
+
+2028. [tool] Search and filters show as chips with × to remove each one
+2029. [tool] Filtered results show how many files and their total size
+2030. [tool] Folder rows show how many folders and files they hold, and their size (once opened)
+2031. [tool] Queue: tap a thumbnail for a big picture
+2032. [tool] Send to another printer: busy printers say when they'll be free
+2033. [tool] Tidy up: forget the tags and stars of files deleted elsewhere
+
+### History
+
+2034. [tool] Print details at a glance: status, start, end, print time, slicer estimate, filament, cost and material
+2035. [tool] Print details: how many times this file was printed and how many finished
+2036. [tool] The print running now shows its live progress in the list
+2037. [setting] Slideshow speed: Slow
+2038. [setting] Slideshow speed: Normal
+2039. [setting] Slideshow speed: Fast
+
+### Control
+
+2040. [tool] Jog step "Other…": any step from 0.01 to 100 mm, remembered per printer
+2041. [tool] A large live Z offset (0.3 mm or more) suggests recalibrating, with where to find the guide
+2042. [tool] Long-press a recent macro to change its parameters before running it again
+
+### Console
+
+2043. [tool] Search recent commands
+2044. [tool] Forget a single recent command
+
+### Settings
+
+2045. [setting] Alert: Filament dryer finished (can now be turned off)
+2046. [setting] "Bed counts as cool below" for the bed-cooled alert (20–60 °C)
+2047. [tool] Restore says how many printers and settings the backup holds before replacing anything
+
+### Home and printers
+
+2048. [tool] "Lights off" for every printer carries on past one that fails and says which (and says when no light is on)
+2049. [tool] "Pause all" carries on past a printer that fails and says which
+2050. [tool] Find printers: "Other network…" scans a network you type (e.g. 192.168.2)
+2051. [tool] Find printers: results show Klipper's state and Moonraker's version
+
+### QR scanning
+
+2052. [tool] "Paste the code instead" button on the scan screen
+2053. [tool] Torch button on the scan screen (phones)
+2054. [tool] A frame shows where to hold the code
+2055. [tool] Camera access turned off: says how to fix it, and that pasting works
+
+### Camera
+
+2056. [tool] While reconnecting by itself, the camera says which attempt it's on
+2057. [tool] Fullscreen camera: Save a snapshot button
+2058. [shortcut] Fullscreen camera: S saves a snapshot
+
+### Updates and What's new
+
+2059. [tool] Update check explains GitHub's hourly limit instead of "GitHub returned 403"
+2060. [tool] What's new: search every version's changes (with a "no change mentions …" message)
+
+### Wall
+
+2061. [tool] Cycle mode holds while the pointer is over the printer shown
+2062. [tool] Tiles show the heater targets while heating (215/215°)
+2063. [tool] Hide a tile's camera (saves data); "Show camera" brings it back
+
+### Printer screen (U1)
+
+2064. [setting] Refresh speed: Fast
+2065. [setting] Refresh speed: Normal
+2066. [setting] Refresh speed: Data saver
+2067. [tool] Turn the picture 90° (touches still land in the right place)
+
+### U1 panels
+
+2068. [tool] Timelapses: "Show all" beyond the first 20
+2069. [tool] Timelapses: delete every video older than 30 days in one go (asks first, says how much space)
+2070. [tool] Spools panel title says how many spools are running low
+2071. [tool] Rules: refresh button (also refreshes "Last ran")
+2072. [tool] Rules: edit a G-code rule's commands
+2073. [tool] Printer health: "Checked at" time
+
+### Printer page (alerts)
+
+2074. [tool] "Tell me at…": an alert when the print reaches a percentage you pick (one per printer, cancellable)
+2075. [tool] The alert says so if the print ends before reaching it
+
+### Settings
+
+2076. [tool] Notifications: "Quiet now, until 07:00" while quiet hours are on
+2077. [tool] Number fields: a "back to default" button appears once changed
+2078. [tool] Share printers: choose which printers go in the code
+2079. [tool] Share printers: says when there's too much for one QR code (Copy code still works)
+
+### Material guide in more places
+
+2080. [safety] Printing: a note when the nozzle is set more than 10 °C outside the guide's range for the file's filament
+2081. [tool] File details: the guide's temperatures and needs for the file's filament
+2082. [tool] Settings, Temperature presets: "Fill from the material guide" (PLA, PETG, ABS, ASA, TPU; shows them first)
+
+### Small conveniences
+
+2083. [tool] Printing: long-press the file name to copy it
+2084. [tool] Queue: "+" adds another copy of a job
+2085. [tool] Console: pin a recent command to the quick commands (from the recent search)
+2086. [setting] Console filter: "Mine" (only the commands you sent)
+2087. [setting] Help opens on the tab you used last
+
+### Quick actions (long-press a printer card)
+
+2088. [tool] Files: opens the printer on its Files tab
+2089. [tool] History: opens the printer on its History tab
+2090. [tool] Console (when online)
+2091. [tool] Copy status (while printing)
+
+### More
+
+2092. [tool] Overview quick actions: Light on / Light off
+2093. [tool] Control: flow chips 95% / 100% / 105%
+2094. [tool] File details from a search: "Open folder" goes to the file's folder
+2095. [tool] Wall: right-click a tile for the full-screen camera
+2096. [setting] Camera adjust: Rotate 90° left
+2097. [tool] Help, Print problems: Copy (symptom, why, what to try)
+2098. [tool] History stats: Printed most (file and count)
+2099. [tool] History stats: This month (prints and print time)
+
+### Console and Help
+
+2100. [tool] Console: the Send button shows a ring while a command is still running (homing, probing)
+2101. [tool] Console: "Find in output" highlights every match in the lines
+2102. [setting] Help, Materials: filter by family (PLA, PETG, ABS, nylon, flexible and the rest)
+
+### Files and History
+
+2103. [setting] Files grid: bigger or smaller tiles
+2104. [safety] Renaming a file without its .gcode ending asks whether to keep it
+2105. [tool] Print details: add or change the note on that print
+2106. [tool] History exports are named after the printer
+
+### Printers, Wall and screens
+
+2107. [safety] Printer settings: the API key is hidden like a password, with Show/Hide
+2108. [tool] Wall tiles show the printer's colour
+2109. [tool] The screen stays on while the fullscreen camera is open
+2110. [tool] The screen stays on while using the printer's own screen (U1)
+
+### Overview
+
+2111. [setting] Temperature chart: last 2 minutes
+2112. [setting] Temperature chart: last 5 minutes
+2113. [setting] Temperature chart: last 10 minutes
+2114. [tool] Printing: tap the Speed / flow tile to change them on the Control tab
+2115. [tool] Quick actions: Motors off when the printer is idle (asks first)
+
+### Control
+
+2116. [tool] Extruder: "Load filament" and "Unload filament" chips when the printer has those macros (asks first)
+2117. [setting] Macros: helper macros (names starting with _) hidden, with Show helpers / Hide helpers
+
+### Files, console and exports
+
+2118. [tool] File details: hover or long-press the age for the exact upload time
+2119. [tool] Command reference: the commands you used lately, first
+2120. [tool] History exports (CSV and JSON) include your rating and note for each print
+
+### Batch H
+
+2121. [tool] History tab shows a red dot after a print failed, until you open History
+2122. [tool] First layer: a reminder to check it, and where babystepping is
+2123. [tool] History, Failed filter: remove the shown failed prints from history in one go (asks first; files stay)
+2124. [setting] Appearance: Tenths of a degree (214.6° instead of 215°)
+2125. [tool] Printer page: Help button in the title bar
+2126. [tool] Help, Guides: tick steps off as you go
+2127. [tool] Fullscreen camera overlay shows the nozzle and bed temperatures too
+2128. [tool] Find printers: results in name order
