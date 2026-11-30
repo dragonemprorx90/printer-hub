@@ -1,6 +1,10 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:printer_hub/camera.dart' show cameraBackoff, savedZoom;
 import 'package:printer_hub/core_util.dart';
+import 'package:printer_hub/update.dart' show isNewer;
+import 'package:printer_hub/wall_page.dart' show wallTileAspect;
+import 'package:printer_hub/screen_page.dart' show pngSize;
+import 'dart:typed_data';
 import 'package:printer_hub/history_page.dart' show historyCsv, endedBadly;
 import 'package:printer_hub/moonraker.dart';
 import 'package:printer_hub/settings.dart';
@@ -109,5 +113,36 @@ void main() {
     expect(savedZoom([for (var i = 0; i < 16; i++) i == 3 ? 'Infinity' : '0']).isIdentity(), isTrue);
     final z = savedZoom([for (var i = 0; i < 16; i++) i % 5 == 0 ? '2' : '0']);
     expect(z.getMaxScaleOnAxis(), 2);
+  });
+
+  test('printer addresses pasted from a browser are cleaned', () {
+    expect(parseAddress('http://192.168.1.50:7125/', ''), (host: '192.168.1.50', port: 7125, error: null));
+    expect(parseAddress(' 10.0.0.2 ', ' 4408 '), (host: '10.0.0.2', port: 4408, error: null));
+    expect(parseAddress('k2.local:80', '7125').port, 80, reason: 'the address port wins');
+    expect(parseAddress('', '7125').error, isNotNull);
+    expect(parseAddress('1.2.3.4', '70000').error, contains('65535'));
+    expect(parseAddress('1.2.3.4', 'abc').error, isNotNull);
+    expect(parseAddress('fe80::1', '7125').host, 'fe80::1', reason: 'IPv6 stays whole');
+  });
+
+  test('update versions: suffixes and prefixes compare properly', () {
+    expect(isNewer('v1.30.1-rc1', '1.30.0'), isTrue);
+    expect(isNewer('1.31.0-beta', '1.31.0'), isFalse, reason: 'a beta is before the release');
+    expect(isNewer('1.31.0', '1.31.0-beta'), isTrue);
+    expect(isNewer('release-1.32', '1.31.9'), isTrue);
+    expect(isNewer('v1.10.0', '1.9.0'), isTrue);
+    expect(isNewer('1.2.0+5', '1.2.0'), isFalse);
+  });
+
+  test('wall tiles leave room for the status lines; bad PNG sizes are ignored', () {
+    // A 328 px phone tile: picture 184 px + 165 px of text.
+    expect(328 / wallTileAspect(328), closeTo(328 * 9 / 16 + 165, 0.01));
+    expect(wallTileAspect(0), 1);
+    final png = Uint8List(24)..setAll(0, [0x89, 0x50, 0x4E, 0x47]);
+    expect(pngSize(png), isNull, reason: 'a 0x0 header used to crash the layout');
+    ByteData.sublistView(png)
+      ..setUint32(16, 480)
+      ..setUint32(20, 320);
+    expect(pngSize(png), (480, 320));
   });
 }

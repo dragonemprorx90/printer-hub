@@ -150,3 +150,23 @@ void carryOverFileMeta(String scope, String from, String to) {
     if (!settings.isFavourite(scope, to)) settings.toggleFavourite(scope, to);
   }
 }
+
+/// A printer address as typed or pasted: scheme, path and spaces are
+/// dropped and a ":port" in the address wins over the port field.
+({String host, int port, String? error}) parseAddress(String address, String portField) {
+  var a = address.trim().replaceFirst(RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://'), '');
+  final slash = a.indexOf('/');
+  if (slash >= 0) a = a.substring(0, slash);
+  a = a.replaceAll(RegExp(r'\s'), '');
+  var portText = portField.trim();
+  final colon = a.lastIndexOf(':');
+  // One colon is host:port; more than one is an IPv6 address.
+  if (colon > 0 && a.indexOf(':') == colon) {
+    portText = a.substring(colon + 1);
+    a = a.substring(0, colon);
+  }
+  final port = portText.isEmpty ? 7125 : int.tryParse(portText);
+  if (a.isEmpty) return (host: '', port: 7125, error: 'Enter the printer\'s IP address');
+  if (port == null || port < 1 || port > 65535) return (host: a, port: 7125, error: 'The port must be a number from 1 to 65535');
+  return (host: a, port: port, error: null);
+}

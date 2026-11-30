@@ -263,9 +263,18 @@ class _PrinterListPageState extends State<PrinterListPage> {
         if (settings.number('watch.since', -1) < 0) settings.setNumber('watch.since', since);
         return;
       }
-      settings.setNumber('watch.since', DateTime.now().millisecondsSinceEpoch.toDouble());
-      // Give a slicer a moment to finish writing.
-      await Future.delayed(const Duration(seconds: 2));
+      // Wait until each file stops growing (a big file can take a while to
+      // write), checking every 2 s for up to a minute.
+      for (var i = 0; i < 30; i++) {
+        final sizes = [for (final f in fresh) f.lengthSync()];
+        await Future.delayed(const Duration(seconds: 2));
+        if (!mounted) return;
+        if ([for (final f in fresh) f.lengthSync()].join() == sizes.join()) break;
+      }
+      // Next time, look past the newest file handled (not "now", which would
+      // skip a file written while these were being listed).
+      settings.setNumber('watch.since',
+          fresh.map((f) => f.lastModifiedSync().millisecondsSinceEpoch).reduce((a, b) => a > b ? a : b).toDouble());
       for (final f in fresh) {
         if (!mounted) return;
         await _fromOrca((name: f.uri.pathSegments.last, bytes: await f.readAsBytes(), print: true, printer: printerSlug(target.name)));
@@ -284,8 +293,12 @@ class _PrinterListPageState extends State<PrinterListPage> {
       for (final p in [..._printers]) {
         final c = clientFor(p);
         if (!c.status.online) continue;
-        for (final name in await takeInbox(c)) {
-          if (mounted) toast(context, 'Opened $name from your phone in OrcaSlicer');
+        try {
+          for (final name in await takeInbox(c)) {
+            if (mounted) toast(context, 'Opened $name from your phone in OrcaSlicer');
+          }
+        } catch (e) {
+          debugPrint('Inbox on ${p.name}: $e'); // one printer failing doesn't stop the others
         }
       }
     } finally {
@@ -460,7 +473,7 @@ class _PrinterListPageState extends State<PrinterListPage> {
     final keys = _printers.map((p) => p.key).join(',');
     if (_fleetStream == null || keys != _fleetKeys) {
       _fleetKeys = keys;
-      _fleetStream = StreamGroupLite.merge([for (final p in _printers) clientFor(p).stream]).asBroadcastStream();
+      _fleetStream = StreamGroupLite.merge([for (final p in _printers) clientFor(p).stream]);
     }
     return _fleetStream!;
   }
@@ -1069,7 +1082,8 @@ class _PrinterCard extends StatelessWidget {
   void _quick(BuildContext context, MoonrakerClient client, PrinterStatus s) => showModalBottomSheet<void>(
         context: context,
         builder: (ctx) => SafeArea(
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
+          // Scrolls on a landscape phone instead of overflowing.
+          child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
             ListTile(title: Text(printer.name, style: T.title), subtitle: Text(fleetSummary([s]))),
             ListTile(
               leading: const Icon(Icons.videocam_outlined),
@@ -1138,7 +1152,7 @@ class _PrinterCard extends StatelessWidget {
                 Navigator.push(context, MaterialPageRoute(builder: (_) => WorkshopPage(client: client, printer: printer)));
               },
             ),
-          ]),
+          ])),
         ),
       );
 
@@ -1174,6 +1188,14 @@ class _DiscoverySheetState extends State<_DiscoverySheet> {
     _start();
   }
 
+  StreamSubscription<FoundPrinter>? _sub;
+
+  @override
+  void dispose() {
+    _sub?.cancel(); // closing the sheet stops probing the network
+    super.dispose();
+  }
+
   void _scan() {
     setState(() {
       _found.clear();
@@ -1183,8 +1205,14 @@ class _DiscoverySheetState extends State<_DiscoverySheet> {
     _start();
   }
 
+  void _stop() {
+    _sub?.cancel();
+    setState(() => _done = true);
+  }
+
   void _start() {
-    discoverPrinters(onProgress: (p) {
+    _sub?.cancel(); // never two sweeps at once
+    _sub = discoverPrinters(onProgress: (p) {
       if (mounted) setState(() => _progress = p);
     }).listen(
       (f) => mounted ? setState(() => _found.add(f)) : null,
@@ -1211,27 +1239,39 @@ class _DiscoverySheetState extends State<_DiscoverySheet> {
             ),
             const SizedBox(height: 12),
             if (!_done)
-              ClipRRect(
-                borderRadius: BorderRadius.circular(99),
-                child: LinearProgressIndicator(value: _progress, minHeight: 6),
-              ),
-            const SizedBox(height: 8),
-            for (final f in _found)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.print_rounded, color: C.accent),
-                title: Text(f.name, style: const TextStyle(fontWeight: FontWeight.w700)),
-                subtitle: Text(f.host),
-                trailing: widget.known.contains(f.host)
-                    ? Text('Added', style: TextStyle(color: C.muted))
-                    : FilledButton(onPressed: () => widget.onAdd(f), child: const Text('Add')),
-              ),
-            if (_done)
-              Wrap(spacing: 8, children: [
-                OutlinedButton.icon(onPressed: _scan, icon: const Icon(Icons.refresh_rounded), label: const Text('Scan again')),
-                if (_new.length > 1)
-                  FilledButton.tonal(onPressed: () => widget.onAddAll(_new), child: Text('Add all ${_new.length}')),
+              Row(children: [
+                Expanded(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(99),
+                    child: LinearProgressIndicator(value: _progress, minHeight: 6),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Text('${(_progress * 100).round()}%', style: T.caption.copyWith(color: C.muted)),
+                TextButton(onPressed: _stop, child: const Text('Stop')),
               ]),
+            const SizedBox(height: 8),
+            // Many printers found: the list scrolls inside the sheet.
+            Flexible(
+              child: ListView(shrinkWrap: true, children: [
+                for (final f in _found)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.print_rounded, color: C.accent),
+                    title: Text(f.name, style: const TextStyle(fontWeight: FontWeight.w700)),
+                    subtitle: Text(f.host),
+                    trailing: widget.known.contains(f.host)
+                        ? Text('Added', style: TextStyle(color: C.muted))
+                        : FilledButton(onPressed: () => widget.onAdd(f), child: const Text('Add')),
+                  ),
+              ]),
+            ),
+            Wrap(spacing: 8, children: [
+              if (_done) OutlinedButton.icon(onPressed: _scan, icon: const Icon(Icons.refresh_rounded), label: const Text('Scan again')),
+              // No need to wait for the sweep to end to add what's already found.
+              if (_new.length > 1)
+                FilledButton.tonal(onPressed: () => widget.onAddAll(_new), child: Text('Add all ${_new.length}')),
+            ]),
           ]),
         ),
       );
@@ -1254,18 +1294,27 @@ class _PrinterDialogState extends State<PrinterDialog> {
 
   /// Asks Moonraker who it is, so a typo shows before you save.
   Future<void> _test() async {
-    if (_host.text.trim().isEmpty) return toast(context, 'Type the printer\'s address first', error: true);
+    final a = parseAddress(_host.text, _port.text);
+    if (a.error != null) return toast(context, a.error!, error: true);
     try {
       final r = await http
-          .get(Uri.parse('http://${_host.text.trim()}:${int.tryParse(_port.text.trim()) ?? 7125}/server/info'),
+          .get(Uri.parse('http://${a.host}:${a.port}/server/info'),
               headers: {if (_key.text.trim().isNotEmpty) 'X-Api-Key': _key.text.trim()})
           .timeout(const Duration(seconds: 5));
-      final info = jsonDecode(r.body)['result'] as Map?;
       if (!mounted) return;
-      if (r.statusCode != 200 || info == null) return toast(context, 'It answered, but not like Moonraker (HTTP ${r.statusCode})', error: true);
+      if (r.statusCode == 401 || r.statusCode == 403) {
+        return toast(context, 'Moonraker is there but wants an API key (or this device added to trusted_clients).', error: true);
+      }
+      if (r.body.trimLeft().startsWith('<')) {
+        return toast(context, 'That\'s a web page, not Moonraker. Moonraker is usually on port 7125 (4408 on some Creality printers).',
+            error: true);
+      }
+      final Object? body = r.statusCode == 200 ? jsonDecode(r.body) : null;
+      final info = body is Map && body['result'] is Map ? body['result'] as Map : null;
+      if (info == null) return toast(context, 'It answered, but not like Moonraker (HTTP ${r.statusCode})', error: true);
       toast(context, 'Found Moonraker ${info['moonraker_version'] ?? ''} · Klipper ${info['klippy_state'] ?? '?'}');
     } catch (e) {
-      if (mounted) toast(context, 'No answer from ${_host.text.trim()}: $e', error: true);
+      if (mounted) toast(context, 'No answer from ${a.host}:${a.port}: $e', error: true);
     }
   }
 
@@ -1297,11 +1346,13 @@ class _PrinterDialogState extends State<PrinterDialog> {
   String? _error;
 
   void _save() {
-    final host = _host.text.trim();
-    if (host.isEmpty) {
-      setState(() => _error = 'Enter the printer\'s IP address');
+    // "http://192.168.1.5:7125/" pasted from a browser works too.
+    final a = parseAddress(_host.text, _port.text);
+    if (a.error != null) {
+      setState(() => _error = a.error);
       return;
     }
+    final host = a.host;
     final code = _relay.text.trim();
     if (code.isNotEmpty) {
       try {
@@ -1322,7 +1373,7 @@ class _PrinterDialogState extends State<PrinterDialog> {
       Printer(
         name: opt(_name) ?? host,
         host: host,
-        port: int.tryParse(_port.text) ?? 7125,
+        port: a.port,
         apiKey: opt(_key),
         cameraUrl: opt(_cam),
         relayCode: opt(_relay),
@@ -1428,7 +1479,10 @@ class StreamGroupLite {
   static Stream<void> merge(List<Stream<Object?>> streams) {
     late StreamController<void> c;
     final subs = <StreamSubscription<Object?>>[];
-    c = StreamController<void>(
+    // Broadcast, so the sources are let go once the last listener leaves
+    // (asBroadcastStream on top never cancelled them: one more set of
+    // listeners every time the printer list changed).
+    c = StreamController<void>.broadcast(
       onListen: () {
         for (final s in streams) {
           subs.add(s.listen((_) => c.add(null)));
@@ -1438,6 +1492,7 @@ class StreamGroupLite {
         for (final s in subs) {
           await s.cancel();
         }
+        subs.clear();
       },
     );
     return c.stream;

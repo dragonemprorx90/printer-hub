@@ -292,7 +292,7 @@ void showAllNotes(BuildContext context) => Navigator.push(
 Future<void> showWelcome(BuildContext context) => _welcome(context);
 
 const _tips = [
-  (Icons.add_circle_outline_rounded, 'Add a printer', 'Tap + and enter its IP. Printers on your network are found for you.'),
+  (Icons.add_circle_outline_rounded, 'Add a printer', 'Tap Find printers to scan your network, or Add by IP to type its address.'),
   (Icons.public_rounded, 'From anywhere', 'Run the home bridge on a NAS or Pi and paste its remote access code (or scan its QR).'),
   (Icons.notifications_active_outlined, 'Alerts with the app closed', 'The bridge sends finished / failed / paused alerts, with a picture, to the free ntfy app.'),
   (Icons.rule_rounded, 'Rules', 'Tools → Rules: e.g. "print finishes → light off", or a nightly filament dry.'),

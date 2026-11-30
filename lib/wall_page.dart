@@ -101,8 +101,9 @@ class _WallPageState extends State<WallPage> {
     return Scaffold(
       appBar: AppBar(
         title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('Wall · ${fmtTime(DateTime.now())}'),
-          Text(fleetSummary([for (final p in widget.printers) clientFor(p).status]), style: T.caption.copyWith(color: C.muted)),
+          Text('Wall · ${fmtTime(DateTime.now())}', maxLines: 1, overflow: TextOverflow.ellipsis),
+          Text(fleetSummary([for (final p in widget.printers) clientFor(p).status]),
+              maxLines: 1, overflow: TextOverflow.ellipsis, style: T.caption.copyWith(color: C.muted)),
         ]),
         actions: [
           IconButton(
@@ -158,7 +159,20 @@ class _WallPageState extends State<WallPage> {
       body: LayoutBuilder(builder: (context, c) {
         final cols = _cols > 0 ? _cols : (c.maxWidth / 520).floor().clamp(1, 4);
         final order = _order;
-        if (order.isEmpty) return const StateView.empty(Icons.filter_alt_off_outlined, 'No printer is busy right now.');
+        if (order.isEmpty) {
+          // Say which filter emptied the wall, and offer to turn it off.
+          return StateView.empty(
+            Icons.filter_alt_off_outlined,
+            widget.printers.isEmpty
+                ? 'No printers yet. Add one on the home screen.'
+                : _busyOnly
+                    ? 'No printer is busy right now.'
+                    : 'Every printer is hidden by a filter (offline or group).',
+            action: _busyOnly
+                ? TextButton(onPressed: () => setState(() => settings.setFlag('wallBusyOnly', false)), child: const Text('Show every printer'))
+                : null,
+          );
+        }
         if (_cycle) {
           final p = order[_at % order.length];
           return Padding(
@@ -168,12 +182,14 @@ class _WallPageState extends State<WallPage> {
             ),
           );
         }
+        // Room for a 16:9 picture plus the status lines below it, at any width.
+        final tileW = (c.maxWidth - 32 - (cols - 1) * 16) / cols;
         return GridView.count(
           padding: const EdgeInsets.all(16),
           crossAxisCount: cols,
           mainAxisSpacing: 16,
           crossAxisSpacing: 16,
-          childAspectRatio: 16 / 12.5,
+          childAspectRatio: wallTileAspect(tileW),
           children: [
             for (final p in order) _WallTile(key: ValueKey(p.key), printer: p),
           ],
@@ -182,6 +198,11 @@ class _WallPageState extends State<WallPage> {
     );
   }
 }
+
+/// Width / height of a wall tile [width] wide: a 16:9 picture plus about
+/// 165 px of name, temperatures, note, file and progress (the old fixed
+/// 16:12.5 left too little room on phones and overflowed).
+double wallTileAspect(double width) => width <= 0 ? 1 : width / (width * 9 / 16 + 165);
 
 class _WallTile extends StatelessWidget {
   final Printer printer;
@@ -230,13 +251,20 @@ class _WallTile extends StatelessWidget {
                           size: 18, color: s.led! ? C.warn : C.muted),
                       onPressed: () => run(context, () => client.setLed(!s.led!)),
                     ),
-                  const Spacer(),
+                  const SizedBox(width: 8),
                   if (active)
-                    Text(
-                      '${(s.progress * 100).toStringAsFixed(0)}% · ${fmtDuration(s.eta)} left'
-                      '${s.eta == null ? '' : ' · done ${fmtTime(DateTime.now().add(Duration(seconds: s.eta!.round())))}'}',
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
+                    Expanded(
+                      child: Text(
+                        '${(s.progress * 100).toStringAsFixed(0)}% · ${fmtDuration(s.eta)} left'
+                        '${s.eta == null ? '' : ' · done ${fmtTime(DateTime.now().add(Duration(seconds: s.eta!.round())))}'}',
+                        textAlign: TextAlign.end,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    )
+                  else
+                    const Spacer(),
                 ]),
                 if (settings.text('pinNote.${printer.key}') case final pin when pin.isNotEmpty)
                   Align(
