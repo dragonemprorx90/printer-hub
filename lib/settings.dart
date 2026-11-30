@@ -36,6 +36,7 @@ class AppSettings extends ChangeNotifier {
   static const lookKeys = [
     'theme', 'accent', 'highContrast', 'fahrenheit', 'twelveHour', 'textScale', 'splitView', 'openTab', 'reduceMotion',
     'wallSort', 'wallBusyOnly', 'wallCols', 'hideOffline', 'listSort', 'filesGrid', 'wallCycle', 'bigButtons', 'boldText', 'filamentGramsUnit', 'compactCards',
+    'awakePrinting',
   ];
 
   /// Puts the look and layout back to how a new install starts. Printers,
@@ -58,41 +59,70 @@ class AppSettings extends ChangeNotifier {
   };
 
   /// 'dark', 'light' or 'system'.
-  String get theme => _p.getString('theme') ?? 'dark';
+  String get theme => const {'dark', 'light', 'system'}.contains(text('theme')) ? text('theme') : 'dark';
   set theme(String v) => _write(() => _p.setString('theme', v));
 
-  String get accent => _p.getString('accent') ?? 'Mint';
+  String get accent => text('accent', 'Mint');
   set accent(String v) => _write(() => _p.setString('accent', v));
 
   List<int> presets(String heater) {
     final s = _p.getStringList('presets.$heater');
     if (s == null) return _presetDefaults[heater] ?? const [0];
-    return [for (final v in s) ?int.tryParse(v)];
+    // Hand-edited or restored lists: drop junk, negatives and repeats.
+    final out = <int>[];
+    for (final v in s) {
+      final n = int.tryParse(v.trim());
+      if (n != null && n >= 0 && n <= presetMax(heater) && !out.contains(n)) out.add(n);
+    }
+    return out.isEmpty ? (_presetDefaults[heater] ?? const [0]) : out;
   }
+
+  /// Highest temperature a preset may hold for [heater].
+  static int presetMax(String heater) => switch (heater) { 'bed' => 150, 'chamber' => 80, _ => 350 };
 
   void setPresets(String heater, List<int> values) => _write(() =>
       _p.setStringList('presets.$heater', [for (final v in values) '$v']));
 
-  double number(String key, double fallback) => _p.getDouble(key) ?? fallback;
+  /// A stored number. Whole numbers from a backup file are stored as ints,
+  /// so read any num (getDouble would throw on them).
+  double number(String key, double fallback) {
+    final v = _p.get(key);
+    return v is num && v.isFinite ? v.toDouble() : fallback;
+  }
+
+  /// Forgets a stored value, so its default applies again.
+  void remove(String key) => _write(() => _p.remove(key));
+  bool has(String key) => _p.containsKey(key);
 
   /// Filament price per kg for a material (Settings → Cost estimate), or the general one.
   double pricePerKg(String? material) {
     final m = (material ?? '').toUpperCase();
     for (final k in const ['PETG', 'PLA', 'ABS', 'ASA', 'TPU', 'PA', 'PC']) {
-      if (m.contains(k) && _p.getDouble('price.$k') != null) return _p.getDouble('price.$k')!;
+      if (m.contains(k) && _p.get('price.$k') is num) return number('price.$k', 20);
     }
     return number('filamentPrice', 20);
   }
   void setNumber(String key, double v) => _write(() => _p.setDouble(key, v));
 
-  bool flag(String key, [bool fallback = true]) => _p.getBool(key) ?? fallback;
+  bool flag(String key, [bool fallback = true]) {
+    final v = _p.get(key);
+    return v is bool ? v : fallback;
+  }
   void setFlag(String key, bool v) => _write(() => _p.setBool(key, v));
 
-  String text(String key, [String fallback = '']) =>
-      _p.getString(key) ?? fallback;
+  String text(String key, [String fallback = '']) {
+    final v = _p.get(key);
+    return v is String ? v : fallback;
+  }
   void setText(String key, String v) => _write(() => _p.setString(key, v));
 
-  List<String> strings(String key) => _p.getStringList(key) ?? const [];
+  List<String> strings(String key) {
+    try {
+      return _p.getStringList(key) ?? const [];
+    } catch (_) {
+      return const []; // stored as another type by an old backup
+    }
+  }
   void setStrings(String key, List<String> v) =>
       _write(() => _p.setStringList(key, v));
 
@@ -105,10 +135,17 @@ class AppSettings extends ChangeNotifier {
     setStrings('fav.$scope', f.toList());
   }
 
-  List<Map<String, dynamic>> jsonList(String key) => [
-        for (final e in jsonDecode(_p.getString(key) ?? '[]') as List)
-          Map<String, dynamic>.from(e as Map),
-      ];
+  /// A stored JSON list of objects; a corrupt value reads as empty (and
+  /// entries that aren't objects are skipped) instead of breaking a page.
+  List<Map<String, dynamic>> jsonList(String key) {
+    try {
+      final v = jsonDecode(text(key, '[]'));
+      if (v is! List) return [];
+      return [for (final e in v) if (e is Map) Map<String, dynamic>.from(e)];
+    } catch (_) {
+      return [];
+    }
+  }
   void setJsonList(String key, List<Map<String, dynamic>> v) =>
       _write(() => _p.setString(key, jsonEncode(v)));
 
