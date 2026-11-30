@@ -1056,7 +1056,7 @@ class _NumberDialogState extends State<_NumberDialog> {
               Wrap(spacing: 8, runSpacing: 8, children: [
                 for (final p in widget.presets)
                   ActionChip(
-                    label: Text(p == 0 && widget.unit.contains('°') ? 'Off' : '$p${widget.unit}'),
+                    label: Text(p == 0 ? 'Off' : '$p${widget.unit}'),
                     onPressed: () => Navigator.pop(context, p),
                   ),
               ]),
