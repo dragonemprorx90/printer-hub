@@ -1,9 +1,12 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:printer_hub/core_help_page.dart';
 import 'package:printer_hub/console_page.dart';
 import 'package:printer_hub/core_config_options.dart';
 import 'package:printer_hub/core_config_ref.dart';
 import 'package:printer_hub/core_errors.dart';
 import 'package:printer_hub/core_glossary.dart';
+import 'package:printer_hub/core_guides.dart';
 import 'package:printer_hub/core_materials.dart';
 import 'package:printer_hub/core_tips.dart';
 import 'package:printer_hub/core_troubleshoot.dart';
@@ -182,6 +185,29 @@ void main() {
 }
 
 void contentTests() {
+  testWidgets('Help page: every tab renders at phone width and search narrows it', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    await settings.load();
+    t.view.physicalSize = const Size(360 * 3, 740 * 3);
+    t.view.devicePixelRatio = 3;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(const MaterialApp(home: HelpPage()));
+    await t.pumpAndSettle();
+    for (final tab in ['Guides', 'Materials', 'Glossary', 'Errors', 'Config', 'Tips', 'Print problems']) {
+      await t.ensureVisible(find.text(tab));
+      await t.pumpAndSettle();
+      await t.tap(find.text(tab));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull, reason: tab);
+    }
+    await t.enterText(find.byType(TextField), 'warping');
+    await t.pumpAndSettle();
+    expect(find.textContaining('Corners lift'), findsWidgets);
+    await t.enterText(find.byType(TextField), 'zzzzqqq');
+    await t.pumpAndSettle();
+    expect(find.text('Clear search'), findsWidgets);
+  });
+
   group('help content', () {
     test('materials: unique, sane ranges, lookups', () {
       final names = [for (final m in materials) m.name.toUpperCase()];
@@ -233,6 +259,13 @@ void contentTests() {
         expect(o.option, o.option.toLowerCase());
       }
       expect(searchConfigOptions('rotation').length, greaterThanOrEqualTo(2));
+      final titles = [for (final h in howTos) h.title];
+      expect(titles.toSet().length, titles.length);
+      expect(howTos.length, greaterThanOrEqualTo(30));
+      for (final h in howTos) {
+        expect(h.steps.length, greaterThanOrEqualTo(3), reason: h.title);
+      }
+      expect(searchHowTos('PID').length, 2);
       expect(tips.toSet().length, tips.length);
       expect(tips.length, greaterThanOrEqualTo(90));
       for (final t in tips) {

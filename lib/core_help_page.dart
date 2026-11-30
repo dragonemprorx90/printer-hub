@@ -6,6 +6,7 @@ import 'core_config_options.dart';
 import 'core_config_ref.dart';
 import 'core_errors.dart';
 import 'core_glossary.dart';
+import 'core_guides.dart';
 import 'core_materials.dart';
 import 'core_tips.dart';
 import 'core_troubleshoot.dart';
@@ -13,7 +14,7 @@ import 'moonraker.dart';
 import 'ui.dart';
 
 /// The Help page's tabs, in order; [HelpPage.initialTab] takes one of these.
-enum HelpTab { problems, materials, glossary, errors, config, tips }
+enum HelpTab { problems, guides, materials, glossary, errors, config, tips }
 
 /// Searchable help: print problems, a filament guide, a glossary, error
 /// explanations, config sections and tips. Opened from Settings, the
@@ -63,6 +64,7 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
           tabAlignment: TabAlignment.start,
           tabs: const [
             Tab(text: 'Print problems'),
+            Tab(text: 'Guides'),
             Tab(text: 'Materials'),
             Tab(text: 'Glossary'),
             Tab(text: 'Errors'),
@@ -93,6 +95,7 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
             Expanded(
               child: TabBarView(controller: _tabs, children: [
                 _problems(),
+                _guides(),
                 _materials(),
                 _list([for (final t in searchGlossary(q)) (t.term, t.meaning)], Icons.menu_book_outlined),
                 _list([
@@ -194,6 +197,42 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
                   ),
               ]),
       ),
+    ]);
+  }
+
+  Widget _guides() {
+    final rows = searchHowTos(q);
+    if (rows.isEmpty) return _empty();
+    return ListView(padding: const EdgeInsets.fromLTRB(8, 4, 8, 24), children: [
+      for (final h in rows)
+        ExpansionTile(
+          leading: Icon(Icons.checklist_rounded, color: C.muted),
+          title: Text(h.title),
+          subtitle: Text('${h.area} · ${h.steps.length} steps', style: T.caption.copyWith(color: C.muted)),
+          childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          expandedCrossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final (i, step) in h.steps.indexed)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  SizedBox(width: 24, child: Text('${i + 1}.', style: T.small.copyWith(color: C.muted))),
+                  Expanded(child: SelectableText(step)),
+                ]),
+              ),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: [h.title, for (final (i, x) in h.steps.indexed) '${i + 1}. $x'].join('\n')));
+                  toast(context, 'Steps copied');
+                },
+                icon: const Icon(Icons.copy_rounded, size: 16),
+                label: const Text('Copy steps'),
+              ),
+            ),
+          ],
+        ),
     ]);
   }
 
