@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'console_page.dart' show showCommandReference;
+import 'core_config_options.dart';
 import 'core_config_ref.dart';
 import 'core_errors.dart';
 import 'core_glossary.dart';
@@ -101,6 +102,8 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
                 _list([
                   for (final s in configSections)
                     if (_has(q, [s.name, s.summary, s.file])) ('[${s.name}]  ·  ${s.file}', s.summary),
+                  // Then single settings, shown as section: option.
+                  for (final o in searchConfigOptions(q)) ('[${o.section}] ${o.option}', o.meaning),
                 ], Icons.settings_suggest_outlined, monoTitle: true),
                 _list([
                   for (final t in tips)

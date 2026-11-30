@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:printer_hub/console_page.dart';
+import 'package:printer_hub/core_config_options.dart';
 import 'package:printer_hub/core_config_ref.dart';
 import 'package:printer_hub/core_errors.dart';
 import 'package:printer_hub/core_glossary.dart';
@@ -80,6 +81,11 @@ void main() {
       expect(explainError("Can't home while a print is running or paused")!.title, 'Locked during a print');
       expect(explainError('Connection refused')!.title, 'Connection refused');
       expect(explainError('Request timed out'), isNotNull);
+      expect(explainError('SocketException: Operation not permitted')!.title, contains('Local network'));
+      expect(explainError('!! SD busy')!.title, contains('print'));
+      expect(explainError('HTTP 404 from printer')!.title, 'Not found');
+      expect(explainError('Move out of range: 400.000 10.000 5.000')!.title, contains('build volume'),
+          reason: 'a 400 in a position is not an HTTP 400');
       expect(explainError('all good'), isNull);
       expect(explainError(''), isNull);
     });
@@ -219,6 +225,14 @@ void contentTests() {
       expect(sectionFor('[gcode_macro PRINT_START]')!.name, 'gcode_macro');
       expect(sectionFor('[extruder1]')!.name, 'extruder');
       expect(sectionFor('# comment'), isNull);
+      final opts = [for (final o in configOptions) '${o.section}.${o.option}'];
+      expect(opts.toSet().length, opts.length);
+      expect(configOptions.length, greaterThanOrEqualTo(150));
+      for (final o in configOptions) {
+        expect(secs, contains(o.section), reason: o.option);
+        expect(o.option, o.option.toLowerCase());
+      }
+      expect(searchConfigOptions('rotation').length, greaterThanOrEqualTo(2));
       expect(tips.toSet().length, tips.length);
       expect(tips.length, greaterThanOrEqualTo(90));
       for (final t in tips) {
