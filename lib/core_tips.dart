@@ -189,6 +189,27 @@ const tips = <String>[
   'Check the material warning when starting a print; it catches the wrong filament.',
   'The printer page\'s "Done at" time already allows for this printer\'s real speed.',
   'If the estimate is always off, match the slicer\'s machine limits to the printer.',
+  // Finishing and tools
+  'A 0.1 mm feeler gauge gives a more repeatable Z offset than paper.',
+  'Measure test prints with calipers to check flow and shrinkage.',
+  'Clear a partial clog from below with a fine needle while the nozzle is hot.',
+  'Clean the outside of a warm nozzle with a brass brush.',
+  'Nylon holds well on a garolite (G10) sheet.',
+  'Painter\'s tape helps PLA stick to a glass bed.',
+  'Sand prints wet, going finer each time, for a smooth finish.',
+  'Use a filler primer before painting to hide layer lines.',
+  'ABS can be smoothed with acetone vapour; do it outdoors.',
+  'Brush on epoxy for a glossy, tougher surface.',
+  'Let big parts cool slowly to reduce warping and cracks.',
+  'Print a calibration cube to check X, Y and Z sizes.',
+  'Print an overhang test to see how far your cooling can go.',
+  'A tolerance test shows how tight parts can fit on your printer.',
+  'Keep the printer\'s fans clean; dust lowers cooling.',
+  'Check the bed screws after moving the printer.',
+  'Label the printer with its nozzle size after a change.',
+  'Keep paper, cloth and other things that burn away from the hotend.',
+  'A switched power strip turns the printer and its lights off together.',
+  'Benchy is a quick all-round test after big changes.',
 ];
 
 /// A tip that changes once a day (the same all day).

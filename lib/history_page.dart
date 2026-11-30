@@ -95,6 +95,20 @@ void sortJobs(List<PrintJob> jobs, String by) {
   jobs.sort(c);
 }
 
+/// The weekday with the most prints started, or null with fewer than 5 prints.
+String? busiestDay(List<PrintJob> jobs) {
+  if (jobs.length < 5) return null;
+  final n = List<int>.filled(7, 0);
+  for (final j in jobs) {
+    n[j.start.weekday - 1]++;
+  }
+  var best = 0;
+  for (var i = 1; i < 7; i++) {
+    if (n[i] > n[best]) best = i;
+  }
+  return const ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'][best];
+}
+
 /// Ended badly: anything but completed, cancelled or still running
 /// (error, klippy_shutdown, klippy_disconnected, interrupted, server_exit).
 bool endedBadly(PrintJob j) => !const {'completed', 'cancelled', 'in_progress'}.contains(j.status);
@@ -457,6 +471,10 @@ class _StatsPanel extends StatelessWidget {
           StatTile(label: 'Most used', value: '${top.$1} (${top.$3})'),
         if (hours > 0) StatTile(label: 'Per print hour', value: money(cost / (hours / 3600))),
         StatTile(label: 'Longest', value: fmtDuration(totals?.longest)),
+        if (jobs.isNotEmpty) StatTile(label: 'Average print', value: fmtDuration(hours / jobs.length)),
+        if (jobs.where((j) => endedBadly(j) && DateTime.now().difference(j.start).inDays < 30).length case final n when n > 0)
+          StatTile(label: 'Failed (30 days)', value: '$n'),
+        if (busiestDay(jobs) case final d?) StatTile(label: 'Busiest day', value: d),
        ]),
        const SizedBox(height: 18),
        Text('Filament per week (g)', style: TextStyle(color: C.muted, fontSize: 12)),

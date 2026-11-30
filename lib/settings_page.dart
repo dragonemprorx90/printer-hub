@@ -78,7 +78,8 @@ class _SettingsPageState extends State<SettingsPage> {
     ('Bed has cooled alert', 'Notifications'), ('Print started / 25% 50% 75%', 'Notifications'),
     ('Nozzle temperature alert', 'Notifications'),
     ('Help: print problems, materials, glossary, errors', 'About'), ('Filament temperatures guide', 'About'),
-    ('Klipper error explanations', 'About'), ('Reset alerts to defaults', 'Notifications'), ('Tip of the day', 'Appearance'), ('printer.cfg sections', 'About'), ('Tips', 'About'),
+    ('Klipper error explanations', 'About'), ('Step-by-step guides (PID, Z offset, input shaper…)', 'About'),
+    ('printer.cfg settings explained', 'About'), ('Glossary of 3D printing terms', 'About'), ('Copy version', 'About'), ('Reset alerts to defaults', 'Notifications'), ('Tip of the day', 'Appearance'), ('printer.cfg sections', 'About'), ('Tips', 'About'),
   ];
 
   Future<void> _find() async {

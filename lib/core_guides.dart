@@ -285,4 +285,32 @@ const howTos = <HowTo>[
     'Or turn it on for every print in Settings, Appearance.',
     'The Wall has its own switch for a spare tablet or TV.',
   ]),
+  HowTo('Replace a PTFE tube', 'Maintenance', [
+    'Heat the nozzle and unload the filament.',
+    'Press the coupling collar and pull the old tube out.',
+    'Cut the new tube square and to the same length.',
+    'Push it fully home, hold the collar clip in place, and reload.',
+  ]),
+  HowTo('Read a bed mesh', 'Calibration', [
+    'Open the mesh view (or run BED_MESH_OUTPUT).',
+    'The range (highest minus lowest point) is what matters; under about 0.2 mm is fine for a mesh to correct.',
+    'One corner much higher or lower: level the screws first.',
+    'A bowl or dome shape is normal for heated beds.',
+  ]),
+  HowTo('Move a printer to a new address', 'App', [
+    'Find its new IP (router, or Find printers).',
+    'On the home screen open the printer\'s ⋯ menu, Edit, and change the address.',
+    'Its colour, notes, groups and camera settings move with it.',
+  ]),
+  HowTo('Organise files with stars and tags', 'App', [
+    'Open a file and tap the star to make it a favourite.',
+    'Tap Tags to add words like gifts or spare parts.',
+    'Search #gifts, or tap a tag on a file, to list every file with it.',
+  ]),
+  HowTo('Clean a dirty probe', 'Maintenance', [
+    'Turn the printer off and let the toolhead cool.',
+    'Wipe the probe tip and the nozzle with a soft cloth.',
+    'Check the probe is tight in its mount.',
+    'Test with PROBE_ACCURACY afterwards.',
+  ]),
 ];

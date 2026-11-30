@@ -138,7 +138,13 @@ class _PrinterPageState extends State<PrinterPage> {
             builder: (_, snap) {
               final st = snap.data!;
               final busy = st.online && (st.state == 'printing' || st.state == 'paused');
-              return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              // Long-press the title to copy the printer's address.
+              return GestureDetector(
+                onLongPress: () {
+                  Clipboard.setData(ClipboardData(text: '${widget.printer.host}:${widget.printer.port}'));
+                  toast(context, 'Address copied');
+                },
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Row(children: [
                   // The colour you gave this printer, so you know which one you're on.
                   Container(
@@ -158,7 +164,7 @@ class _PrinterPageState extends State<PrinterPage> {
                         ? '${(st.progress * 100).round()}%${st.eta == null ? '' : ' · done ${fmtTime(DateTime.now().add(Duration(seconds: st.eta!.round())))}'}'
                         : widget.printer.host,
                     style: T.caption.copyWith(color: C.muted, fontWeight: FontWeight.w400)),
-              ]);
+              ]));
             },
           ),
           actions: [
@@ -749,6 +755,11 @@ class _JobPanel extends StatelessWidget {
                       : fmtTime(DateTime.now().add(Duration(seconds: eta.round()))),
                 ),
                 StatTile(label: 'Layer', value: layers),
+                if (active && s.currentLayer != null && (s.totalLayers ?? 0) > s.currentLayer!)
+                  StatTile(label: 'Layers left', value: '${s.totalLayers! - s.currentLayer!}'),
+                // What the file still needs, from the slicer's total.
+                if (active && s.jobMeta['filament_total'] is num && (s.jobMeta['filament_total'] as num) > s.filamentUsed)
+                  StatTile(label: 'Filament to go', value: fmtFilament((s.jobMeta['filament_total'] as num) - s.filamentUsed)),
                 StatTile(label: 'Filament', value: '${fmtFilament(s.filamentUsed)} · ${gramsFromMm(s.filamentUsed).round()} g'),
                 if (paceVsSlicer(s.printDuration, s.fileProgress, (s.jobMeta['estimated_time'] as num?)?.toDouble())
                     case final p? when active)

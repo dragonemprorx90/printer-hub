@@ -6,7 +6,7 @@ import 'package:printer_hub/wall_page.dart' show wallTileAspect;
 import 'package:printer_hub/screen_page.dart' show pngSize;
 import 'dart:convert';
 import 'dart:typed_data';
-import 'package:printer_hub/history_page.dart' show historyCsv, historyJson, endedBadly, sortJobs, historySorts;
+import 'package:printer_hub/history_page.dart' show historyCsv, historyJson, busiestDay, endedBadly, sortJobs, historySorts;
 import 'package:printer_hub/moonraker.dart';
 import 'package:printer_hub/settings.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -171,6 +171,12 @@ void main() {
     expect(out.single['duration_s'], 62);
     expect(out.single['material'], 'PLA');
     expect(out.single['started'], startsWith('2026-02-03'));
+  });
+
+  test('busiest weekday needs five prints', () {
+    PrintJob on(int day) => PrintJob('f', 'completed', DateTime(2026, 6, day), 1, 1, true); // June 2026: the 1st is a Monday
+    expect(busiestDay([on(1), on(2)]), isNull);
+    expect(busiestDay([on(1), on(2), on(9), on(16), on(3)]), 'Tuesday');
   });
 }
 

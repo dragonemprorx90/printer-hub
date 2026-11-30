@@ -331,8 +331,15 @@ class _ControlTabState extends State<ControlTab> {
             child: Text('Z offset',
                 style: TextStyle(fontWeight: FontWeight.w700)),
           ),
-          Text('${z >= 0 ? '+' : ''}${z.toStringAsFixed(3)} mm',
+          // Tap to copy (for notes or printer.cfg).
+          InkWell(
+            onTap: () {
+              Clipboard.setData(ClipboardData(text: z.toStringAsFixed(3)));
+              toast(context, 'Z offset copied');
+            },
+            child: Text('${z >= 0 ? '+' : ''}${z.toStringAsFixed(3)} mm',
               style: mono.copyWith(fontWeight: FontWeight.w700)),
+          ),
         ]),
         const SizedBox(height: 4),
         Text('Nudge the nozzle while the first layer goes down. Resets on restart.',
@@ -356,7 +363,13 @@ class _ControlTabState extends State<ControlTab> {
             child: Text('Pressure advance',
                 style: TextStyle(fontWeight: FontWeight.w700)),
           ),
-          Text(pa == 0 ? 'off' : pa.toStringAsFixed(4), style: mono.copyWith(fontWeight: FontWeight.w700)),
+          InkWell(
+            onTap: () {
+              Clipboard.setData(ClipboardData(text: pa.toStringAsFixed(4)));
+              toast(context, 'Pressure advance copied');
+            },
+            child: Text(pa == 0 ? 'off' : pa.toStringAsFixed(4), style: mono.copyWith(fontWeight: FontWeight.w700)),
+          ),
         ]),
         const SizedBox(height: 10),
         Wrap(spacing: 8, runSpacing: 8, children: [

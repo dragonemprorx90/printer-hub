@@ -1278,7 +1278,8 @@ class _DiscoverySheetState extends State<_DiscoverySheet> {
             const SizedBox(height: 4),
             Text(
               _done
-                  ? 'Finished. ${_found.isEmpty ? 'No printers answered.' : 'Tap Add to set one up.'}'
+                  ? 'Finished. ${_found.isEmpty ? 'No printers answered.' : _new.isEmpty ? 'Every printer found is already added.' : 'Tap Add to set one up.'}'
+                      '${_found.isNotEmpty && _new.length < _found.length && _new.isNotEmpty ? ' (${_found.length - _new.length} already added)' : ''}'
                   : 'Looking for Klipper printers (Moonraker, port 7125) on your network…',
               style: TextStyle(color: C.muted),
             ),
