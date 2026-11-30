@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:printer_hub/core_util.dart';
+import 'package:printer_hub/history_page.dart' show historyCsv, endedBadly;
 import 'package:printer_hub/moonraker.dart';
 import 'package:printer_hub/settings.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -84,5 +85,20 @@ void main() {
     expect(settings.text('tags.s.dir/a.gcode'), 'x, y');
     expect(settings.text('tags.s./a.gcode'), '');
     expect(settings.favourites('s'), {'dir/a.gcode'});
+  });
+
+  test('history CSV is spreadsheet-safe and "failed" covers every bad ending', () async {
+    SharedPreferences.setMockInitialValues({});
+    await settings.load();
+    final csv = historyCsv([PrintJob('=HYPERLINK("x").gcode', 'completed', DateTime(2026), 60, 100, true),
+      PrintJob('a\rb.gcode', 'error', DateTime(2026), 60, 100, true)]);
+    expect(csv, contains('"\'=HYPERLINK(""x"").gcode"'));
+    expect(csv, contains('"a\rb.gcode"'));
+    for (final s in ['error', 'klippy_shutdown', 'klippy_disconnected', 'interrupted', 'server_exit']) {
+      expect(endedBadly(PrintJob('f', s, DateTime(2026), 1, 1, true)), isTrue, reason: s);
+    }
+    for (final s in ['completed', 'cancelled', 'in_progress']) {
+      expect(endedBadly(PrintJob('f', s, DateTime(2026), 1, 1, true)), isFalse, reason: s);
+    }
   });
 }

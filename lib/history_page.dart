@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'charts.dart';
 import 'gcode.dart';
 import 'insights.dart';
+import 'core_help_page.dart';
 import 'moonraker.dart';
 import 'settings.dart';
 import 'ui.dart';
@@ -62,9 +63,15 @@ double? spoolPrice(List<Spool> spools) {
 String money(double v) => '${settings.text('currency', '\$')}${v.toStringAsFixed(2)}';
 
 String _csvCell(Object? v) {
-  final s = '${v ?? ''}';
-  return s.contains(RegExp('[",\n]')) ? '"${s.replaceAll('"', '""')}"' : s;
+  var s = '${v ?? ''}';
+  // A cell starting with = + - @ runs as a formula in spreadsheets.
+  if (v is String && s.startsWith(RegExp(r'[=+\-@]'))) s = "'$s";
+  return s.contains(RegExp('[",\r\n]')) ? '"${s.replaceAll('"', '""')}"' : s;
 }
+
+/// Ended badly: anything but completed, cancelled or still running
+/// (error, klippy_shutdown, klippy_disconnected, interrupted, server_exit).
+bool endedBadly(PrintJob j) => !const {'completed', 'cancelled', 'in_progress'}.contains(j.status);
 
 /// History as CSV (one row per job).
 String historyCsv(List<PrintJob> jobs) {
@@ -95,6 +102,9 @@ class HistoryTab extends StatefulWidget {
 }
 
 class _HistoryTabState extends State<HistoryTab> {
+  StreamSubscription<PrinterStatus>? _sub;
+  String? _lastState;
+  final _search = TextEditingController();
   List<PrintJob>? _jobs;
   HistoryTotals? _totals;
   String? _error;
@@ -109,9 +119,23 @@ class _HistoryTabState extends State<HistoryTab> {
     _jobs = widget.client.lastHistory?.$1;
     _totals = widget.client.lastHistory?.$2;
     _load();
+    // A print starting or ending shows up here without pulling to refresh.
+    _sub = widget.client.stream.listen((s) {
+      final was = _lastState;
+      _lastState = s.state;
+      if (was != null && was != s.state && const {'printing', 'complete', 'cancelled', 'error'}.contains(s.state)) _load();
+    });
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    _search.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
+    if (!mounted) return;
     setState(() => _error = null);
     try {
       final (jobs, totals) = await widget.client.historyAndTotals();
@@ -126,6 +150,15 @@ class _HistoryTabState extends State<HistoryTab> {
   }
 
   List<PrintJob>? _shown;
+
+  void _clearFilters() => setState(() {
+        _filter = 'all';
+        _days = 0;
+        _notesOnly = false;
+        _material = '';
+        _search.clear();
+        _query = '';
+      });
 
   Future<void> _export() async {
     final jobs = _shown ?? _jobs;
@@ -144,7 +177,8 @@ class _HistoryTabState extends State<HistoryTab> {
 
   @override
   Widget build(BuildContext context) {
-    if (_error != null) {
+    // With history already here, a failed refresh is a banner, not a blank page.
+    if (_error != null && _jobs == null) {
       return StateView.error(_error!, onRetry: _load);
     }
     final jobs = _jobs;
@@ -154,13 +188,27 @@ class _HistoryTabState extends State<HistoryTab> {
     final shown = filterJobs([
       for (final j in jobs)
         if (_filter == 'all' ||
-            (_filter == 'failed' ? (j.status == 'error' || j.status == 'klippy_shutdown') : j.status == _filter))
+            (_filter == 'failed' ? endedBadly(j) : j.status == _filter))
           j,
     ], text: _query, material: _material, from: _days == 0 ? null : DateTime.now().subtract(Duration(days: _days)))
         .where((j) => !_notesOnly ||
             settings.text('jobNote.${widget.client.host}:${widget.client.port}.${jobKey(j)}').isNotEmpty)
         .toList();
+    // Notes match the search too ("which print did I note 'warped' on?").
+    if (_query.trim().isNotEmpty) {
+      final q = _query.trim().toLowerCase();
+      final have = shown.toSet();
+      for (final j in jobs) {
+        if (!have.contains(j) &&
+            settings.text('jobNote.${widget.client.host}:${widget.client.port}.${jobKey(j)}').toLowerCase().contains(q) &&
+            (_filter == 'all' || (_filter == 'failed' ? endedBadly(j) : j.status == _filter))) {
+          shown.add(j);
+        }
+      }
+    }
     final materials = {for (final j in jobs) ?j.material}.toList()..sort();
+    // The chosen material is gone (jobs removed): don't keep filtering by it.
+    if (_material.isNotEmpty && !materials.contains(_material)) _material = '';
     _shown = shown; // Export CSV saves what the filters show
     return RefreshIndicator(
       onRefresh: _load,
@@ -169,15 +217,26 @@ class _HistoryTabState extends State<HistoryTab> {
           constraints: const BoxConstraints(maxWidth: 960),
           child: ListView.builder(
             padding: const EdgeInsets.all(16),
-            itemCount: shown.length + 1,
+            itemCount: shown.length + (shown.isEmpty ? 2 : 1),
             itemBuilder: (context, i) {
+              if (i > 0 && shown.isEmpty) {
+                return jobs.isEmpty
+                    ? const StateView.empty(Icons.history_rounded, 'No prints yet. Finished prints appear here.')
+                    : StateView.empty(Icons.filter_alt_off_rounded, 'No prints match the filters',
+                        action: TextButton(onPressed: _clearFilters, child: const Text('Clear filters')));
+              }
               if (i > 0) {
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 8),
-                  child: Reveal(index: i, child: _JobTile(job: shown[i - 1], client: widget.client)),
+                  child: Reveal(index: i, child: _JobTile(job: shown[i - 1], client: widget.client, onChanged: _load)),
                 );
               }
               return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                if (_error != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Hint('Couldn\'t refresh: ${cleanError(_error!)}. Showing the last history loaded.', color: C.ink(C.warn)),
+                  ),
                 _StatsPanel(jobs: jobs, totals: _totals, onExport: _export),
                 const SizedBox(height: 16),
                 LayoutBuilder(builder: (context, c) {
@@ -229,8 +288,21 @@ class _HistoryTabState extends State<HistoryTab> {
                 ]),
                 const SizedBox(height: 8),
                 TextField(
-                  decoration: const InputDecoration(
-                      isDense: true, hintText: 'Search prints', prefixIcon: Icon(Icons.search_rounded)),
+                  controller: _search,
+                  decoration: InputDecoration(
+                      isDense: true,
+                      hintText: 'Search prints, notes and materials',
+                      prefixIcon: const Icon(Icons.search_rounded),
+                      suffixIcon: _query.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: 'Clear search',
+                              icon: const Icon(Icons.close_rounded, size: 18),
+                              onPressed: () => setState(() {
+                                _search.clear();
+                                _query = '';
+                              }),
+                            )),
                   onChanged: (v) => setState(() => _query = v),
                 ),
                 if (shown.length != jobs.length)
@@ -259,9 +331,9 @@ class _StatsPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final done = jobs.where((j) => j.status == 'completed').length;
-    final finished = jobs.where((j) => j.status != 'in_progress').length;
-    final rate = finished == 0 ? '—' : '${(done * 100 / finished).round()}%';
+    // Same rule as Workshop (interrupted prints don't count either way).
+    final finished = jobs.where((j) => j.status != 'in_progress' && j.status != 'interrupted');
+    final rate = finished.isEmpty ? '—' : '${(successRate(jobs) * 100).round()}%';
     final filament = jobs.fold<double>(0, (a, j) => a + j.filament);
     final grams = filamentGrams(filament,
         diameter: settings.number('filamentDiameter', 1.75),
@@ -272,7 +344,7 @@ class _StatsPanel extends StatelessWidget {
       title: 'All time',
       icon: Icons.insights_rounded,
       trailing: TextButton.icon(
-        onPressed: onExport,
+        onPressed: jobs.isEmpty ? null : onExport,
         icon: const Icon(Icons.download_rounded, size: 18),
         label: const Text('Export CSV'),
       ),
@@ -382,14 +454,30 @@ class _MaterialsPanel extends StatelessWidget {
 class _JobTile extends StatelessWidget {
   final PrintJob job;
   final MoonrakerClient client;
-  const _JobTile({required this.job, required this.client});
+  final VoidCallback? onChanged;
+  const _JobTile({required this.job, required this.client, this.onChanged});
+
+  static final _opening = <String>{}; // a double tap opens one dialog, not two
 
   /// Pictures the home bridge took at the first layer and the end.
   Future<void> _pictures(BuildContext context) async {
-    final files = snapshotsFor(job, await client.snapshotFiles().catchError((_) => <String>[]));
-    final spools = job.spoolIds.isEmpty
-        ? <Spool>[]
-        : (await client.spools().catchError((_) => <Spool>[])).where((s) => job.spoolIds.contains(s.id)).toList();
+    final key = jobKey(job);
+    if (!_opening.add(key)) return;
+    // The pictures and spools load over the network: show that something is happening.
+    final messenger = ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(const SnackBar(content: Text('Opening…'), duration: Duration(seconds: 10)));
+    final List<String> files;
+    final List<Spool> spools;
+    try {
+      files = snapshotsFor(job, await client.snapshotFiles().catchError((_) => <String>[]));
+      spools = job.spoolIds.isEmpty
+          ? <Spool>[]
+          : (await client.spools().catchError((_) => <Spool>[])).where((s) => job.spoolIds.contains(s.id)).toList();
+    } finally {
+      _opening.remove(key);
+      messenger.hideCurrentSnackBar();
+    }
     if (!context.mounted) return;
     final price = spoolPrice(spools);
     final grams = filamentGrams(job.filament,
@@ -523,6 +611,12 @@ class _JobTile extends StatelessWidget {
               icon: const Icon(Icons.slideshow_rounded),
               label: const Text('Play'),
             ),
+          if (!jobOk(job) && job.status != 'in_progress')
+            TextButton.icon(
+              onPressed: () => HelpPage.open(ctx, client: client),
+              icon: const Icon(Icons.help_outline_rounded, size: 18),
+              label: const Text('What went wrong?'),
+            ),
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
         ],
       ),
@@ -530,8 +624,12 @@ class _JobTile extends StatelessWidget {
   }
 
   String? _reason(PrintJob j) {
-    final m = jsonDecode(settings.text('failReasons.${client.host}:${client.port}', '{}')) as Map;
-    return m[jobKey(j)] as String?;
+    try {
+      final m = jsonDecode(settings.text('failReasons.${client.host}:${client.port}', '{}'));
+      return m is Map ? m[jobKey(j)] as String? : null;
+    } catch (_) {
+      return null; // a damaged note shouldn't break the list
+    }
   }
 
   @override
@@ -589,7 +687,34 @@ class _JobTile extends StatelessWidget {
           ].join(' · '),
           style: TextStyle(color: C.muted, fontSize: 12),
         ),
-        trailing: job.exists
+        trailing: job.exists && MediaQuery.sizeOf(context).width < 480
+            ? PopupMenuButton<String>(
+                tooltip: 'Actions for $name',
+                onSelected: (v) async {
+                  if (v == 'queue') {
+                    run(context, () => client.enqueue(job.filename), done: 'Added to the queue');
+                  } else if (v == 'again') {
+                    if (await confirm(context, 'Print $name again?', action: 'Print') &&
+                        context.mounted && await preflight(context) && context.mounted) {
+                      run(context, () => client.startPrint(job.filename), done: 'Print started');
+                    }
+                  } else if (v == 'remove' && context.mounted) {
+                    if (await confirm(context, 'Remove $name from history?',
+                            message: 'Only the history entry goes; the file stays.', action: 'Remove', danger: true) &&
+                        context.mounted &&
+                        await run(context, () => client.deleteJob(job.id!), done: 'Removed from history')) {
+                      onChanged?.call();
+                    }
+                  }
+                },
+                itemBuilder: (_) => [
+                  const PopupMenuItem(value: 'again', child: Text('Print again')),
+                  const PopupMenuItem(value: 'queue', child: Text('Add to the queue')),
+                  if (job.id != null && job.status != 'in_progress')
+                    const PopupMenuItem(value: 'remove', child: Text('Remove from history')),
+                ],
+              )
+            : job.exists
             ? Row(mainAxisSize: MainAxisSize.min, children: [
                 if (job.id != null && job.status != 'in_progress')
                   IconButton(
@@ -601,7 +726,7 @@ class _JobTile extends StatelessWidget {
                           !context.mounted) {
                         return;
                       }
-                      await run(context, () => client.deleteJob(job.id!), done: 'Removed. Pull down to refresh.');
+                      if (await run(context, () => client.deleteJob(job.id!), done: 'Removed from history')) onChanged?.call();
                     },
                   ),
                 IconButton(
@@ -639,8 +764,13 @@ class _Slideshow extends StatefulWidget {
 
 class _SlideshowState extends State<_Slideshow> {
   final _pics = <int, Uint8List>{};
-  int _i = 0;
+  int _i = 0, _failed = 0;
+  bool _paused = false;
   Timer? _t;
+
+  /// Loaded pictures in order; one that failed is skipped, not waited for.
+  List<Uint8List> get _ready => [for (var i = 0; i < widget.files.length; i++) ?_pics[i]];
+  bool get _done => _pics.length + _failed >= widget.files.length;
 
   @override
   void initState() {
@@ -648,10 +778,12 @@ class _SlideshowState extends State<_Slideshow> {
     for (final (i, f) in widget.files.indexed) {
       widget.client.snapshotBytes(f).then((b) {
         if (mounted) setState(() => _pics[i] = b);
-      }).catchError((_) {});
+      }).catchError((_) {
+        if (mounted) setState(() => _failed++);
+      });
     }
     _t = Timer.periodic(const Duration(milliseconds: 700), (_) {
-      if (mounted && _pics.length == widget.files.length) setState(() => _i = (_i + 1) % widget.files.length);
+      if (mounted && _done && !_paused && _ready.isNotEmpty) setState(() => _i = (_i + 1) % _ready.length);
     });
   }
 
@@ -667,12 +799,30 @@ class _SlideshowState extends State<_Slideshow> {
         appBar: AppBar(
           backgroundColor: Colors.black,
           foregroundColor: Colors.white,
-          title: Text('${widget.title} · ${_i + 1}/${widget.files.length}'),
+          title: Text('${widget.title} · ${_ready.isEmpty ? 0 : _i % _ready.length + 1}/${_ready.length}'
+              '${_failed > 0 ? ' ($_failed couldn\'t load)' : ''}'),
+          actions: [
+            if (_done && _ready.length > 1)
+              IconButton(
+                tooltip: _paused ? 'Play' : 'Pause',
+                icon: Icon(_paused ? Icons.play_arrow_rounded : Icons.pause_rounded),
+                onPressed: () => setState(() => _paused = !_paused),
+              ),
+          ],
         ),
         body: Center(
-          child: _pics.length < widget.files.length
+          child: !_done
               ? Text('Loading ${_pics.length} of ${widget.files.length} pictures…', style: const TextStyle(color: Colors.white70))
-              : Image.memory(_pics[_i]!, gaplessPlayback: true, fit: BoxFit.contain),
+              : _ready.isEmpty
+                  ? const Text('None of the pictures could be loaded.', style: TextStyle(color: Colors.white70))
+                  : GestureDetector(
+                      // Tap to step through by hand.
+                      onTap: () => setState(() {
+                        _paused = true;
+                        _i = (_i + 1) % _ready.length;
+                      }),
+                      child: Image.memory(_ready[_i % _ready.length], gaplessPlayback: true, fit: BoxFit.contain),
+                    ),
         ),
       );
 }
