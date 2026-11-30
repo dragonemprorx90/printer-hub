@@ -271,6 +271,12 @@ const gcodeRef = <GcodeRef>[
   GcodeRef('TIMELAPSE_TAKE_FRAME', 'TIMELAPSE_TAKE_FRAME', 'Take a timelapse frame (moonraker-timelapse)', Risk.moves, true),
   GcodeRef('TIMELAPSE_RENDER', 'TIMELAPSE_RENDER', 'Render the timelapse video (moonraker-timelapse)', Risk.none, true),
   GcodeRef('LINE_PURGE', 'LINE_PURGE', 'KAMP adaptive purge line', Risk.moves, true),
+  GcodeRef('T0', 'T0', 'Switch to tool 0 (a macro on multi-tool printers)', Risk.moves, true),
+  GcodeRef('T1', 'T1', 'Switch to tool 1 (a macro on multi-tool printers)', Risk.moves, true),
+  GcodeRef('T2', 'T2', 'Switch to tool 2 (a macro on multi-tool printers)', Risk.moves, true),
+  GcodeRef('T3', 'T3', 'Switch to tool 3 (a macro on multi-tool printers)', Risk.moves, true),
+  GcodeRef('HEAT_SOAK', 'HEAT_SOAK', 'Heat the bed and wait so the chamber and frame warm up (a macro)', Risk.heats, true),
+  GcodeRef('SET_EXTRUDER_STEP_DISTANCE', 'SET_EXTRUDER_STEP_DISTANCE EXTRUDER= DISTANCE=', 'Old name for SET_EXTRUDER_ROTATION_DISTANCE (removed in newer Klipper)', Risk.config),
   GcodeRef('SMART_PARK', 'SMART_PARK', 'KAMP: park near the print area while heating', Risk.moves, true),
 ];
 
