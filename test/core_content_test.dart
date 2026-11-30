@@ -1,6 +1,13 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:printer_hub/console_page.dart';
+import 'package:printer_hub/core_config_ref.dart';
 import 'package:printer_hub/core_errors.dart';
+import 'package:printer_hub/core_glossary.dart';
+import 'package:printer_hub/core_materials.dart';
+import 'package:printer_hub/core_tips.dart';
+import 'package:printer_hub/core_troubleshoot.dart';
+import 'package:printer_hub/main.dart' show loadPrinters;
+import 'package:printer_hub/settings_page.dart' show rangeError, presetError, parsePresets;
 import 'package:printer_hub/core_gcode_ref.dart';
 import 'package:printer_hub/moonraker.dart';
 import 'package:printer_hub/settings.dart';
@@ -8,6 +15,7 @@ import 'package:printer_hub/ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  contentTests();
   group('command reference', () {
     test('entries are unique, filled in and not also Marlin-only', () {
       final cmds = [for (final r in gcodeRef) r.cmd];
@@ -163,6 +171,93 @@ void main() {
       expect(settings.strings('humidityLimit'), isEmpty);
       settings.remove('humidityLimit');
       expect(settings.has('humidityLimit'), isFalse);
+    });
+  });
+}
+
+void contentTests() {
+  group('help content', () {
+    test('materials: unique, sane ranges, lookups', () {
+      final names = [for (final m in materials) m.name.toUpperCase()];
+      expect(names.toSet().length, names.length);
+      expect(materials.length, greaterThanOrEqualTo(100));
+      for (final m in materials) {
+        expect(m.nozzleMin, lessThan(m.nozzleMax), reason: m.name);
+        expect(m.bedMin, lessThanOrEqualTo(m.bedMax), reason: m.name);
+        expect(m.nozzleMax, lessThanOrEqualTo(420), reason: m.name);
+        expect(m.nozzle, inInclusiveRange(m.nozzleMin, m.nozzleMax), reason: m.name);
+        expect(m.dryH, greaterThan(0));
+        expect(m.note, isNotEmpty);
+      }
+      expect(materialFor('PETG')!.name, 'PETG');
+      expect(materialFor('Generic PETG-CF')!.name, 'PETG-CF');
+      expect(materialFor('pla basic')!.name, 'PLA');
+      expect(materialFor('PLA+')!.name, 'PLA+');
+      expect(materialFor('Hyper PLA-CF')!.name, 'PLA-CF');
+      expect(materialFor(''), isNull);
+      expect(materialFor('Unobtainium'), isNull);
+      expect(searchMaterials('nylon').length, greaterThan(5));
+    });
+
+    test('glossary, problems, config sections and tips', () {
+      final terms = [for (final t in glossary) t.term.toLowerCase()];
+      expect(terms.toSet().length, terms.length);
+      expect(glossary.length, greaterThanOrEqualTo(220));
+      expect(searchGlossary('pressure').first.term, 'Pressure advance');
+      final syms = [for (final p in problems) p.symptom];
+      expect(syms.toSet().length, syms.length);
+      expect(problems.length, greaterThanOrEqualTo(80));
+      for (final p in problems) {
+        expect(problemAreas, contains(p.area), reason: p.symptom);
+      }
+      expect(searchProblems('', area: 'First layer').every((p) => p.area == 'First layer'), isTrue);
+      expect(searchProblems('stringing'), isNotEmpty);
+      final secs = [for (final c in configSections) c.name];
+      expect(secs.toSet().length, secs.length);
+      expect(configSections.length, greaterThanOrEqualTo(120));
+      expect(sectionFor('[stepper_z1]')!.name, 'stepper_z');
+      expect(sectionFor('[gcode_macro PRINT_START]')!.name, 'gcode_macro');
+      expect(sectionFor('[extruder1]')!.name, 'extruder');
+      expect(sectionFor('# comment'), isNull);
+      expect(tips.toSet().length, tips.length);
+      expect(tips.length, greaterThanOrEqualTo(90));
+      for (final t in tips) {
+        expect(t.length, lessThanOrEqualTo(140), reason: t);
+      }
+      expect(tipOfTheDay(DateTime(2026, 5, 1, 8)), tipOfTheDay(DateTime(2026, 5, 1, 23)));
+      expect(tipOfTheDay(DateTime(2026, 5, 1)), isNot(tipOfTheDay(DateTime(2026, 5, 2))));
+    });
+  });
+
+  group('settings fields', () {
+    test('range and preset validation', () {
+      expect(rangeError('1,75', min: 1, max: 3), isNull);
+      expect(rangeError('0', min: 1, max: 3), 'At least 1');
+      expect(rangeError('1e9', max: 3000), 'At most 3000');
+      expect(rangeError('', optional: true), isNull);
+      expect(rangeError(''), isNotNull);
+      expect(rangeError('Infinity'), 'Not a number');
+      expect(presetError('0, 200, 220', 350), isNull);
+      expect(presetError('200, 900', 350), contains('outside'));
+      expect(presetError('2x0', 350), contains('whole number'));
+      expect(presetError(' , ', 350), isNotNull);
+      expect(parsePresets('190, ,210'), [190, 210]);
+    });
+
+    test('a damaged saved printer is skipped and keys move with the address', () async {
+      SharedPreferences.setMockInitialValues({
+        'printers': ['{"name":"K2","host":"10.0.0.2","port":7125}', 'not json', '[1,2]'],
+        'printerColor.10.0.0.2:7125': 42,
+        'cam.turns.10.0.0.2': 1,
+        'group.10.0.0.9:7125': 'keep',
+      });
+      await settings.load();
+      expect(loadPrinters().single.name, 'K2');
+      await settings.movePrinterSettings('10.0.0.2:7125', '10.0.0.9:7125', oldHost: '10.0.0.2', newHost: '10.0.0.9');
+      expect(settings.printerColor('10.0.0.9:7125'), 42);
+      expect(settings.printerColor('10.0.0.2:7125'), isNull);
+      expect(settings.has('cam.turns.10.0.0.9'), isTrue);
+      expect(settings.text('group.10.0.0.9:7125'), 'keep');
     });
   });
 }

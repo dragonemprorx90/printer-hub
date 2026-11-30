@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/semantics.dart';
@@ -13,7 +15,8 @@ import 'settings.dart';
 final _plugin = FlutterLocalNotificationsPlugin();
 bool _ready = false;
 int _nextId = 1;
-final _watched = <String>{};
+/// One status subscription per watched printer, with the client it listens to.
+final _watched = <String, (MoonrakerClient, StreamSubscription<PrinterStatus>)>{};
 
 /// Native menu-bar item on macOS (see MainFlutterWindow.swift).
 const _statusBar = MethodChannel('printerhub/statusbar');
@@ -135,7 +138,11 @@ Set<String> milestones({required String state, int? layer, double? eta, required
 /// background on desktop). Push alerts with the app fully closed need a
 /// server-side relay; add one only if that becomes a real need.
 void watchPrinter(Printer p, MoonrakerClient c) {
-  if (!_watched.add(p.key)) return;
+  final had = _watched[p.key];
+  // Same client: already watching. A new client (the printer was edited):
+  // listen to that one instead, or alerts would stop.
+  if (had != null && identical(had.$1, c)) return;
+  had?.$2.cancel();
   String? last, milestoneFile;
   var failureAlerted = '', driftAlerted = '';
   String? lastDry; // DragonBreath mode, for "filament is dry"
@@ -144,10 +151,11 @@ void watchPrinter(Printer p, MoonrakerClient c) {
   DateTime? driftSince;
   var sent = <String>{};
   final humidityAlerted = <String, DateTime>{};
-  var remindersChecked = false;
-  c.stream.listen((s) {
-    if (s.online && !remindersChecked) {
-      remindersChecked = true;
+  String? remindersDay; // reminders run once a day, also in a long-running app
+  final sub = c.stream.listen((s) {
+    final today = DateTime.now().toIso8601String().substring(0, 10);
+    if (s.online && remindersDay != today) {
+      remindersDay = today;
       _dailyReminders(p, c);
     }
     if (s.online && s.state == 'printing' && s.eta != null) {
@@ -173,9 +181,11 @@ void watchPrinter(Printer p, MoonrakerClient c) {
       };
     }
     final voiceOver = WidgetsBinding.instance.platformDispatcher.accessibilityFeatures.accessibleNavigation;
-    if (state == 'printing' && (settings.flag('notifyQuarters', false) || voiceOver)) {
+    if (state == 'printing') {
       for (final q in const [25, 50, 75]) {
-        if (s.progress * 100 >= q && sent.add('q$q')) {
+        // Quarters passed are marked even with the option off, so turning it
+        // on mid-print doesn't send the old ones at once.
+        if (s.progress * 100 >= q && sent.add('q$q') && (settings.flag('notifyQuarters', false) || voiceOver)) {
           // VoiceOver users hear it while the app is open, even without the alert.
           // ignore: deprecated_member_use
           if (voiceOver) SemanticsService.announce('${p.name}: $q percent done', TextDirection.ltr);
@@ -205,13 +215,19 @@ void watchPrinter(Printer p, MoonrakerClient c) {
         HapticFeedback.heavyImpact();
         SystemSound.play(SystemSoundType.alert);
       }
-      if (state == 'printing' && last != 'paused' && settings.flag('notifyStart', false)) {
-        _say(p.key, '${p.name}: print started', file);
+      if (state == 'printing' && last != 'paused') {
+        // A new print (maybe the same file again): its alerts start fresh.
+        sent = {};
+        failureAlerted = '';
+        driftAlerted = '';
+        if (settings.flag('notifyStart', false)) _say(p.key, '${p.name}: print started', file);
       }
       // No Spoolman: take this print's filament off the on-device spool in use.
       if (state == 'complete' || state == 'cancelled' || state == 'error') _useLocalSpool(p.key, s.filamentUsed);
       if (state == 'complete' && settings.flag('notifyDone')) {
-        final cost = gramsFromMm(s.filamentUsed) / 1000 * settings.pricePerKg('${s.jobMeta['filament_type'] ?? ''}') +
+        final r = settings.number('filamentDiameter', 1.75) / 2;
+        final grams = math.pi * r * r * s.filamentUsed / 1000 * settings.number('filamentDensity', 1.24);
+        final cost = grams / 1000 * settings.pricePerKg('${s.jobMeta['filament_type'] ?? ''}') +
             s.printDuration / 3600 * settings.number('printerWatts', 350) / 1000 * settings.number('kwhPrice', 0.30);
         _say(p.key, '${p.name}: print finished',
             '$file · ${_short(s.printDuration)} · about ${settings.text('currency', r'$')}${cost.toStringAsFixed(2)}');
@@ -287,6 +303,18 @@ void watchPrinter(Printer p, MoonrakerClient c) {
     }
     _setBar(_barText.values.join('   '));
   });
+  _watched[p.key] = (c, sub);
+}
+
+/// Stops alerts for a removed printer and drops it from the Mac menu, the
+/// menu-bar text and Siri's "next to finish".
+void unwatchPrinter(String key) {
+  _watched.remove(key)?.$2.cancel();
+  final m = _menu.remove(key), n = _next.remove(key), b = _barText.remove(key);
+  if (m != null || n != null || b != null) {
+    _publishMenu();
+    _setBar(_barText.values.join('   '));
+  }
 }
 
 /// Local alerts, unless this printer is muted or it's quiet hours
@@ -306,7 +334,7 @@ void _useLocalSpool(String key, double mm) {
   final i = settings.number('localSpool.$key', -1).round();
   final l = settings.jsonList('localSpools');
   if (i < 0 || i >= l.length || mm <= 0) return;
-  final left = ((l[i]['grams'] as num).toDouble() - gramsFromMm(mm)).clamp(0, 1e9);
+  final left = (((l[i]['grams'] as num?)?.toDouble() ?? 0) - gramsFromMm(mm)).clamp(0, 1e9);
   l[i] = {...l[i], 'grams': left.round()};
   settings.setJsonList('localSpools', l);
 }
@@ -322,16 +350,17 @@ Future<void> _dailyReminders(Printer p, MoonrakerClient c) async {
     final due = dueTasks(settings.jsonList('maint.${p.key}'), hours);
     final low = [
       for (final part in settings.jsonList('parts.${p.key}'))
-        if ((part['n'] as int) <= (part['low'] as int? ?? 1)) '${part['name']}',
+        if (((part['n'] as num?)?.toInt() ?? 0) <= ((part['low'] as num?)?.toInt() ?? 1)) '${part['name']}',
     ];
     settings.setText(key, today);
-    if (due.isNotEmpty) notify('${p.name}: maintenance due', due.join(', '), printerKey: p.key);
-    if (low.isNotEmpty) notify('${p.name}: spare parts low', low.join(', '), printerKey: p.key);
+    // Through _say: muted printers and quiet hours apply to reminders too.
+    if (due.isNotEmpty) _say(p.key, '${p.name}: maintenance due', due.join(', '));
+    if (low.isNotEmpty) _say(p.key, '${p.name}: spare parts low', low.join(', '));
     // Spools under the shopping-list limit (Workshop → Filament).
     if (await c.hasSpoolman().catchError((_) => false)) {
       final limit = settings.number('shopLimit', 200);
       final few = [for (final sp in await c.spools()) if ((sp.remaining ?? 1e9) < limit) '${sp.material} ${sp.name}'.trim()];
-      if (few.isNotEmpty) notify('${p.name}: ${few.length} spool${few.length == 1 ? '' : 's'} running low', few.join(', '), printerKey: p.key);
+      if (few.isNotEmpty) _say(p.key, '${p.name}: ${few.length} spool${few.length == 1 ? '' : 's'} running low', few.join(', '));
     }
   } catch (_) {}
 }

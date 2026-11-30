@@ -90,6 +90,29 @@ class AppSettings extends ChangeNotifier {
     return v is num && v.isFinite ? v.toDouble() : fallback;
   }
 
+  /// A printer's address changed: settings stored under its old key
+  /// (`something.host:port`) and camera settings under its old host
+  /// (`cam.something.host`) move to the new ones. Values already set for
+  /// the new key are kept.
+  Future<void> movePrinterSettings(String oldKey, String newKey, {required String oldHost, required String newHost}) async {
+    for (final k in _p.getKeys().toList()) {
+      String? to;
+      if (k.endsWith('.$oldKey')) to = '${k.substring(0, k.length - oldKey.length)}$newKey';
+      if (to == null && oldHost != newHost && k.startsWith('cam.') && k.endsWith('.$oldHost')) {
+        to = '${k.substring(0, k.length - oldHost.length)}$newHost';
+      }
+      if (to == null || _p.containsKey(to)) continue;
+      final v = _p.get(k);
+      if (v is bool) await _p.setBool(to, v);
+      if (v is int) await _p.setInt(to, v);
+      if (v is double) await _p.setDouble(to, v);
+      if (v is String) await _p.setString(to, v);
+      if (v is List) await _p.setStringList(to, [for (final x in v) '$x']);
+      await _p.remove(k);
+    }
+    notifyListeners();
+  }
+
   /// Forgets a stored value, so its default applies again.
   void remove(String key) => _write(() => _p.remove(key));
   bool has(String key) => _p.containsKey(key);

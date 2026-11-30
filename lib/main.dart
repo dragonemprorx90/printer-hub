@@ -140,9 +140,20 @@ class PrinterListPage extends StatefulWidget {
 OrcaLink? orcaLink;
 
 class _PrinterListPageState extends State<PrinterListPage> {
-  late List<Printer> _printers = [
-    for (final s in settings.strings('printers')) Printer.fromJson(jsonDecode(s)),
-  ];
+  late List<Printer> _printers = loadPrinters();
+
+  /// After a settings backup is restored: read the printer list again and
+  /// watch the restored printers.
+  void _reloadPrinters() {
+    for (final p in _printers) {
+      dropClient(p);
+      unwatchPrinter(p.key);
+    }
+    setState(() => _printers = loadPrinters());
+    for (final p in _printers) {
+      watchPrinter(p, clientFor(p));
+    }
+  }
 
   static const _launch = MethodChannel('printerhub/launch');
 
@@ -163,7 +174,7 @@ class _PrinterListPageState extends State<PrinterListPage> {
       } else if (u.host == 'fleet') {
         Navigator.of(context).push(MaterialPageRoute(builder: (_) => FleetPage(printers: _printers)));
       } else if (u.host == 'settings') {
-        Navigator.of(context).push(MaterialPageRoute(builder: (_) => SettingsPage(printers: _printers, onImport: _import)));
+        Navigator.of(context).push(MaterialPageRoute(builder: (_) => SettingsPage(printers: _printers, onImport: _import, onRestore: _reloadPrinters)));
       } else if (u.host == 'printer' && u.pathSegments.isNotEmpty) {
         final name = u.pathSegments.first.toLowerCase();
         // printerhub://printer/NAME/files (or overview, control, tools, history, workshop)
@@ -347,10 +358,17 @@ class _PrinterListPageState extends State<PrinterListPage> {
       context: context,
       builder: (_) => PrinterDialog(initial: existing ?? prefill, editing: existing != null),
     );
-    if (p == null) return;
-    if (existing == null && _printers.any((x) => x.key == p.key)) {
-      if (mounted) toast(context, '${p.host}:${p.port} is already in your list', error: true);
+    if (p == null || !mounted) return;
+    // Adding, or editing one printer onto another's address: two cards
+    // would share one key (and one connection).
+    if (_printers.any((x) => x.key == p.key && !identical(x, existing))) {
+      toast(context, '${p.host}:${p.port} is already in your list', error: true);
       return;
+    }
+    if (existing != null && existing.key != p.key) {
+      // New address: keep its colour, group, notes and camera settings.
+      settings.movePrinterSettings(existing.key, p.key, oldHost: existing.host, newHost: p.host);
+      unwatchPrinter(existing.key);
     }
     setState(() {
       if (existing == null) {
@@ -365,10 +383,11 @@ class _PrinterListPageState extends State<PrinterListPage> {
   }
 
   Future<void> _delete(Printer p) async {
-    if (!await confirm(context, 'Remove ${p.name}?', action: 'Remove', danger: true)) {
+    if (!await confirm(context, 'Remove ${p.name}?', action: 'Remove', danger: true) || !mounted) {
       return;
     }
     dropClient(p);
+    unwatchPrinter(p.key);
     setState(() => _printers.remove(p));
     _save();
   }
@@ -410,7 +429,7 @@ class _PrinterListPageState extends State<PrinterListPage> {
               () => _open(_printers[i]),
         SingleActivator(LogicalKeyboardKey.keyL, meta: mod, control: !mod): () => _handleLaunch('printerhub://wall'),
         SingleActivator(LogicalKeyboardKey.comma, meta: mod, control: !mod): () => Navigator.push(
-            context, MaterialPageRoute(builder: (_) => SettingsPage(printers: _printers, onImport: _import))),
+            context, MaterialPageRoute(builder: (_) => SettingsPage(printers: _printers, onImport: _import, onRestore: _reloadPrinters))),
       },
       child: Focus(autofocus: true, child: _scaffold()),
     );
@@ -633,7 +652,7 @@ class _PrinterListPageState extends State<PrinterListPage> {
             onPressed: () => Navigator.push(
               context,
               MaterialPageRoute(
-                builder: (_) => SettingsPage(printers: _printers, onImport: _import),
+                builder: (_) => SettingsPage(printers: _printers, onImport: _import, onRestore: _reloadPrinters),
               ),
             ),
           ),
@@ -1421,5 +1440,20 @@ class StreamGroupLite {
       },
     );
     return c.stream;
+  }
+}
+
+/// The saved printers. A damaged entry (bad backup, partial write) is
+/// skipped instead of stopping the app from starting.
+List<Printer> loadPrinters() => [
+      for (final s in settings.strings('printers')) ?_tryPrinter(s),
+    ];
+
+Printer? _tryPrinter(String json) {
+  try {
+    final m = jsonDecode(json);
+    return m is Map ? Printer.fromJson(Map<String, dynamic>.from(m)) : null;
+  } catch (_) {
+    return null;
   }
 }

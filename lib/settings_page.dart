@@ -13,6 +13,7 @@ import 'moonraker.dart';
 import 'notify.dart';
 import 'orca_link.dart';
 import 'scan.dart';
+import 'core_help_page.dart';
 import 'settings.dart';
 import 'ui.dart';
 import 'update.dart';
@@ -35,7 +36,11 @@ List<Printer> importPrinters(String code) {
 class SettingsPage extends StatefulWidget {
   final List<Printer> printers;
   final void Function(List<Printer>) onImport;
-  const SettingsPage({super.key, required this.printers, required this.onImport});
+
+  /// Called after a backup is restored, so the app reloads its printers
+  /// (otherwise the next printer edit would write the old list back).
+  final VoidCallback? onRestore;
+  const SettingsPage({super.key, required this.printers, required this.onImport, this.onRestore});
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
@@ -45,6 +50,12 @@ class _SettingsPageState extends State<SettingsPage> {
 
   final _scroll = ScrollController();
   final _keys = <String, GlobalKey>{};
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
   GlobalKey _sectionKey(String title) => _keys.putIfAbsent(title, GlobalKey.new);
 
   /// (what you'd look for, the section it's in)
@@ -66,6 +77,8 @@ class _SettingsPageState extends State<SettingsPage> {
     ('Silent alerts / no sound', 'Notifications'), ('Which printers send alerts', 'Notifications'),
     ('Bed has cooled alert', 'Notifications'), ('Print started / 25% 50% 75%', 'Notifications'),
     ('Nozzle temperature alert', 'Notifications'),
+    ('Help: print problems, materials, glossary, errors', 'About'), ('Filament temperatures guide', 'About'),
+    ('Klipper error explanations', 'About'), ('printer.cfg sections', 'About'), ('Tips', 'About'),
   ];
 
   Future<void> _find() async {
@@ -112,16 +125,28 @@ class _SettingsPageState extends State<SettingsPage> {
     if (c != null && c.mounted) await Scrollable.ensureVisible(c, duration: M.base, curve: M.curve);
   }
 
-  Widget _numberField(String key, String label, double fallback, {String? suffix}) =>
+  /// A number setting with a range. Invalid input shows why and isn't
+  /// saved. With [optional], an empty field removes the value so the
+  /// [fallback] (shown as the hint) applies again.
+  Widget _numberField(String key, String label, double fallback,
+          {String? suffix, double min = 0, double max = 1e6, bool optional = false, String? prefix}) =>
       Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: TextFormField(
-          initialValue: _trim(settings.number(key, fallback)),
+          initialValue: optional && !settings.has(key) ? '' : _trim(settings.number(key, fallback)),
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: InputDecoration(labelText: label, suffixText: suffix),
+          autovalidateMode: AutovalidateMode.onUserInteraction,
+          decoration: InputDecoration(
+            labelText: label,
+            suffixText: suffix,
+            prefixText: prefix,
+            hintText: optional ? _trim(fallback) : null,
+          ),
+          validator: (v) => rangeError(v ?? '', min: min, max: max, optional: optional),
           onChanged: (v) {
-            final d = double.tryParse(v.replaceAll(',', '.'));
-            if (d != null && d >= 0) settings.setNumber(key, d);
+            if (optional && v.trim().isEmpty) return settings.remove(key);
+            if (rangeError(v, min: min, max: max) != null) return;
+            settings.setNumber(key, double.parse(v.trim().replaceAll(',', '.')));
           },
         ),
       );
@@ -133,12 +158,13 @@ class _SettingsPageState extends State<SettingsPage> {
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: TextFormField(
           initialValue: settings.presets(heater).join(', '),
-          decoration: InputDecoration(labelText: label, helperText: '°C, comma separated, 0 = off'),
+          autovalidateMode: AutovalidateMode.onUserInteraction,
+          decoration: InputDecoration(
+              labelText: label, helperText: '°C, comma separated, 0 = off, up to ${AppSettings.presetMax(heater)}'),
+          validator: (v) => presetError(v ?? '', AppSettings.presetMax(heater)),
           onChanged: (v) {
-            final list = [
-              for (final p in v.split(',')) ?int.tryParse(p.trim()),
-            ];
-            if (list.isNotEmpty) settings.setPresets(heater, list);
+            if (presetError(v, AppSettings.presetMax(heater)) != null) return;
+            settings.setPresets(heater, parsePresets(v));
           },
         ),
       );
@@ -226,7 +252,8 @@ class _SettingsPageState extends State<SettingsPage> {
         return;
       }
       await settings.importAll(m);
-      if (mounted) toast(context, 'Restored. Close and reopen the app.');
+      widget.onRestore?.call();
+      if (mounted) toast(context, widget.onRestore == null ? 'Restored. Close and reopen the app.' : 'Restored');
     } catch (e) {
       if (mounted) toast(context, 'Could not restore: $e', error: true);
     }
@@ -433,7 +460,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       style: const TextStyle(fontWeight: FontWeight.w700)),
                 ]),
                 Slider(
-                  value: settings.number('humidityLimit', 45),
+                  value: settings.number('humidityLimit', 45).clamp(25, 70),
                   min: 25,
                   max: 70,
                   divisions: 45,
@@ -460,7 +487,10 @@ class _SettingsPageState extends State<SettingsPage> {
                 Align(
                   alignment: Alignment.centerLeft,
                   child: TextButton.icon(
-                    onPressed: () => notify('Printer Hub test', 'Alerts on this device look like this.'),
+                    onPressed: () {
+                      notify('Printer Hub test', 'Alerts on this device look like this.');
+                      toast(context, 'Test sent. Nothing showed up? Allow notifications for Printer Hub in the system settings.');
+                    },
                     icon: const Icon(Icons.notifications_active_outlined, size: 18),
                     label: const Text('Send a test notification'),
                   ),
@@ -470,15 +500,21 @@ class _SettingsPageState extends State<SettingsPage> {
                   for (final k in const ['quietFrom', 'quietTo'])
                     TextButton(
                       onPressed: () async {
+                        final saved = settings.text(k).split(':');
                         final t = await showTimePicker(
-                            context: context, initialTime: TimeOfDay(hour: k == 'quietFrom' ? 22 : 7, minute: 0));
-                        if (t == null) return;
+                            context: context,
+                            initialTime: saved.length == 2
+                                ? TimeOfDay(hour: int.tryParse(saved[0]) ?? 22, minute: int.tryParse(saved[1]) ?? 0)
+                                : TimeOfDay(hour: k == 'quietFrom' ? 22 : 7, minute: 0));
+                        if (t == null || !mounted) return;
                         settings.setText(k, '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}');
                         _refresh();
                       },
                       child: Text(settings.text(k).isEmpty ? (k == 'quietFrom' ? 'From…' : 'To…') : settings.text(k)),
                     ),
-                  if (settings.text('quietFrom').isNotEmpty)
+                  if (settings.text('quietFrom').isEmpty != settings.text('quietTo').isEmpty)
+                    Text('Set both times to turn quiet hours on', style: T.caption.copyWith(color: C.ink(C.warn))),
+                  if (settings.text('quietFrom').isNotEmpty || settings.text('quietTo').isNotEmpty)
                     IconButton(
                       tooltip: 'No quiet hours',
                       icon: const Icon(Icons.close_rounded, size: 18),
@@ -544,22 +580,24 @@ class _SettingsPageState extends State<SettingsPage> {
                   padding: const EdgeInsets.symmetric(vertical: 6),
                   child: TextFormField(
                     initialValue: settings.text('currency', '\$'),
-                    decoration: const InputDecoration(labelText: 'Currency symbol'),
-                    onChanged: (v) => settings.setText('currency', v),
+                    maxLength: 4,
+                    decoration: const InputDecoration(labelText: 'Currency symbol', counterText: ''),
+                    onChanged: (v) => settings.setText('currency', v.trim()),
                   ),
                 ),
-                _numberField('filamentPrice', 'Filament price per kg', 20),
-                _numberField('filamentDiameter', 'Filament diameter', 1.75, suffix: 'mm'),
-                _numberField('filamentDensity', 'Filament density', 1.24, suffix: 'g/cm³'),
-                _numberField('printerWatts', 'Average printer power', 350, suffix: 'W'),
-                _numberField('kwhPrice', 'Electricity price per kWh', 0.30),
+                _numberField('filamentPrice', 'Filament price per kg', 20, max: 1000, prefix: settings.text('currency', '\$')),
+                _numberField('filamentDiameter', 'Filament diameter', 1.75, suffix: 'mm', min: 1, max: 3),
+                _numberField('filamentDensity', 'Filament density', 1.24, suffix: 'g/cm³', min: 0.8, max: 8),
+                _numberField('printerWatts', 'Average printer power', 350, suffix: 'W', max: 3000),
+                _numberField('kwhPrice', 'Electricity price per kWh', 0.30, max: 10, prefix: settings.text('currency', '\$')),
                 ExpansionTile(
                   tilePadding: EdgeInsets.zero,
                   title: const Text('Price per material'),
                   subtitle: Text('Empty = the price above', style: T.caption.copyWith(color: C.muted)),
                   children: [
                     for (final m in const ['PLA', 'PETG', 'ABS', 'ASA', 'TPU', 'PA', 'PC'])
-                      _numberField('price.$m', '$m per kg', settings.number('filamentPrice', 20)),
+                      _numberField('price.$m', '$m per kg', settings.number('filamentPrice', 20),
+                          max: 1000, optional: true, prefix: settings.text('currency', '\$')),
                   ],
                 ),
               ]),
@@ -580,6 +618,10 @@ class _SettingsPageState extends State<SettingsPage> {
                     hintText: 'yourname/printer-hub',
                     helperText: 'New versions are read from this repo\'s GitHub Releases',
                   ),
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
+                  validator: (v) => v == null || v.trim().isEmpty || RegExp(r'^[\w.-]+/[\w.-]+$').hasMatch(v.trim())
+                      ? null
+                      : 'Use owner/repo, e.g. yourname/printer-hub',
                   onChanged: (v) => settings.setText('updateRepo', v.trim()),
                 ),
                 SwitchListTile(
@@ -736,6 +778,11 @@ class _SettingsPageState extends State<SettingsPage> {
                     onPressed: () => showAllNotes(context),
                   ),
                   ActionChip(
+                    avatar: const Icon(Icons.help_outline_rounded, size: 16),
+                    label: const Text('Help & reference'),
+                    onPressed: () => HelpPage.open(context),
+                  ),
+                  ActionChip(
                     avatar: const Icon(Icons.tour_outlined, size: 16),
                     label: const Text('Welcome tour'),
                     onPressed: () => showWelcome(context),
@@ -760,4 +807,36 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
     );
   }
+}
+
+/// Why [text] isn't a number in [min]..[max] (comma decimals allowed), or
+/// null. Empty is fine when [optional].
+String? rangeError(String text, {double min = 0, double max = 1e6, bool optional = false}) {
+  final t = text.trim().replaceAll(',', '.');
+  if (t.isEmpty) return optional ? null : 'Enter a number';
+  final d = double.tryParse(t);
+  if (d == null || !d.isFinite) return 'Not a number';
+  if (d < min) return 'At least ${_fmt(min)}';
+  if (d > max) return 'At most ${_fmt(max)}';
+  return null;
+}
+
+String _fmt(double v) => v == v.roundToDouble() ? v.toStringAsFixed(0) : '$v';
+
+/// Whole numbers from a "190, 210, 230" preset list (blanks skipped).
+List<int> parsePresets(String text) => [
+      for (final p in text.split(','))
+        if (p.trim().isNotEmpty) ?int.tryParse(p.trim()),
+    ];
+
+/// Why a preset list can't be saved, or null.
+String? presetError(String text, int max) {
+  final parts = [for (final p in text.split(',')) if (p.trim().isNotEmpty) p.trim()];
+  if (parts.isEmpty) return 'Add at least one temperature';
+  for (final p in parts) {
+    final v = int.tryParse(p);
+    if (v == null) return '"$p" isn\'t a whole number';
+    if (v < 0 || v > max) return '$v is outside 0–$max';
+  }
+  return null;
 }

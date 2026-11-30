@@ -1,0 +1,230 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'console_page.dart' show showCommandReference;
+import 'core_config_ref.dart';
+import 'core_errors.dart';
+import 'core_glossary.dart';
+import 'core_materials.dart';
+import 'core_tips.dart';
+import 'core_troubleshoot.dart';
+import 'moonraker.dart';
+import 'ui.dart';
+
+/// The Help page's tabs, in order; [HelpPage.initialTab] takes one of these.
+enum HelpTab { problems, materials, glossary, errors, config, tips }
+
+/// Searchable help: print problems, a filament guide, a glossary, error
+/// explanations, config sections and tips. Opened from Settings, the
+/// console and History.
+class HelpPage extends StatefulWidget {
+  final HelpTab initialTab;
+  final String initialQuery;
+  final MoonrakerClient? client; // for the command reference's "on this printer" marks
+  const HelpPage({super.key, this.initialTab = HelpTab.problems, this.initialQuery = '', this.client});
+
+  static Future<void> open(BuildContext context, {HelpTab tab = HelpTab.problems, String query = '', MoonrakerClient? client}) =>
+      Navigator.push(context, MaterialPageRoute(builder: (_) => HelpPage(initialTab: tab, initialQuery: query, client: client)));
+
+  @override
+  State<HelpPage> createState() => _HelpPageState();
+}
+
+class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin {
+  late final _tabs = TabController(length: HelpTab.values.length, vsync: this, initialIndex: widget.initialTab.index);
+  late final _q = TextEditingController(text: widget.initialQuery);
+  String? _area;
+
+  @override
+  void dispose() {
+    _tabs.dispose();
+    _q.dispose();
+    super.dispose();
+  }
+
+  String get q => _q.text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Help'),
+        actions: [
+          IconButton(
+            tooltip: 'G-code and Klipper commands',
+            icon: const Icon(Icons.terminal_rounded),
+            onPressed: () => showCommandReference(context, client: widget.client),
+          ),
+        ],
+        bottom: TabBar(
+          controller: _tabs,
+          isScrollable: true,
+          tabAlignment: TabAlignment.start,
+          tabs: const [
+            Tab(text: 'Print problems'),
+            Tab(text: 'Materials'),
+            Tab(text: 'Glossary'),
+            Tab(text: 'Errors'),
+            Tab(text: 'Config'),
+            Tab(text: 'Tips'),
+          ],
+        ),
+      ),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 900),
+          child: Column(children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+              child: TextField(
+                controller: _q,
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: 'Search help',
+                  prefixIcon: const Icon(Icons.search_rounded),
+                  suffixIcon: q.isEmpty
+                      ? null
+                      : IconButton(tooltip: 'Clear search', icon: const Icon(Icons.close_rounded, size: 18), onPressed: () => setState(_q.clear)),
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+            ),
+            Expanded(
+              child: TabBarView(controller: _tabs, children: [
+                _problems(),
+                _materials(),
+                _list([for (final t in searchGlossary(q)) (t.term, t.meaning)], Icons.menu_book_outlined),
+                _list([
+                  for (final h in errorHints)
+                    if (_has(q, [h.title, h.fix, h.pattern])) (h.title, h.fix),
+                ], Icons.error_outline_rounded),
+                _list([
+                  for (final s in configSections)
+                    if (_has(q, [s.name, s.summary, s.file])) ('[${s.name}]  ·  ${s.file}', s.summary),
+                ], Icons.settings_suggest_outlined, monoTitle: true),
+                _list([
+                  for (final t in tips)
+                    if (_has(q, [t])) ('', t),
+                ], Icons.lightbulb_outline_rounded),
+              ]),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  static bool _has(String q, List<String> fields) {
+    final s = q.trim().toLowerCase();
+    return s.isEmpty || fields.any((f) => f.toLowerCase().contains(s));
+  }
+
+  Widget _empty() => ListView(children: [
+        StateView.empty(Icons.search_off_rounded, 'Nothing matches "${q.trim()}"',
+            action: TextButton(onPressed: () => setState(_q.clear), child: const Text('Clear search'))),
+      ]);
+
+  Widget _list(List<(String, String)> rows, IconData icon, {bool monoTitle = false}) {
+    if (rows.isEmpty) return _empty();
+    return ListView.separated(
+      padding: const EdgeInsets.fromLTRB(8, 4, 8, 24),
+      itemCount: rows.length + 1,
+      separatorBuilder: (_, i) => i == 0 ? const SizedBox.shrink() : Divider(height: 1, color: C.border),
+      itemBuilder: (_, i) {
+        if (i == 0) {
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+            child: Text('${rows.length} ${rows.length == 1 ? 'entry' : 'entries'}', style: T.caption.copyWith(color: C.muted)),
+          );
+        }
+        final (title, body) = rows[i - 1];
+        return ListTile(
+          leading: Icon(icon, size: 20, color: C.muted),
+          title: title.isEmpty ? Text(body) : Text(title, style: monoTitle ? mono : null),
+          subtitle: title.isEmpty ? null : Text(body),
+          onLongPress: () {
+            Clipboard.setData(ClipboardData(text: title.isEmpty ? body : '$title\n$body'));
+            toast(context, 'Copied');
+          },
+        );
+      },
+    );
+  }
+
+  Widget _problems() {
+    final rows = searchProblems(q, area: _area);
+    return Column(children: [
+      SizedBox(
+        height: 44,
+        child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 16), children: [
+          Padding(
+            padding: const EdgeInsets.only(right: 6, top: 4),
+            child: ChoiceChip(label: const Text('All'), selected: _area == null, onSelected: (_) => setState(() => _area = null)),
+          ),
+          for (final a in problemAreas)
+            Padding(
+              padding: const EdgeInsets.only(right: 6, top: 4),
+              child: ChoiceChip(label: Text(a), selected: _area == a, onSelected: (v) => setState(() => _area = v ? a : null)),
+            ),
+        ]),
+      ),
+      Expanded(
+        child: rows.isEmpty
+            ? _empty()
+            : ListView(padding: const EdgeInsets.fromLTRB(8, 4, 8, 24), children: [
+                for (final p in rows)
+                  ExpansionTile(
+                    leading: Icon(Icons.build_circle_outlined, color: C.muted),
+                    title: Text(p.symptom),
+                    subtitle: Text(p.area, style: T.caption.copyWith(color: C.muted)),
+                    childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                    expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('WHY', style: T.label.copyWith(color: C.muted)),
+                      const SizedBox(height: 4),
+                      Text(p.cause),
+                      const SizedBox(height: 12),
+                      Text('TRY', style: T.label.copyWith(color: C.muted)),
+                      const SizedBox(height: 4),
+                      Text(p.fix),
+                    ],
+                  ),
+              ]),
+      ),
+    ]);
+  }
+
+  Widget _materials() {
+    final rows = searchMaterials(q);
+    if (rows.isEmpty) return _empty();
+    return ListView(padding: const EdgeInsets.fromLTRB(8, 4, 8, 24), children: [
+      for (final m in rows)
+        ExpansionTile(
+          leading: Icon(Icons.circle, size: 14, color: m.enclosure ? C.ink(C.hot) : C.ink(C.accent)),
+          title: Text(m.name),
+          subtitle: Text(
+              'Nozzle ${Units.deg(m.nozzleMin)}–${Units.deg(m.nozzleMax, unit: true)}  ·  Bed ${Units.deg(m.bedMin)}–${Units.deg(m.bedMax, unit: true)}',
+              style: T.caption.copyWith(color: C.muted)),
+          childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          expandedCrossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(m.note),
+            const SizedBox(height: 8),
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              _fact(Icons.category_outlined, m.family),
+              _fact(Icons.water_drop_outlined, 'Dry ${Units.deg(m.dryC, unit: true)} for ${m.dryH} h'),
+              if (m.chamber > 0) _fact(Icons.sensor_door_outlined, 'Chamber ~${Units.deg(m.chamber, unit: true)}'),
+              if (m.enclosure) _fact(Icons.inventory_2_outlined, 'Needs an enclosure'),
+              if (m.hardened) _fact(Icons.hardware_outlined, 'Hardened nozzle'),
+            ]),
+          ],
+        ),
+    ]);
+  }
+
+  Widget _fact(IconData icon, String text) => Chip(
+        avatar: Icon(icon, size: 16),
+        label: Text(text, style: T.caption),
+        visualDensity: VisualDensity.compact,
+      );
+}
