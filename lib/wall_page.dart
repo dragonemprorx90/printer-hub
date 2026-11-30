@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
+import 'core_util.dart';
 
 import 'camera.dart';
 import 'insights.dart';
@@ -35,7 +35,7 @@ class _WallPageState extends State<WallPage> {
   @override
   void initState() {
     super.initState();
-    if (_awake) WakelockPlus.enable();
+    if (_awake) Awake.hold('wall');
     // One big printer at a time, next every 15 s (for a TV or a spare tablet).
     _cycleTimer = Timer.periodic(const Duration(seconds: 15), (_) {
       if (_cycle && mounted) setState(() => _at++);
@@ -57,7 +57,7 @@ class _WallPageState extends State<WallPage> {
     _cycleTimer?.cancel();
     _clock?.cancel();
     _resort?.cancel();
-    WakelockPlus.disable();
+    Awake.release('wall'); // other screens may still hold it
     super.dispose();
   }
 
@@ -92,7 +92,7 @@ class _WallPageState extends State<WallPage> {
 
   void _toggleAwake() {
     settings.setFlag('wallAwake', !_awake);
-    _awake ? WakelockPlus.enable() : WakelockPlus.disable();
+    Awake.set('wall', _awake);
     setState(() {});
   }
 

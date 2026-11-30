@@ -4,7 +4,6 @@ import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'camera.dart';
 import 'charts.dart';
@@ -12,6 +11,7 @@ import 'console_page.dart';
 import 'control_page.dart';
 import 'files_page.dart';
 import 'history_page.dart';
+import 'core_util.dart';
 import 'moonraker.dart';
 import 'notify.dart';
 import 'plotter_page.dart';
@@ -38,6 +38,10 @@ class PrinterPage extends StatefulWidget {
 bool plotterNow(PrinterStatus s, {required bool was}) => s.online && s.klippy == 'ready' ? s.plotter : was;
 
 class _PrinterPageState extends State<PrinterPage> {
+  /// The printer page on screen (for the keep-awake chip), and whether its
+  /// chip was switched off by hand this visit.
+  static String? open;
+  static bool awakeOff = false;
   // Opens on the tab you last used for this printer (Settings → "Open printers on").
   late int _tab = widget.tab ??
       (settings.text('openTab', 'last') == 'last'
@@ -53,6 +57,8 @@ class _PrinterPageState extends State<PrinterPage> {
   @override
   void initState() {
     super.initState();
+    open = widget.printer.key;
+    awakeOff = false;
     _kind = _client.stream.listen((s) {
       final now = plotterNow(s, was: _plotter);
       if (now == _plotter) return;
@@ -64,6 +70,8 @@ class _PrinterPageState extends State<PrinterPage> {
   @override
   void dispose() {
     _kind?.cancel();
+    Awake.release('printer.${widget.printer.key}');
+    if (open == widget.printer.key) open = null;
     super.dispose();
   }
 
@@ -725,7 +733,7 @@ class _JobPanel extends StatelessWidget {
                   StatTile(
                       label: 'Cost so far',
                       value: '${settings.text('currency', r'$')}${_cost(gramsFromMm(s.filamentUsed), s.printDuration).toStringAsFixed(2)}'
-                          '${s.jobMeta['filament_weight_total'] is num && s.jobMeta['estimated_time'] is num ? ' of ${_cost((s.jobMeta['filament_weight_total'] as num).toDouble(), (s.jobMeta['estimated_time'] as num).toDouble()).toStringAsFixed(2)}' : ''}'),
+                          '${s.jobMeta['filament_weight_total'] is num && s.jobMeta['estimated_time'] is num ? ' of ${settings.text('currency', r'$')}${_cost((s.jobMeta['filament_weight_total'] as num).toDouble(), (s.jobMeta['estimated_time'] as num).toDouble()).toStringAsFixed(2)}' : ''}'),
                 if (s.fans.where((f) => f.label.startsWith('Part')).firstOrNull case final f? when active)
                   StatTile(label: 'Part fan', value: '${(f.value * 100).round()}%'),
                 if (active && s.liveSpeed != null)
@@ -766,11 +774,15 @@ class _JobPanel extends StatelessWidget {
                     label: const Text('Note'),
                     onPressed: () async {
                       // Saved on this print's History entry (Workshop → Notes).
-                      final job = client.lastHistory?.$1.where((j) => j.status == 'in_progress').firstOrNull;
-                      if (job == null) return toast(context, 'Open History once so the app knows this print', error: true);
+                      final job = await currentJob(client);
+                      if (!context.mounted) return;
+                      if (job == null) return toast(context, 'This print isn\'t in the printer\'s history yet. Try again in a moment.', error: true);
                       final key = 'jobNote.${client.host}:${client.port}.${jobKey(job)}';
                       final t = await askText(context, 'Note on this print', initial: settings.text(key), action: 'Save');
-                      if (t != null) settings.setText(key, t);
+                      if (t != null) {
+                        settings.setText(key, t);
+                        if (context.mounted) toast(context, t.isEmpty ? 'Note removed' : 'Note saved');
+                      }
                     },
                   ),
                   ActionChip(
@@ -782,20 +794,35 @@ class _JobPanel extends StatelessWidget {
                     },
                   ),
                   _AwakeChip(),
-                  ActionChip(
-                    avatar: const Icon(Icons.alarm_add_rounded, size: 16),
-                    label: const Text('Remind me'),
-                    onPressed: () async {
-                      final m = await askNumber(context, 'Remind me to check it in', presets: const [10, 30, 60, 120], unit: ' min');
-                      if (m == null || m <= 0 || !context.mounted) return;
-                      // While the app is open or in the background.
-                      Timer(Duration(minutes: m), () {
-                        final st = client.status;
-                        notify('$name: time to check', '${(st.progress * 100).round()}% done · ${st.state}', printerKey: '${client.host}:${client.port}');
-                      });
-                      toast(context, 'Reminder in $m min');
-                    },
-                  ),
+                  StatefulBuilder(builder: (context, set) {
+                    final key = '${client.host}:${client.port}';
+                    final at = Reminders.at(key);
+                    if (at != null) {
+                      return InputChip(
+                        avatar: const Icon(Icons.alarm_on_rounded, size: 16),
+                        label: Text('Reminder ${fmtTime(at)}'),
+                        tooltip: 'Tap × to cancel the reminder',
+                        onDeleted: () => set(() => Reminders.cancel(key)),
+                        deleteButtonTooltipMessage: 'Cancel the reminder',
+                      );
+                    }
+                    return ActionChip(
+                      avatar: const Icon(Icons.alarm_add_rounded, size: 16),
+                      label: const Text('Remind me'),
+                      onPressed: () async {
+                        final m = await askNumber(context, 'Remind me to check it in',
+                            presets: const [10, 30, 60, 120], unit: ' min', min: 1, max: 24 * 60);
+                        if (m == null || m <= 0 || !context.mounted) return;
+                        // While the app is open or in the background; one per printer.
+                        Reminders.set(key, Duration(minutes: m), () {
+                          final st = client.status;
+                          notify('$name: time to check', '${(st.progress * 100).round()}% done · ${st.state}', printerKey: key);
+                        });
+                        set(() {});
+                        toast(context, 'Reminder at ${fmtTime(Reminders.at(key)!)}');
+                      },
+                    );
+                  }),
                 ]),
               ],
           ];
@@ -814,7 +841,7 @@ class _JobPanel extends StatelessWidget {
         _QueueHint(client: client, printing: active),
         // Just finished: rate it here (also in History).
         if (s.state == 'complete')
-          if (client.lastHistory?.$1.firstOrNull case final j? when j.filename == s.filename)
+          if (matchFinished(client.lastHistory?.$1 ?? const [], s.filename, printStartedAround(s)) case final j?)
             StatefulBuilder(builder: (context, set) {
               final k = 'rating.${client.host}:${client.port}.${jobKey(j)}';
               final r = settings.number(k, 0).round();
@@ -881,8 +908,9 @@ class _FailureWatchState extends State<_FailureWatch> {
               ? null
               : (v) async {
                   setState(() => _pause = v);
-                  await run(context, () => widget.client.dbSet('failure', {'pause': v}),
+                  final ok = await run(context, () => widget.client.dbSet('failure', {'pause': v}),
                       done: v ? 'Will pause on a failure' : 'Alert only');
+                  if (!ok && mounted) setState(() => _pause = !v); // show what the printer really has
                 },
         ),
       ]),
@@ -967,7 +995,7 @@ class _Temps extends StatelessWidget {
   Future<void> _set(BuildContext context, String label, String presetKey,
       Future<void> Function(int) setter) async {
     final v = await askNumber(context, 'Set $label temperature',
-        presets: settings.presets(presetKey));
+        presets: settings.presets(presetKey), max: AppSettings.presetMax(presetKey));
     if (v != null && context.mounted) await run(context, () => setter(v));
   }
 
@@ -1125,7 +1153,9 @@ class _TempHistoryState extends State<_TempHistory> {
       _add(_chamberKey, s.chamber);
       _add('$_chamberKey#target', s.chamberTarget);
     }
-    if (mounted) setState(() {});
+    // Samples keep coming in, but only a visible chart repaints (the page's
+    // other tabs stay mounted behind this one).
+    if (mounted && TickerMode.getValuesNotifier(context).value.enabled) setState(() {});
   }
 
   @override
@@ -1168,7 +1198,7 @@ class _CfsPanel extends StatelessWidget {
               case final left when left.isNotEmpty)
             Align(
               alignment: Alignment.centerLeft,
-              child: Text('Loaded: ${left.length} spools, ${left.fold(0.0, (a, b) => a + b).round()} left in all',
+              child: Text('Loaded: ${left.length} spool${left.length == 1 ? '' : 's'}, ${left.fold(0.0, (a, b) => a + b).round()} left in all',
                   style: T.caption.copyWith(color: C.muted)),
             ),
           for (final b in boxes)
@@ -1330,8 +1360,9 @@ class _Actions extends StatelessWidget {
               onPressed: () async {
                 final now = s.currentLayer ?? 0;
                 final l = await askNumber(context, 'Pause at layer',
-                    presets: [0, now + 1, now + 5, now + 10], unit: '');
+                    presets: [0, now + 1, now + 5, now + 10], unit: '', hint: 'Now on layer $now${(s.totalLayers ?? 0) > 0 ? ' of ${s.totalLayers}' : ''}. 0 turns it off.');
                 if (l == null || !context.mounted) return;
+                if (pauseLayerError(l, now, s.totalLayers) case final e?) return toast(context, e, error: true);
                 await run(context, () => client.pauseAtLayer(l == 0 ? null : l),
                     done: l == 0 ? 'Layer pause off' : 'Pauses at layer $l');
               },
@@ -1346,6 +1377,9 @@ class _Actions extends StatelessWidget {
                 final l = layerForHeight(mm.toDouble(),
                     layer: (s.jobMeta['layer_height'] as num).toDouble(),
                     first: (s.jobMeta['first_layer_height'] as num?)?.toDouble());
+                if (pauseLayerError(l, s.currentLayer ?? 0, s.totalLayers) case final e?) {
+                  return toast(context, '$mm mm: $e', error: true);
+                }
                 await run(context, () => client.pauseAtLayer(l), done: 'Pauses at $mm mm (layer $l)');
               },
               icon: const Icon(Icons.height_rounded),
@@ -1390,9 +1424,10 @@ class _Actions extends StatelessWidget {
                     context.mounted &&
                     await confirmAway(context, client.viaRelay, 'cancel the print') &&
                     context.mounted) {
-                  final job = client.lastHistory?.$1.where((j) => j.status == 'in_progress').firstOrNull;
-                  await run(context, client.cancel);
-                  if (job == null || !context.mounted) return;
+                  final job = await currentJob(client);
+                  if (!context.mounted) return;
+                  final ok = await run(context, client.cancel);
+                  if (!ok || job == null || !context.mounted) return;
                   // Optional: why, for Workshop → Why prints failed.
                   final why = await showModalBottomSheet<String>(
                     context: context,
@@ -1485,29 +1520,26 @@ class _AwakeChip extends StatefulWidget {
 }
 
 class _AwakeChipState extends State<_AwakeChip> {
-  // Settings → Appearance can turn it on for every print you open.
-  bool _on = settings.flag('awakePrinting', false);
+  // Held under the printer page's name, so rotating the screen (which
+  // rebuilds this chip elsewhere) keeps it on; the page lets go on close.
+  String get _who => 'printer.${_PrinterPageState.open ?? ''}';
 
   @override
   void initState() {
     super.initState();
-    if (_on) WakelockPlus.enable();
-  }
-
-  @override
-  void dispose() {
-    if (_on) WakelockPlus.disable();
-    super.dispose();
+    // Settings → Appearance can turn it on for every print you open.
+    if (settings.flag('awakePrinting', false) && !_PrinterPageState.awakeOff) Awake.hold(_who);
   }
 
   @override
   Widget build(BuildContext context) => FilterChip(
-        avatar: Icon(_on ? Icons.light_mode_rounded : Icons.light_mode_outlined, size: 16),
+        avatar: Icon(Awake.holds(_who) ? Icons.light_mode_rounded : Icons.light_mode_outlined, size: 16),
         label: const Text('Keep screen on'),
-        selected: _on,
+        tooltip: 'Stop the screen dimming while this printer is open',
+        selected: Awake.holds(_who),
         onSelected: (v) {
-          setState(() => _on = v);
-          v ? WakelockPlus.enable() : WakelockPlus.disable();
+          _PrinterPageState.awakeOff = !v;
+          setState(() => Awake.set(_who, v));
         },
       );
 }
@@ -1550,7 +1582,7 @@ class _QueueHintState extends State<_QueueHint> {
                       return;
                     }
                     await run(context, widget.client.startQueue, done: 'Queue started');
-                    setState(() => _q = widget.client.queue().catchError((_) => (<QueuedJob>[], '')));
+                    if (mounted) setState(() => _q = widget.client.queue().catchError((_) => (<QueuedJob>[], '')));
                   },
                   child: const Text('Start'),
                 ),

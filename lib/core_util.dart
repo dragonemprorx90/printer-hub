@@ -1,0 +1,102 @@
+// Small shared helpers for the core screens: a shared keep-awake lock,
+// matching the running print to its history entry, and per-printer
+// reminders. Tested in test/core_util_test.dart.
+
+import 'dart:async';
+
+import 'package:wakelock_plus/wakelock_plus.dart';
+
+import 'moonraker.dart';
+
+/// Keep-screen-on shared by every screen that asks for it: the screen stays
+/// on while anyone holds it, so closing the Wall doesn't switch off the
+/// printer page's lock (or the other way round).
+class Awake {
+  static final _holders = <String>{};
+  static void Function(bool on) apply = (on) => (on ? WakelockPlus.enable() : WakelockPlus.disable()).ignore();
+
+  static bool holds(String who) => _holders.contains(who);
+  static bool get on => _holders.isNotEmpty;
+
+  static void hold(String who) {
+    if (_holders.add(who) && _holders.length == 1) apply(true);
+  }
+
+  static void release(String who) {
+    if (_holders.remove(who) && _holders.isEmpty) apply(false);
+  }
+
+  static void set(String who, bool on) => on ? hold(who) : release(who);
+}
+
+/// The history entry for the print running now: [filename], in progress,
+/// and started no earlier than [since] (so an older print of the same file
+/// doesn't match). Newest first, like Moonraker's history.
+PrintJob? matchRunning(List<PrintJob> jobs, String? filename, DateTime since) {
+  if (filename == null || filename.isEmpty) return null;
+  for (final j in jobs) {
+    if (j.status == 'in_progress' && j.filename == filename && !j.start.isBefore(since)) return j;
+  }
+  return null;
+}
+
+/// The history entry for the print that just ended: the newest job of
+/// [filename] that started after [since].
+PrintJob? matchFinished(List<PrintJob> jobs, String? filename, DateTime since) {
+  if (filename == null || filename.isEmpty) return null;
+  for (final j in jobs) {
+    if (j.filename == filename && !j.start.isBefore(since)) return j;
+  }
+  return null;
+}
+
+/// When the current print started, from Klipper's total time (pauses and
+/// heating included), with ten minutes' slack for clock differences.
+DateTime printStartedAround(PrinterStatus s, [DateTime? now]) {
+  final total = (s.raw['print_stats']?['total_duration'] as num?)?.toDouble() ?? s.printDuration;
+  return (now ?? DateTime.now()).subtract(Duration(seconds: total.round() + 600));
+}
+
+/// The running print's history entry, reloading the history once if the
+/// copy the app has is from before this print started.
+Future<PrintJob?> currentJob(MoonrakerClient c) async {
+  final s = c.status, since = printStartedAround(s);
+  final have = c.lastHistory?.$1 ?? const <PrintJob>[];
+  final hit = matchRunning(have, s.filename, since);
+  if (hit != null) return hit;
+  try {
+    return matchRunning((await c.historyAndTotals()).$1, s.filename, since);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// "Remind me" timers, one per printer, that survive leaving the page and
+/// can be seen and cancelled.
+class Reminders {
+  static final _all = <String, (Timer, DateTime)>{};
+
+  static DateTime? at(String key) => _all[key]?.$2;
+
+  static void set(String key, Duration after, void Function() fire) {
+    cancel(key);
+    _all[key] = (
+      Timer(after, () {
+        _all.remove(key);
+        fire();
+      }),
+      DateTime.now().add(after),
+    );
+  }
+
+  static void cancel(String key) => _all.remove(key)?.$1.cancel();
+}
+
+/// Why a "pause at layer" value can't be used now, or null. 0 turns the
+/// pause off.
+String? pauseLayerError(int layer, int current, int? total) {
+  if (layer == 0) return null;
+  if (layer <= current) return 'Layer $layer has already started; pick one after $current.';
+  if (total != null && total > 0 && layer > total) return 'This print only has $total layers.';
+  return null;
+}
