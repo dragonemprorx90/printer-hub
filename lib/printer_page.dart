@@ -12,6 +12,7 @@ import 'control_page.dart';
 import 'files_page.dart';
 import 'history_page.dart';
 import 'core_errors.dart';
+import 'core_materials.dart';
 import 'core_util.dart';
 import 'moonraker.dart';
 import 'notify.dart';
@@ -756,8 +757,15 @@ class _JobPanel extends StatelessWidget {
           );
           final head = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             // Let long names wrap at _ - . rather than mid-word.
-            Text(s.filename!.replaceAllMapped(RegExp(r'[_.\-]'), (m) => '${m[0]}\u200B'),
-                maxLines: 2, overflow: TextOverflow.ellipsis, style: T.title.copyWith(fontSize: 16)),
+            // Long-press to copy the file name.
+            GestureDetector(
+              onLongPress: () {
+                Clipboard.setData(ClipboardData(text: s.filename!.split('/').last));
+                toast(context, 'File name copied');
+              },
+              child: Text(s.filename!.replaceAllMapped(RegExp(r'[_.\-]'), (m) => '${m[0]}\u200B'),
+                  maxLines: 2, overflow: TextOverflow.ellipsis, style: T.title.copyWith(fontSize: 16)),
+            ),
             if (active && eta != null) ...[
               const SizedBox(height: 4),
               Text('${fmtDuration(eta)} left · done ${fmtTime(DateTime.now().add(Duration(seconds: eta.round())))}',
@@ -1157,6 +1165,17 @@ class _Temps extends StatelessWidget {
         Wrap(spacing: gap, runSpacing: gap, children: [
           for (final g in gauges) SizedBox(width: w, child: g),
         ]),
+        // Printing: the nozzle far outside the material guide's range for the file's filament.
+        if (busy && s.hotendTarget > 0)
+          if (materialFor('${s.jobMeta['filament_type'] ?? ''}'.split(';').first) case final m?
+              when s.hotendTarget < m.nozzleMin - 10 || s.hotendTarget > m.nozzleMax + 10)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Hint(
+                  'The nozzle is set to ${Units.deg(s.hotendTarget, unit: true)}; ${m.name} usually prints at '
+                  '${Units.deg(m.nozzleMin)}–${Units.deg(m.nozzleMax, unit: true)}.',
+                  color: C.ink(C.warn)),
+            ),
         if (!busy && s.online) ...[
           const SizedBox(height: 10),
           Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [

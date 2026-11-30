@@ -15,6 +15,7 @@ import 'notify.dart';
 import 'orca_link.dart';
 import 'scan.dart';
 import 'core_help_page.dart';
+import 'core_materials.dart';
 import 'settings.dart';
 import 'ui.dart';
 import 'update.dart';
@@ -188,6 +189,7 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget _presetField(String heater, String label) => Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: TextFormField(
+          key: ValueKey('preset.$heater.$_resets'),
           initialValue: settings.presets(heater).join(', '),
           autovalidateMode: AutovalidateMode.onUserInteraction,
           decoration: InputDecoration(
@@ -493,6 +495,25 @@ class _SettingsPageState extends State<SettingsPage> {
                 _presetField('nozzle', 'Nozzle'),
                 _presetField('bed', 'Bed'),
                 _presetField('chamber', 'Chamber'),
+                // Typical PLA, PETG, ABS/ASA and TPU temperatures from the material guide.
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: () async {
+                      final (nozzle, bed) = guidePresets();
+                      if (!await confirm(context, 'Use the material guide?',
+                              message: 'Nozzle: ${nozzle.join(', ')}\nBed: ${bed.join(', ')}\n(0 = off)', action: 'Use these') ||
+                          !mounted) {
+                        return;
+                      }
+                      settings.setPresets('nozzle', nozzle);
+                      settings.setPresets('bed', bed);
+                      setState(() => _resets++);
+                    },
+                    icon: const Icon(Icons.auto_fix_high_rounded, size: 18),
+                    label: const Text('Fill from the material guide'),
+                  ),
+                ),
               ]),
             ),
             gap,
@@ -949,4 +970,13 @@ String? presetError(String text, int max) {
     if (v < 0 || v > max) return '$v is outside 0–$max';
   }
   return null;
+}
+
+/// Nozzle and bed presets from the material guide's PLA, PETG, ABS, ASA
+/// and TPU 95A, with 0 (off) first and repeats dropped.
+(List<int>, List<int>) guidePresets() {
+  final ms = [for (final n in const ['PLA', 'PETG', 'ABS', 'ASA', 'TPU 95A']) ?materialFor(n)];
+  final nozzle = <int>{0, for (final m in ms) m.nozzle}.toList()..sort();
+  final bed = <int>{0, for (final m in ms) m.bed}.toList()..sort();
+  return (nozzle, bed);
 }

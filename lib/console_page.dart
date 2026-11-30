@@ -110,7 +110,7 @@ class _ConsoleTabState extends State<ConsoleTab> {
   }
 
   late final _history = CommandHistory(settings.strings('console.history'));
-  bool _errorsOnly = false, _hideTemps = true;
+  bool _errorsOnly = false, _hideTemps = true, _sentOnly = false;
   DateTime? _clearedAt; // "Clear" hides what came before, it doesn't delete it
 
   @override
@@ -125,7 +125,9 @@ class _ConsoleTabState extends State<ConsoleTab> {
   /// Lines shown with the search box, "errors only" and the "hide
   /// temperature reports" switches applied.
   List<ConsoleLine> _filter(List<ConsoleLine> all) => filterConsole(all,
-      clearedAt: _clearedAt, errorsOnly: _errorsOnly, hideTemps: _hideTemps, find: _findCtl.text);
+          clearedAt: _clearedAt, errorsOnly: _errorsOnly, hideTemps: _hideTemps, find: _findCtl.text)
+      .where((l) => !_sentOnly || l.kind == ConsoleKind.sent)
+      .toList();
 
   /// Commands that start with what's typed (first word only): the printer's
   /// macros and commands, then the reference.
@@ -205,14 +207,26 @@ class _ConsoleTabState extends State<ConsoleTab> {
                       dense: true,
                       title: Text(c, style: mono, overflow: TextOverflow.ellipsis),
                       onTap: () => Navigator.pop(ctx, c),
-                      trailing: IconButton(
-                        tooltip: 'Forget this command',
-                        icon: const Icon(Icons.close_rounded, size: 18),
-                        onPressed: () {
-                          set2(() => _history.remove(c));
-                          settings.setStrings('console.history', _history.items);
-                        },
-                      ),
+                      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                        IconButton(
+                          tooltip: _quick.contains(c) ? 'Already a quick command' : 'Add to the quick commands',
+                          icon: Icon(_quick.contains(c) ? Icons.push_pin_rounded : Icons.push_pin_outlined, size: 18),
+                          onPressed: _quick.contains(c)
+                              ? null
+                              : () {
+                                  settings.setStrings('console.quick', [..._quick, c]);
+                                  set2(() {});
+                                },
+                        ),
+                        IconButton(
+                          tooltip: 'Forget this command',
+                          icon: const Icon(Icons.close_rounded, size: 18),
+                          onPressed: () {
+                            set2(() => _history.remove(c));
+                            settings.setStrings('console.history', _history.items);
+                          },
+                        ),
+                      ]),
                     ),
                   if (hits.isEmpty) const ListTile(title: Text('No recent command matches')),
                 ]),
@@ -296,6 +310,12 @@ class _ConsoleTabState extends State<ConsoleTab> {
         tooltip: 'Show only errors',
         selected: _errorsOnly,
         onSelected: (v) => setState(() => _errorsOnly = v),
+      ),
+      FilterChip(
+        label: const Text('Mine'),
+        tooltip: 'Show only the commands you sent',
+        selected: _sentOnly,
+        onSelected: (v) => setState(() => _sentOnly = v),
       ),
       FilterChip(
         label: const Text('Hide temps'),

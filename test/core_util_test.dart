@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:printer_hub/camera.dart' show cameraBackoff, savedZoom;
 import 'package:printer_hub/core_util.dart';
+import 'package:printer_hub/settings_page.dart' show guidePresets;
 import 'package:printer_hub/main.dart' show fleetResult, eachPrinter;
 import 'package:printer_hub/update.dart' show isNewer;
 import 'package:printer_hub/wall_page.dart' show wallTileAspect;
@@ -209,6 +210,15 @@ void main() {
     expect(progressAlertDue('paused', 0.80, 50), isNull, reason: 'paused: wait');
     expect(progressAlertDue('cancelled', 0.30, 50), isTrue);
     expect(progressAlertDue('complete', 1.0, 90), isFalse);
+  });
+
+  test('presets from the material guide start with off and are sorted', () {
+    final (nozzle, bed) = guidePresets();
+    expect(nozzle.first, 0);
+    expect(bed.first, 0);
+    expect(nozzle, [...nozzle]..sort());
+    expect(nozzle.toSet().length, nozzle.length);
+    expect(nozzle.length, greaterThanOrEqualTo(4));
   });
 }
 

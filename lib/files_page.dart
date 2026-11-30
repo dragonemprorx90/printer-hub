@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'gcode.dart';
 import 'models_page.dart';
 import 'insights.dart';
+import 'core_materials.dart';
 import 'core_util.dart';
 import 'moonraker.dart';
 import 'settings.dart';
@@ -876,6 +877,14 @@ class _FilesTabState extends State<FilesTab> {
                     if (finish.length > i && _est[j.filename] != null)
                       Text('done ${fmtTime(finish[i])}', style: T.caption.copyWith(color: C.muted)),
                     IconButton(
+                      tooltip: 'Add another copy to the queue',
+                      icon: const Icon(Icons.add_rounded, size: 18),
+                      onPressed: () async {
+                        await run(context, () => c.enqueue(j.filename), done: 'Added ${j.filename.split('/').last} again');
+                        if (mounted) _loadQueue();
+                      },
+                    ),
+                    IconButton(
                       tooltip: 'Remove',
                       icon: const Icon(Icons.close_rounded, size: 18),
                       onPressed: () async {
@@ -1635,6 +1644,10 @@ class _FileSheetState extends State<_FileSheet> {
                     StatTile(label: 'Your rating', value: '${(rs.reduce((a, b) => a + b) / rs.length).toStringAsFixed(1)} ★'),
                 ],
                 FilamentCheck(meta: m, client: c),
+                // The material guide's view of this file's filament.
+                if (materialFor('${m['filament_type'] ?? ''}'.split(';').first) case final g?)
+                  Hint('${g.name}: nozzle ${Units.deg(g.nozzleMin)}–${Units.deg(g.nozzleMax, unit: true)}, bed ${Units.deg(g.bedMin)}–${Units.deg(g.bedMax, unit: true)}'
+                      '${g.enclosure ? ', enclosure' : ''}${g.hardened ? ', hardened nozzle' : ''}. ${g.note}'),
                 if (tempWarning('${m['filament_type'] ?? ''}'.split(';').first,
                         (m['first_layer_extr_temp'] ?? m['nozzle_temperature']) as num?)
                     case final w?)

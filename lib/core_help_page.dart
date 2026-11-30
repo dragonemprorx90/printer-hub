@@ -11,6 +11,7 @@ import 'core_materials.dart';
 import 'core_tips.dart';
 import 'core_troubleshoot.dart';
 import 'moonraker.dart';
+import 'settings.dart';
 import 'ui.dart';
 
 /// The Help page's tabs, in order; [HelpPage.initialTab] takes one of these.
@@ -20,12 +21,12 @@ enum HelpTab { problems, guides, materials, glossary, errors, config, tips }
 /// explanations, config sections and tips. Opened from Settings, the
 /// console and History.
 class HelpPage extends StatefulWidget {
-  final HelpTab initialTab;
+  final HelpTab? initialTab; // null: the tab used last time
   final String initialQuery;
   final MoonrakerClient? client; // for the command reference's "on this printer" marks
-  const HelpPage({super.key, this.initialTab = HelpTab.problems, this.initialQuery = '', this.client});
+  const HelpPage({super.key, this.initialTab, this.initialQuery = '', this.client});
 
-  static Future<void> open(BuildContext context, {HelpTab tab = HelpTab.problems, String query = '', MoonrakerClient? client}) =>
+  static Future<void> open(BuildContext context, {HelpTab? tab, String query = '', MoonrakerClient? client}) =>
       Navigator.push(context, MaterialPageRoute(builder: (_) => HelpPage(initialTab: tab, initialQuery: query, client: client)));
 
   @override
@@ -33,7 +34,11 @@ class HelpPage extends StatefulWidget {
 }
 
 class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin {
-  late final _tabs = TabController(length: HelpTab.values.length, vsync: this, initialIndex: widget.initialTab.index);
+  late final TabController _tabs = TabController(
+      length: HelpTab.values.length,
+      vsync: this,
+      initialIndex: widget.initialTab?.index ?? settings.number('helpTab', 0).round().clamp(0, HelpTab.values.length - 1))
+    ..addListener(() => settings.setNumber('helpTab', _tabs.index.toDouble()));
   late final _q = TextEditingController(text: widget.initialQuery);
   String? _area;
 
