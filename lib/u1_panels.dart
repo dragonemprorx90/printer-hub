@@ -363,7 +363,8 @@ class SpoolmanPanel extends StatefulWidget {
 }
 
 class _SpoolmanPanelState extends State<SpoolmanPanel> {
-  String _spoolFind = '', _spoolSort = '';
+  String _spoolFind = '';
+  String _spoolSort = settings.text('spoolSort'); // remembered
   final _spoolFindCtl = TextEditingController();
   late Future<(List<Spool>, int?)?> _data = _load();
 
@@ -652,7 +653,10 @@ class _SpoolmanPanelState extends State<SpoolmanPanel> {
                           tooltip: 'Sort',
                           icon: const Icon(Icons.sort_rounded),
                           initialValue: _spoolSort,
-                          onSelected: (v) => setState(() => _spoolSort = v),
+                          onSelected: (v) {
+                            settings.setText('spoolSort', v);
+                            setState(() => _spoolSort = v);
+                          },
                           itemBuilder: (_) => const [
                             PopupMenuItem(value: '', child: Text('As in Spoolman')),
                             PopupMenuItem(value: 'left', child: Text('Least left first')),

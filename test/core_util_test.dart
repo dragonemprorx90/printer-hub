@@ -4,8 +4,9 @@ import 'package:printer_hub/core_util.dart';
 import 'package:printer_hub/update.dart' show isNewer;
 import 'package:printer_hub/wall_page.dart' show wallTileAspect;
 import 'package:printer_hub/screen_page.dart' show pngSize;
+import 'dart:convert';
 import 'dart:typed_data';
-import 'package:printer_hub/history_page.dart' show historyCsv, endedBadly, sortJobs, historySorts;
+import 'package:printer_hub/history_page.dart' show historyCsv, historyJson, endedBadly, sortJobs, historySorts;
 import 'package:printer_hub/moonraker.dart';
 import 'package:printer_hub/settings.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -160,6 +161,16 @@ void main() {
     expect(by('filament').first, 'c.gcode');
     expect(by('name'), ['A.gcode', 'b.gcode', 'c.gcode'], reason: 'case-insensitive');
     expect(historySorts.length, 7);
+  });
+
+  test('history JSON export has the same fields as the CSV', () async {
+    SharedPreferences.setMockInitialValues({});
+    await settings.load();
+    final out = jsonDecode(historyJson([PrintJob('a.gcode', 'completed', DateTime(2026, 2, 3), 61.6, 12.4, true, material: 'PLA')])) as List;
+    expect(out.single, containsPair('file', 'a.gcode'));
+    expect(out.single['duration_s'], 62);
+    expect(out.single['material'], 'PLA');
+    expect(out.single['started'], startsWith('2026-02-03'));
   });
 }
 

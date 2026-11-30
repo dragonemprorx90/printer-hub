@@ -19,7 +19,7 @@ import 'u1_panels.dart';
 import 'ui.dart';
 import 'workshop_page.dart';
 
-enum _Sort { newest, oldest, name, nameDesc, size, smallest, popular }
+enum _Sort { newest, oldest, name, nameDesc, size, smallest, popular, lastPrinted }
 
 const _gcodeExt = ['gcode', 'g', 'gco', '3mf'];
 final _isDesktop = !kIsWeb && (Platform.isMacOS || Platform.isWindows || Platform.isLinux);
@@ -382,6 +382,18 @@ class _FilesTabState extends State<FilesTab> {
         list.sort((a, b) => a.modified.compareTo(b.modified));
       case _Sort.smallest:
         list.sort((a, b) => a.size.compareTo(b.size));
+      case _Sort.lastPrinted:
+        // Most recently printed first; never-printed files after, newest first.
+        final last = <String, DateTime>{};
+        for (final j in c.lastHistory?.$1 ?? const <PrintJob>[]) {
+          if (last[j.filename] == null || j.start.isAfter(last[j.filename]!)) last[j.filename] = j.start;
+        }
+        list.sort((a, b) {
+          final x = last[a.path], y = last[b.path];
+          if (x != null && y != null) return y.compareTo(x);
+          if (x != null || y != null) return x != null ? -1 : 1;
+          return b.modified.compareTo(a.modified);
+        });
       case _Sort.popular:
         final jobs = c.lastHistory?.$1 ?? const <PrintJob>[];
         final n = <String, int>{for (final j in jobs) j.filename: 0};
@@ -653,6 +665,7 @@ class _FilesTabState extends State<FilesTab> {
             PopupMenuItem(value: _Sort.oldest, child: Text('Oldest first')),
             PopupMenuItem(value: _Sort.smallest, child: Text('Smallest first')),
             PopupMenuItem(value: _Sort.popular, child: Text('Printed most')),
+            PopupMenuItem(value: _Sort.lastPrinted, child: Text('Printed most recently')),
           ],
         ),
         PopupMenuButton<String>(

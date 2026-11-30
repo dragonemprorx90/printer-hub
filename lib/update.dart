@@ -306,7 +306,7 @@ Future<void> checkForUpdateNow(BuildContext context) async {
 Future<void> showUpdate(BuildContext context, UpdateInfo u) => showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('Update available: ${u.version}'),
+        title: Text('Update: $kAppVersion → ${u.version}'),
         content: SizedBox(
           width: 440,
           child: SingleChildScrollView(

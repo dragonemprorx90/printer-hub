@@ -814,6 +814,15 @@ class _SettingsPageState extends State<SettingsPage> {
                     onPressed: () => showAllNotes(context),
                   ),
                   ActionChip(
+                    avatar: const Icon(Icons.copy_rounded, size: 16),
+                    label: const Text('Copy version'),
+                    tooltip: 'For a bug report',
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: 'Printer Hub $kAppVersion (${Platform.operatingSystem})'));
+                      toast(context, 'Version copied');
+                    },
+                  ),
+                  ActionChip(
                     avatar: const Icon(Icons.help_outline_rounded, size: 16),
                     label: const Text('Help & reference'),
                     onPressed: () => HelpPage.open(context),

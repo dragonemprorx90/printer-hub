@@ -277,9 +277,13 @@ class _WallTile extends StatelessWidget {
               child: Column(children: [
                 Row(children: [
                   Expanded(
-                    child: Text(printer.name,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+                    // Tap the name to open the printer (double-tap anywhere works too).
+                    child: GestureDetector(
+                      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => PrinterPage(printer: printer))),
+                      child: Text(printer.name,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+                    ),
                   ),
                   StatusPill(state: s.state, online: s.online),
                 ]),

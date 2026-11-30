@@ -122,8 +122,9 @@ class _ConsoleTabState extends State<ConsoleTab> {
   /// macros and commands, then the reference.
   List<String> _suggestions() => suggestCommands(_ctl.text, [...widget.client.macros, ...widget.client.commands]);
 
-  Future<void> _save() async {
-    final text = widget.client.console.map((l) => '${fmtClock(l.time)}  ${l.kind == ConsoleKind.sent ? '> ' : ''}${l.text}').join('\n');
+  Future<void> _save({bool onlyShown = false}) async {
+    final lines = onlyShown ? _filter(widget.client.console) : widget.client.console;
+    final text = lines.map((l) => '${fmtClock(l.time)}  ${l.kind == ConsoleKind.sent ? '> ' : ''}${l.text}').join('\n');
     try {
       final saved = await FilePicker.saveFile(
           fileName: 'console-${fmtDate(DateTime.now())}.txt', bytes: Uint8List.fromList(utf8.encode(text)));
@@ -243,7 +244,15 @@ class _ConsoleTabState extends State<ConsoleTab> {
         selected: _hideTemps,
         onSelected: (v) => setState(() => _hideTemps = v),
       ),
-      IconButton(tooltip: 'Save to a file', icon: const Icon(Icons.save_alt_rounded), onPressed: _save),
+      PopupMenuButton<bool>(
+        tooltip: 'Save to a file',
+        icon: const Icon(Icons.save_alt_rounded),
+        onSelected: (shown) => _save(onlyShown: shown),
+        itemBuilder: (_) => const [
+          PopupMenuItem(value: false, child: Text('Save everything')),
+          PopupMenuItem(value: true, child: Text('Save the lines shown')),
+        ],
+      ),
       IconButton(
         tooltip: _clearedAt == null ? 'Clear the view (Ctrl+L)' : 'Show cleared lines again',
         icon: Icon(_clearedAt == null ? Icons.clear_all_rounded : Icons.restore_rounded),

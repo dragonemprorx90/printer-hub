@@ -99,6 +99,20 @@ void sortJobs(List<PrintJob> jobs, String by) {
 /// (error, klippy_shutdown, klippy_disconnected, interrupted, server_exit).
 bool endedBadly(PrintJob j) => !const {'completed', 'cancelled', 'in_progress'}.contains(j.status);
 
+/// History as JSON (a list of jobs with the same fields as the CSV).
+String historyJson(List<PrintJob> jobs) => const JsonEncoder.withIndent('  ').convert([
+      for (final j in jobs)
+        {
+          'file': j.filename,
+          'status': j.status,
+          'started': j.start.toIso8601String(),
+          'duration_s': j.duration.round(),
+          'filament_mm': j.filament.round(),
+          'material': j.material,
+          'est_cost': double.parse(jobCost(j).toStringAsFixed(2)),
+        },
+    ]);
+
 /// History as CSV (one row per job).
 String historyCsv(List<PrintJob> jobs) {
   final rows = [
@@ -197,11 +211,23 @@ class _HistoryTabState extends State<HistoryTab> {
   Future<void> _export() async {
     final jobs = _shown ?? _jobs;
     if (jobs == null) return;
+    // CSV for spreadsheets, JSON for scripts and other apps.
+    final json = await showModalBottomSheet<bool>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(title: Text('Export ${jobs.length} print${jobs.length == 1 ? '' : 's'} as…')),
+          ListTile(leading: const Icon(Icons.table_chart_outlined), title: const Text('CSV (spreadsheets)'), onTap: () => Navigator.pop(ctx, false)),
+          ListTile(leading: const Icon(Icons.data_object_rounded), title: const Text('JSON'), onTap: () => Navigator.pop(ctx, true)),
+        ]),
+      ),
+    );
+    if (json == null || !mounted) return;
     try {
       final saved = await FilePicker.saveFile(
-        fileName: 'print-history-${fmtDate(DateTime.now())}.csv',
-        bytes: Uint8List.fromList(utf8.encode(historyCsv(jobs))),
-        mimeType: 'text/csv',
+        fileName: 'print-history-${fmtDate(DateTime.now())}.${json ? 'json' : 'csv'}',
+        bytes: Uint8List.fromList(utf8.encode(json ? historyJson(jobs) : historyCsv(jobs))),
+        mimeType: json ? 'application/json' : 'text/csv',
       );
       if (saved != null && mounted) toast(context, 'Exported ${jobs.length} jobs');
     } catch (e) {

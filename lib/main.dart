@@ -9,6 +9,7 @@ import 'package:hub_link/hub_link.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'camera.dart';
+import 'core_help_page.dart';
 import 'core_tips.dart';
 import 'core_util.dart';
 import 'discovery.dart';
@@ -758,6 +759,11 @@ class _PrinterListPageState extends State<PrinterListPage> {
                                 onTap: () => setState(() => _tipShift++),
                                 child: Hint('Tip: ${tips[(tips.indexOf(tipOfTheDay()) + _tipShift) % tips.length]}'),
                               ),
+                            ),
+                            IconButton(
+                              tooltip: 'All tips',
+                              icon: const Icon(Icons.lightbulb_outline_rounded, size: 18),
+                              onPressed: () => HelpPage.open(context, tab: HelpTab.tips),
                             ),
                             IconButton(
                               tooltip: 'Hide tips for today (tap the tip for another)',
