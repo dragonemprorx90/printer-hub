@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 
+import 'core_materials.dart';
 import 'moonraker.dart';
 import 'settings.dart';
 import 'ui.dart';
@@ -14,8 +16,13 @@ class ControlTab extends StatefulWidget {
 }
 
 class _ControlTabState extends State<ControlTab> {
-  double _step = 1; // small by default: a slip near the bed is a crash
-  int _extrude = 10;
+  // Small by default (a slip near the bed is a crash); remembered per printer.
+  late double _step = const [0.1, 1.0, 10.0, 50.0].contains(settings.number('jogStep.${widget.printer.key}', 1))
+      ? settings.number('jogStep.${widget.printer.key}', 1)
+      : 1;
+  late int _extrude = const [1, 5, 10, 25, 50].contains(settings.number('extrudeLen.${widget.printer.key}', 10).round())
+      ? settings.number('extrudeLen.${widget.printer.key}', 10).round()
+      : 10;
   bool _moving = false; // a move from this pad is still running
 
   /// Runs one move at a time from the pad; the buttons stay locked until it
@@ -87,7 +94,7 @@ class _ControlTabState extends State<ControlTab> {
   Widget _movePanel(PrinterStatus s, bool busy) {
     final pos = s.position;
     String p(int i) => i < pos.length ? pos[i].toStringAsFixed(1) : '—';
-    final locked = busy || _moving;
+    final locked = busy || _moving || !s.online;
     Widget jog(String axis, double dir, IconData icon) => _PadButton(
           icon: icon,
           tooltip: axis == 'Z'
@@ -99,19 +106,34 @@ class _ControlTabState extends State<ControlTab> {
     return Panel(
       title: 'Move',
       icon: Icons.open_with_rounded,
-      trailing: InkWell(
-        // Tap to copy the position (for notes or a macro).
-        onTap: () {
-          Clipboard.setData(ClipboardData(text: 'X${p(0)} Y${p(1)} Z${p(2)}'));
-          toast(context, 'Position copied');
-        },
-        child: Text('X ${p(0)}  Y ${p(1)}  Z ${p(2)}',
-          style: mono.copyWith(color: C.muted, fontSize: 12))),
+      trailing: Tooltip(
+        message: 'Copy the position',
+        child: InkWell(
+          // Tap to copy the position (for notes or a macro).
+          onTap: () {
+            Clipboard.setData(ClipboardData(text: 'X${p(0)} Y${p(1)} Z${p(2)}'));
+            toast(context, 'Position copied');
+          },
+          child: Semantics(
+            button: true,
+            label: 'Position X ${p(0)}, Y ${p(1)}, Z ${p(2)}. Tap to copy.',
+            excludeSemantics: true,
+            child: Text('X ${p(0)}  Y ${p(1)}  Z ${p(2)}', style: mono.copyWith(color: C.muted, fontSize: 12)),
+          ),
+        )),
       child: Column(children: [
         if (busy)
           const Hint('Movement is locked while a print is running.')
-        else if (s.online && s.homedAxes.length < 3)
+        else if (!s.online)
+          const Hint('The printer is offline. Moving comes back when it reconnects.')
+        else if (s.homedAxes.length < 3)
           Hint('Axes not homed (${s.homedAxes.isEmpty ? 'none' : s.homedAxes.toUpperCase()} homed). Home before moving.'),
+        // A move from the pad is still running: the buttons wait for it.
+        AnimatedOpacity(
+          opacity: _moving ? 1 : 0,
+          duration: M.fast,
+          child: const Padding(padding: EdgeInsets.only(bottom: 6), child: LinearProgressIndicator(minHeight: 2)),
+        ),
         Row(mainAxisAlignment: MainAxisAlignment.center, children: [
           Column(children: [
             jog('Y', 1, Icons.keyboard_arrow_up_rounded),
@@ -150,23 +172,107 @@ class _ControlTabState extends State<ControlTab> {
                   value: v, label: Text(v < 1 ? '$v' : v.toStringAsFixed(0))),
           ],
           selected: {_step},
-          onSelectionChanged: (v) => setState(() => _step = v.first),
+          onSelectionChanged: (v) {
+            settings.setNumber('jogStep.${widget.printer.key}', v.first);
+            setState(() => _step = v.first);
+          },
         ),
         const SizedBox(height: 6),
         Text('Step (mm)', style: TextStyle(color: C.muted, fontSize: 12)),
+        const SizedBox(height: 10),
+        Wrap(alignment: WrapAlignment.center, spacing: 8, runSpacing: 8, children: [
+          OutlinedButton.icon(
+            onPressed: locked ? null : () => _move(() => c.home()),
+            icon: const Icon(Icons.home_work_outlined, size: 18),
+            label: const Text('Home all'),
+          ),
+          OutlinedButton.icon(
+            onPressed: locked
+                ? null
+                : () async {
+                    if (!await confirm(context, 'Turn the motors off?',
+                            message: 'The axes can then be moved by hand, and need homing again before the next move.',
+                            action: 'Motors off') ||
+                        !mounted) {
+                      return;
+                    }
+                    _move(c.motorsOff);
+                  },
+            icon: const Icon(Icons.power_off_outlined, size: 18),
+            label: const Text('Motors off'),
+          ),
+        ]),
       ]),
     );
   }
 
+  /// Heats the nozzle (and the bed) for a material from the guide, after
+  /// showing what it will set.
+  Future<void> _heatFor(bool busy) async {
+    final m = await showModalBottomSheet<FilamentGuide>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => const FractionallySizedBox(heightFactor: 0.75, child: _MaterialPicker()),
+    );
+    if (m == null || !mounted) return;
+    final bed = !busy; // mid-print the bed stays as the file set it
+    if (!await confirm(context, 'Heat for ${m.name}?',
+            message: 'Nozzle to ${Units.deg(m.nozzle, unit: true)}'
+                '${bed ? ' and bed to ${Units.deg(m.bed, unit: true)}' : ''}.\n\n${m.note}'
+                '${m.hardened ? '\n\nNeeds a hardened nozzle.' : ''}',
+            action: 'Heat') ||
+        !mounted) {
+      return;
+    }
+    settings.setText('lastMaterial.${widget.printer.key}', m.name);
+    run(context, () async {
+      await c.setHotend(m.nozzle);
+      if (bed) await c.setBed(m.bed);
+    }, done: 'Heating for ${m.name}');
+  }
+
   Widget _extruderPanel(PrinterStatus s, bool busy) {
     final cold = s.hotend < 170;
-    final disabled = busy || cold;
+    final disabled = busy || cold || !s.online;
+    final last = materials.where((m) => m.name == settings.text('lastMaterial.${widget.printer.key}')).firstOrNull;
     return Panel(
       title: 'Extruder',
       icon: Icons.water_drop_outlined,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        if (cold && !busy)
-          Hint('Nozzle is ${s.hotend.toStringAsFixed(0)}°C. Heat it to at least 170°C to extrude.'),
+        if (cold && !busy && s.online)
+          Hint(s.hotendTarget >= 170
+              ? 'Heating: ${s.hotend.toStringAsFixed(0)} of ${s.hotendTarget.toStringAsFixed(0)}°C. Extruding unlocks at 170°C.'
+              : 'Nozzle is ${s.hotend.toStringAsFixed(0)}°C. Heat it to at least 170°C to extrude.'),
+        if (!busy && s.online)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Wrap(spacing: 8, runSpacing: 8, children: [
+              ActionChip(
+                avatar: const Icon(Icons.local_fire_department_outlined, size: 16),
+                label: const Text('Heat for a material…'),
+                tooltip: 'Pick a filament; you see the temperatures before anything heats',
+                onPressed: () => _heatFor(busy),
+              ),
+              if (last != null)
+                ActionChip(
+                  avatar: const Icon(Icons.history_rounded, size: 16),
+                  label: Text('${last.name} ${Units.deg(last.nozzle)}'),
+                  tooltip: 'Heat for ${last.name} again',
+                  onPressed: () async {
+                    if (await confirm(context, 'Heat for ${last.name}?',
+                            message: 'Nozzle to ${Units.deg(last.nozzle, unit: true)} and bed to ${Units.deg(last.bed, unit: true)}.',
+                            action: 'Heat') &&
+                        mounted) {
+                      run(context, () async {
+                        await c.setHotend(last.nozzle);
+                        await c.setBed(last.bed);
+                      }, done: 'Heating for ${last.name}');
+                    }
+                  },
+                ),
+            ]),
+          ),
         SegmentedButton<int>(
           showSelectedIcon: false,
           segments: [
@@ -174,8 +280,13 @@ class _ControlTabState extends State<ControlTab> {
               ButtonSegment(value: v, label: Text('$v')),
           ],
           selected: {_extrude},
-          onSelectionChanged: (v) => setState(() => _extrude = v.first),
+          onSelectionChanged: (v) {
+            settings.setNumber('extrudeLen.${widget.printer.key}', v.first.toDouble());
+            setState(() => _extrude = v.first);
+          },
         ),
+        const SizedBox(height: 4),
+        Text('Length (mm)', textAlign: TextAlign.center, style: TextStyle(color: C.muted, fontSize: 12)),
         const SizedBox(height: 12),
         Row(children: [
           Expanded(
@@ -245,19 +356,20 @@ class _ControlTabState extends State<ControlTab> {
             child: Text('Pressure advance',
                 style: TextStyle(fontWeight: FontWeight.w700)),
           ),
-          Text(pa.toStringAsFixed(4), style: mono.copyWith(fontWeight: FontWeight.w700)),
+          Text(pa == 0 ? 'off' : pa.toStringAsFixed(4), style: mono.copyWith(fontWeight: FontWeight.w700)),
         ]),
         const SizedBox(height: 10),
         Wrap(spacing: 8, runSpacing: 8, children: [
           OutlinedButton(
-            onPressed: s.online
+            onPressed: s.online && pa > 0
                 ? () => run(context,
-                    () => c.setPressureAdvance((pa - 0.005).clamp(0, 2)))
+                    () => c.setPressureAdvance((pa - 0.005).clamp(0, 1)))
                 : null,
             child: const Text('− 0.005'),
           ),
           OutlinedButton(
-            onPressed: s.online
+            // Real values sit well under 1; past that is a typo, not a tune.
+            onPressed: s.online && pa + 0.005 <= 1
                 ? () => run(context, () => c.setPressureAdvance(pa + 0.005))
                 : null,
             child: const Text('+ 0.005'),
@@ -267,11 +379,13 @@ class _ControlTabState extends State<ControlTab> {
                 ? null
                 : () async {
                     final v = await askText(context, 'Pressure advance',
-                        initial: pa.toStringAsFixed(4), action: 'Set');
-                    final d = double.tryParse(v ?? '');
-                    if (d != null && d >= 0 && mounted) {
-                      run(context, () => c.setPressureAdvance(d));
+                        initial: pa.toStringAsFixed(4), hint: 'Usually 0.02–0.08 direct drive, 0.3–0.8 Bowden', action: 'Set');
+                    if (v == null || !mounted) return;
+                    final d = double.tryParse(v.trim().replaceAll(',', '.'));
+                    if (d == null || !d.isFinite || d < 0 || d > 1) {
+                      return toast(context, 'Pressure advance must be a number from 0 to 1', error: true);
                     }
+                    run(context, () => c.setPressureAdvance(d), done: 'Pressure advance ${d.toStringAsFixed(4)}');
                   },
             child: const Text('Set exact…'),
           ),
@@ -295,6 +409,10 @@ class _ControlTabState extends State<ControlTab> {
             min: 0,
             max: 1,
             display: pct,
+            exact: (context) async {
+              final p = await askNumber(context, '${f.label} speed', presets: const [0, 25, 50, 75, 100], unit: '%', max: 100);
+              return p == null ? null : p / 100;
+            },
             onCommit: (v) => run(context, () => c.setFan(f, v)),
           ),
         if (s.fans.isNotEmpty)
@@ -336,6 +454,10 @@ class _ControlTabState extends State<ControlTab> {
           max: 2,
           divisions: 30,
           display: pct,
+          exact: (context) async {
+            final p = await askNumber(context, 'Speed', presets: const [50, 75, 100, 125, 150], unit: '%', min: 10, max: 300);
+            return p == null ? null : p / 100;
+          },
           onCommit: (v) => run(context, () => c.setSpeed((v * 100).round())),
         ),
         _SliderRow(
@@ -347,6 +469,10 @@ class _ControlTabState extends State<ControlTab> {
           max: 1.25,
           divisions: 50,
           display: pct,
+          exact: (context) async {
+            final p = await askNumber(context, 'Flow', presets: const [90, 95, 100, 105, 110], unit: '%', min: 50, max: 150);
+            return p == null ? null : p / 100;
+          },
           onCommit: (v) => run(context, () => c.setFlow((v * 100).round())),
         ),
         if (s.led != null)
@@ -368,6 +494,12 @@ class _ControlTabState extends State<ControlTab> {
           hint: 'e.g. TEMP=220 SPEED=50', action: 'Run');
       if (params == null || !mounted) return;
       script = '$m $params'.trim();
+      if (busy &&
+          (!await confirm(context, 'Run $m during the print?',
+                  message: 'A print is running. Macros can move the printer or change temperatures.', action: 'Run') ||
+              !mounted)) {
+        return;
+      }
     } else {
       final ok = await confirm(
         context,
@@ -433,10 +565,20 @@ class _ControlTabState extends State<ControlTab> {
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         TextField(
           controller: _macroCtl,
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
             hintText: 'Search macros',
-            prefixIcon: Icon(Icons.search_rounded),
+            prefixIcon: const Icon(Icons.search_rounded),
             isDense: true,
+            suffixIcon: _macroFilter.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: 'Clear search',
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                    onPressed: () => setState(() {
+                      _macroCtl.clear();
+                      _macroFilter = '';
+                    }),
+                  ),
           ),
           onChanged: (v) => setState(() => _macroFilter = v),
         ),
@@ -453,15 +595,27 @@ class _ControlTabState extends State<ControlTab> {
                 avatar: Icon(Icons.history_rounded, size: 16, color: C.muted),
                 label: Text(r, style: mono.copyWith(fontSize: 12)),
                 onPressed: () async {
-                  if (!await confirm(context, 'Run $r again?', action: 'Run') || !mounted) return;
-                  run(context, () => c.gcode(r), done: 'Done');
+                  if (!await confirm(context, 'Run $r again?',
+                          message: busy ? 'A print is running. Macros can move the printer or change temperatures.' : null,
+                          action: 'Run') ||
+                      !mounted) {
+                    return;
+                  }
+                  run(context, () => c.gcode(r), done: '${r.split(' ').first} finished');
                 },
               ),
+            ActionChip(
+              avatar: Icon(Icons.clear_all_rounded, size: 16, color: C.muted),
+              label: const Text('Clear'),
+              tooltip: 'Forget the recent macros',
+              onPressed: () => setState(() => settings.setStrings('macros.recent.${widget.printer.key}', const [])),
+            ),
           ]),
           const SizedBox(height: 10),
         ],
         if (list.isEmpty)
-          const StateView.empty(Icons.code_off_rounded, 'No macros found')
+          StateView.empty(Icons.code_off_rounded,
+              c.macros.isEmpty ? 'This printer has no macros' : 'No macro matches "$_macroFilter"')
         else
           ConstrainedBox(
             constraints: const BoxConstraints(maxHeight: 340),
@@ -471,16 +625,23 @@ class _ControlTabState extends State<ControlTab> {
                   GestureDetector(
                     onLongPress: () => _macroMenu(m, busy),
                     onSecondaryTap: () => _macroMenu(m, busy),
-                    child: ActionChip(
-                      avatar: Icon(
-                        favs.contains(m)
-                            ? Icons.star_rounded
-                            : Icons.play_arrow_rounded,
-                        size: 16,
-                        color: favs.contains(m) ? C.warn : C.accent,
+                    child: Semantics(
+                      onLongPressHint: 'Options: parameters and favourites',
+                      customSemanticsActions: {
+                        const CustomSemanticsAction(label: 'Options'): () => _macroMenu(m, busy),
+                      },
+                      child: ActionChip(
+                        avatar: Icon(
+                          favs.contains(m)
+                              ? Icons.star_rounded
+                              : Icons.play_arrow_rounded,
+                          size: 16,
+                          color: favs.contains(m) ? C.warn : C.accent,
+                        ),
+                        label: Text(m),
+                        tooltip: 'Run $m (long-press for options)',
+                        onPressed: () => _runMacro(m, busy),
                       ),
-                      label: Text(m),
-                      onPressed: () => _runMacro(m, busy),
                     ),
                   ),
               ]),
@@ -598,7 +759,11 @@ class _SliderRow extends StatefulWidget {
   final String Function(double) display;
   final ValueChanged<double> onCommit;
 
+  /// Asks for an exact value when the number is tapped (null: no prompt).
+  final Future<double?> Function(BuildContext)? exact;
+
   const _SliderRow({
+    this.exact,
     super.key,
     required this.label,
     required this.icon,
@@ -616,16 +781,22 @@ class _SliderRow extends StatefulWidget {
 
 class _SliderRowState extends State<_SliderRow> {
   double? _local;
+  bool _dragging = false;
 
   @override
   void didUpdateWidget(_SliderRow old) {
     super.didUpdateWidget(old);
-    if (old.value != widget.value) _local = null;
+    // The printer's value moving (a fan ramping) doesn't yank the thumb
+    // out from under a drag.
+    if (old.value != widget.value && !_dragging) _local = null;
   }
 
   @override
   Widget build(BuildContext context) {
     final v = (_local ?? widget.value).clamp(widget.min, widget.max).toDouble();
+    // The label shows the real value, even past the slider's range (e.g.
+    // flow set to 140% from the console).
+    final shown = _local ?? widget.value;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Row(children: [
@@ -641,17 +812,78 @@ class _SliderRowState extends State<_SliderRow> {
             min: widget.min,
             max: widget.max,
             divisions: widget.divisions,
+            label: widget.display(v),
+            semanticFormatterCallback: widget.display,
+            onChangeStart: (_) => _dragging = true,
             onChanged: (x) => setState(() => _local = x),
-            onChangeEnd: widget.onCommit,
+            onChangeEnd: (x) {
+              _dragging = false;
+              widget.onCommit(x);
+            },
           ),
         ),
         SizedBox(
-          width: 48,
-          child: Text(widget.display(v),
-              textAlign: TextAlign.end,
-              style: const TextStyle(fontWeight: FontWeight.w700)),
+          width: 52,
+          child: InkWell(
+            onTap: widget.exact == null
+                ? null
+                : () async {
+                    final x = await widget.exact!(context);
+                    if (x == null || !mounted) return;
+                    setState(() => _local = x);
+                    widget.onCommit(x);
+                  },
+            child: Tooltip(
+              message: widget.exact == null ? '' : 'Type an exact value',
+              child: Text(widget.display(shown),
+                  textAlign: TextAlign.end,
+                  style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      decoration: widget.exact == null ? null : TextDecoration.underline,
+                      decorationStyle: TextDecorationStyle.dotted)),
+            ),
+          ),
         ),
       ]),
     );
+  }
+}
+
+/// Searchable filament list for "Heat for a material".
+class _MaterialPicker extends StatefulWidget {
+  const _MaterialPicker();
+  @override
+  State<_MaterialPicker> createState() => _MaterialPickerState();
+}
+
+class _MaterialPickerState extends State<_MaterialPicker> {
+  String _q = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = searchMaterials(_q);
+    return Column(children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        child: TextField(
+          autofocus: true,
+          decoration: const InputDecoration(isDense: true, hintText: 'Find a material, e.g. PETG', prefixIcon: Icon(Icons.search_rounded)),
+          onChanged: (v) => setState(() => _q = v),
+        ),
+      ),
+      Expanded(
+        child: rows.isEmpty
+            ? StateView.empty(Icons.search_off_rounded, 'No material matches "$_q"')
+            : ListView(children: [
+                for (final m in rows)
+                  ListTile(
+                    title: Text(m.name),
+                    subtitle: Text('Nozzle ${Units.deg(m.nozzle, unit: true)} (${Units.deg(m.nozzleMin)}–${Units.deg(m.nozzleMax)}) · '
+                        'bed ${Units.deg(m.bed, unit: true)}${m.enclosure ? ' · enclosure' : ''}${m.hardened ? ' · hardened nozzle' : ''}'),
+                    onTap: () => Navigator.pop(context, m),
+                  ),
+              ]),
+      ),
+    ]);
   }
 }
