@@ -78,7 +78,7 @@ class _SettingsPageState extends State<SettingsPage> {
     ('Bed has cooled alert', 'Notifications'), ('Print started / 25% 50% 75%', 'Notifications'),
     ('Nozzle temperature alert', 'Notifications'),
     ('Help: print problems, materials, glossary, errors', 'About'), ('Filament temperatures guide', 'About'),
-    ('Klipper error explanations', 'About'), ('printer.cfg sections', 'About'), ('Tips', 'About'),
+    ('Klipper error explanations', 'About'), ('Tip of the day', 'Appearance'), ('printer.cfg sections', 'About'), ('Tips', 'About'),
   ];
 
   Future<void> _find() async {
@@ -324,6 +324,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   ('twelveHour', '12-hour time', 'Shows 6:42 PM instead of 18:42'),
                   ('filamentGramsUnit', 'Filament in grams', 'Shows 12.4 g instead of 4.2 m'),
                   ('reduceMotion', 'Reduce motion', 'No sliding and fading, whatever the system setting'),
+                  ('hideTips', 'Hide the tip of the day', 'No printing tip on the home screen'),
                   ('bigButtons', 'Larger buttons', 'More room around everything you tap'),
                   ('awakePrinting', 'Keep the screen on during a print', 'While a printing printer is open'),
                   ('compactCards', 'Compact printer cards', 'Hides the temperatures on the printer list'),

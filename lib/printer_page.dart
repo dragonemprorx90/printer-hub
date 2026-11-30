@@ -11,6 +11,7 @@ import 'console_page.dart';
 import 'control_page.dart';
 import 'files_page.dart';
 import 'history_page.dart';
+import 'core_errors.dart';
 import 'core_util.dart';
 import 'moonraker.dart';
 import 'notify.dart';
@@ -652,6 +653,18 @@ class _JobPanel extends StatelessWidget {
                           'Check the printer is on and on the same network'),
                   style: TextStyle(color: C.muted, fontSize: 13),
                 ),
+                // A Klipper error or a failed connection: say what it means and what to do.
+                if ((s.online ? (s.message ?? '') : (client.linkError ?? '')) case final raw
+                    when explainError(raw) != null)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      style: TextButton.styleFrom(padding: EdgeInsets.zero, visualDensity: VisualDensity.compact),
+                      onPressed: () => showKlipperHint(context, explainError(raw)!, raw),
+                      icon: const Icon(Icons.lightbulb_outline_rounded, size: 16),
+                      label: const Text('What does this mean?'),
+                    ),
+                  ),
                 if (s.online)
                   if (client.lastHistory?.$1 case final jobs? when jobs.isNotEmpty)
                     Text(

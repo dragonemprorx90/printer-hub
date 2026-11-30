@@ -9,6 +9,7 @@ import 'package:hub_link/hub_link.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'camera.dart';
+import 'core_tips.dart';
 import 'core_util.dart';
 import 'discovery.dart';
 import 'gcode.dart';
@@ -451,6 +452,7 @@ class _PrinterListPageState extends State<PrinterListPage> {
 
   /// "While you were away…", worked out a few seconds after opening.
   String _away = '';
+  int _tipShift = 0; // tapping the tip shows the next one
 
   Future<void> _whileAway() async {
     final since = DateTime.fromMillisecondsSinceEpoch(settings.number('lastOpen', 0).toInt());
@@ -726,6 +728,24 @@ class _PrinterListPageState extends State<PrinterListPage> {
                                   onSelected: (_) => setState(() => settings.setText('listGroup', g)),
                                 ),
                               ),
+                          ]),
+                        ),
+                      // Tip of the day: one a day, hidden for the day with ×, or always in Settings.
+                      if (!settings.flag('hideTips', false) && settings.text('tipHiddenOn') != fmtDate(DateTime.now()))
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                          child: Row(children: [
+                            Expanded(
+                              child: InkWell(
+                                onTap: () => setState(() => _tipShift++),
+                                child: Hint('Tip: ${tips[(tips.indexOf(tipOfTheDay()) + _tipShift) % tips.length]}'),
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'Hide tips for today (tap the tip for another)',
+                              icon: const Icon(Icons.close_rounded, size: 18),
+                              onPressed: () => setState(() => settings.setText('tipHiddenOn', fmtDate(DateTime.now()))),
+                            ),
                           ]),
                         ),
                       if (_away.isNotEmpty)

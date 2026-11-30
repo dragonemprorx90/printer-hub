@@ -36,7 +36,7 @@ class AppSettings extends ChangeNotifier {
   static const lookKeys = [
     'theme', 'accent', 'highContrast', 'fahrenheit', 'twelveHour', 'textScale', 'splitView', 'openTab', 'reduceMotion',
     'wallSort', 'wallBusyOnly', 'wallCols', 'hideOffline', 'listSort', 'filesGrid', 'wallCycle', 'bigButtons', 'boldText', 'filamentGramsUnit', 'compactCards',
-    'awakePrinting',
+    'awakePrinting', 'hideTips',
   ];
 
   /// Puts the look and layout back to how a new install starts. Printers,
