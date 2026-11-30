@@ -48,6 +48,21 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
+  static const notifyKeys = [
+    'notifyDone', 'notifyError', 'notifyPause', 'notifyFailure', 'notifyFirstLayer', 'notifyAlmost', 'notifyHumidity',
+    'notifyMaintenance', 'notifyDrift', 'notifyStart', 'notifyBedCool', 'notifySilent', 'clearOnOpen', 'notifyQuarters',
+    'feedback', 'quietFrom', 'quietTo', 'humidityLimit',
+  ];
+
+  /// Alerts back to how a new install starts (which ones, quiet hours,
+  /// humidity limit). Per-printer mutes stay.
+  Future<void> resetNotifications() async {
+    for (final k in notifyKeys) {
+      await _p.remove(k);
+    }
+    notifyListeners();
+  }
+
   /// Per-printer colour (ARGB) to tell printers apart.
   int? printerColor(String key) => _p.getInt('printerColor.$key');
   void setPrinterColor(String key, int c) => _write(() => _p.setInt('printerColor.$key', c));

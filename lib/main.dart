@@ -403,8 +403,24 @@ class _PrinterListPageState extends State<PrinterListPage> {
     }
     dropClient(p);
     unwatchPrinter(p.key);
+    final at = _printers.indexOf(p);
     setState(() => _printers.remove(p));
     _save();
+    // Its settings (colour, notes, rules) are still stored, so Undo brings it all back.
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text('Removed ${p.name}'),
+        action: SnackBarAction(
+          label: 'Undo',
+          onPressed: () {
+            if (!mounted || _printers.any((x) => x.key == p.key)) return;
+            setState(() => _printers.insert(at.clamp(0, _printers.length), p));
+            watchPrinter(p, clientFor(p));
+            _save();
+          },
+        ),
+      ));
   }
 
   void _import(List<Printer> list) {
@@ -435,7 +451,7 @@ class _PrinterListPageState extends State<PrinterListPage> {
 
   @override
   Widget build(BuildContext context) {
-    // Keyboard: ⌘/Ctrl 1–9 open a printer, L the camera wall, comma Settings.
+    // Keyboard: ⌘/Ctrl 1–9 open a printer, L the camera wall, N add a printer, F find a file, comma Settings.
     final mod = Platform.isMacOS;
     return CallbackShortcuts(
       bindings: {
@@ -443,6 +459,8 @@ class _PrinterListPageState extends State<PrinterListPage> {
           SingleActivator(LogicalKeyboardKey(LogicalKeyboardKey.digit1.keyId + i), meta: mod, control: !mod):
               () => _open(_printers[i]),
         SingleActivator(LogicalKeyboardKey.keyL, meta: mod, control: !mod): () => _handleLaunch('printerhub://wall'),
+        SingleActivator(LogicalKeyboardKey.keyN, meta: mod, control: !mod): () => _edit(),
+        SingleActivator(LogicalKeyboardKey.keyF, meta: mod, control: !mod): _findFile,
         SingleActivator(LogicalKeyboardKey.comma, meta: mod, control: !mod): () => Navigator.push(
             context, MaterialPageRoute(builder: (_) => SettingsPage(printers: _printers, onImport: _import, onRestore: _reloadPrinters))),
       },

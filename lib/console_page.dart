@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'core_errors.dart';
+import 'core_help_page.dart';
 import 'core_gcode_ref.dart';
 import 'moonraker.dart';
 import 'settings.dart';
@@ -58,7 +59,13 @@ class ConsolePage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Console')),
+        appBar: AppBar(title: const Text('Console'), actions: [
+          IconButton(
+            tooltip: 'What errors mean',
+            icon: const Icon(Icons.help_outline_rounded),
+            onPressed: () => HelpPage.open(context, tab: HelpTab.errors, client: client),
+          ),
+        ]),
         body: ConsoleTab(client: client),
       );
 }
@@ -605,6 +612,13 @@ Future<void> showKlipperHint(BuildContext context, KlipperHint hint, String raw)
         ]),
         actions: [
           TextButton(onPressed: () => Clipboard.setData(ClipboardData(text: raw)), child: const Text('Copy error')),
+          TextButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              HelpPage.open(context, tab: HelpTab.problems, query: '');
+            },
+            child: const Text('More help'),
+          ),
           FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK')),
         ],
       ),
@@ -751,6 +765,8 @@ class _ReferenceState extends State<_Reference> {
                       },
                     ),
                     onTap: () => Navigator.pop(context, r.cmd),
+                    // Long-press: the whole usage, to fill in the values.
+                    onLongPress: () => Navigator.pop(context, r.usage),
                   ),
                 if (hits.isEmpty && macros.isEmpty) StateView.empty(Icons.search_off_rounded, 'No command matches "$_q"'),
               ]),

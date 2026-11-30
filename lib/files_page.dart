@@ -963,6 +963,7 @@ class _FilesTabState extends State<FilesTab> {
                     file: f,
                     client: c,
                     favourite: favs.contains(f.path),
+                    tags: settings.text('tags.$_favScope.${f.path}'),
                     showDir: !browsing,
                     selected: _sel.contains(f.path),
                     onTap: () => _sel.isEmpty ? _openFile(f) : _toggleSel(f.path),
@@ -1087,7 +1088,9 @@ class _FileTile extends StatelessWidget {
   final MoonrakerClient client;
   final bool favourite, showDir, selected;
   final VoidCallback onTap, onLongPress;
+  final String tags; // "a, b" as stored
   const _FileTile({
+    this.tags = '',
     required this.file,
     required this.client,
     required this.favourite,
@@ -1122,11 +1125,21 @@ class _FileTile extends StatelessWidget {
                       decoration: BoxDecoration(color: C.accent.withValues(alpha: 0.18), borderRadius: BorderRadius.circular(99)),
                       child: Text('new', style: T.caption.copyWith(color: C.ink(C.accent), fontWeight: FontWeight.w700)),
                     ),
+                  // The file printing right now.
+                  if (client.status.filename == file.path && const {'printing', 'paused'}.contains(client.status.state))
+                    Container(
+                      margin: const EdgeInsets.only(left: 6),
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                      decoration: BoxDecoration(color: C.warn.withValues(alpha: 0.18), borderRadius: BorderRadius.circular(99)),
+                      child: Text(client.status.state == 'paused' ? 'paused' : 'printing',
+                          style: T.caption.copyWith(color: C.ink(C.warn), fontWeight: FontWeight.w700)),
+                    ),
                 ]),
                 const SizedBox(height: 2),
                 Text(
                   '${fmtBytes(file.size)} · ${fmtAgo(file.modified)}'
-                  '${showDir && file.dir.isNotEmpty ? ' · ${file.dir}' : ''}',
+                  '${showDir && file.dir.isNotEmpty ? ' · ${file.dir}' : ''}'
+                  '${tagsOf(tags).isEmpty ? '' : ' · ${tagsOf(tags).map((t) => '#$t').join(' ')}'}',
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(color: C.muted, fontSize: 12),
                 ),

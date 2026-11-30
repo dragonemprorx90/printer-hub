@@ -78,7 +78,7 @@ class _SettingsPageState extends State<SettingsPage> {
     ('Bed has cooled alert', 'Notifications'), ('Print started / 25% 50% 75%', 'Notifications'),
     ('Nozzle temperature alert', 'Notifications'),
     ('Help: print problems, materials, glossary, errors', 'About'), ('Filament temperatures guide', 'About'),
-    ('Klipper error explanations', 'About'), ('Tip of the day', 'Appearance'), ('printer.cfg sections', 'About'), ('Tips', 'About'),
+    ('Klipper error explanations', 'About'), ('Reset alerts to defaults', 'Notifications'), ('Tip of the day', 'Appearance'), ('printer.cfg sections', 'About'), ('Tips', 'About'),
   ];
 
   Future<void> _find() async {
@@ -526,6 +526,22 @@ class _SettingsPageState extends State<SettingsPage> {
                       },
                     ),
                 ]),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton(
+                    onPressed: () async {
+                      if (!await confirm(context, 'Reset alerts to the defaults?',
+                              message: 'Which alerts you get, quiet hours and the humidity limit go back to how a new install starts.',
+                              action: 'Reset') ||
+                          !mounted) {
+                        return;
+                      }
+                      await settings.resetNotifications();
+                      _refresh();
+                    },
+                    child: const Text('Reset alerts to defaults'),
+                  ),
+                ),
                 Text(
                   'Alerts arrive while Printer Hub is open or in the background. '
                   'The system may ask you to allow notifications the first time. '

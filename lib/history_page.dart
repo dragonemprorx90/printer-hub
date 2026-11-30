@@ -751,7 +751,8 @@ class _JobTile extends StatelessWidget {
             style: const TextStyle(fontWeight: FontWeight.w600)),
         subtitle: Text(
           [
-            fmtAgo(job.start),
+            // "3d ago, 14:20": when in the day, too.
+            DateTime.now().difference(job.start).inHours < 1 ? fmtAgo(job.start) : '${fmtAgo(job.start)}, ${fmtTime(job.start)}',
             fmtDuration(job.duration),
             fmtFilament(job.filament),
             ?job.material,

@@ -468,6 +468,8 @@ class _TileState extends State<Tile> {
             child: InkWell(
               onTap: widget.onTap,
               onLongPress: widget.onLongPress,
+              // Desktop: right-click does what a long-press does.
+              onSecondaryTap: widget.onLongPress,
               onHighlightChanged: (v) => setState(() => _down = v),
               child: widget.child,
             ),
