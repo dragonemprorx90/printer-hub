@@ -5,7 +5,7 @@ import 'package:printer_hub/update.dart' show isNewer;
 import 'package:printer_hub/wall_page.dart' show wallTileAspect;
 import 'package:printer_hub/screen_page.dart' show pngSize;
 import 'dart:typed_data';
-import 'package:printer_hub/history_page.dart' show historyCsv, endedBadly;
+import 'package:printer_hub/history_page.dart' show historyCsv, endedBadly, sortJobs, historySorts;
 import 'package:printer_hub/moonraker.dart';
 import 'package:printer_hub/settings.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -145,4 +145,27 @@ void main() {
       ..setUint32(20, 320);
     expect(pngSize(png), (480, 320));
   });
+
+  test('history sorts', () async {
+    SharedPreferences.setMockInitialValues({});
+    await settings.load();
+    final a = PrintJob('b.gcode', 'completed', DateTime(2026, 1, 1), 100, 50, true);
+    final b = PrintJob('A.gcode', 'completed', DateTime(2026, 1, 3), 300, 10, true);
+    final c = PrintJob('c.gcode', 'completed', DateTime(2026, 1, 2), 200, 900, true);
+    List<String> by(String k) => [for (final j in ([a, b, c]..let((l) => sortJobs(l, k)))) j.filename];
+    expect(by('newest'), ['A.gcode', 'c.gcode', 'b.gcode']);
+    expect(by('oldest'), ['b.gcode', 'c.gcode', 'A.gcode']);
+    expect(by('longest').first, 'A.gcode');
+    expect(by('shortest').first, 'b.gcode');
+    expect(by('filament').first, 'c.gcode');
+    expect(by('name'), ['A.gcode', 'b.gcode', 'c.gcode'], reason: 'case-insensitive');
+    expect(historySorts.length, 7);
+  });
+}
+
+extension<T> on List<T> {
+  List<T> let(void Function(List<T>) f) {
+    f(this);
+    return this;
+  }
 }

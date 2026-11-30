@@ -242,6 +242,18 @@ class _ConsoleTabState extends State<ConsoleTab> {
         icon: Icon(_clearedAt == null ? Icons.clear_all_rounded : Icons.restore_rounded),
         onPressed: _clearView,
       ),
+      PopupMenuButton<double>(
+        tooltip: 'Text size',
+        icon: const Icon(Icons.format_size_rounded),
+        initialValue: settings.number('console.size', 13),
+        onSelected: (v) => setState(() => settings.setNumber('console.size', v)),
+        itemBuilder: (_) => const [
+          PopupMenuItem(value: 11.0, child: Text('Small text')),
+          PopupMenuItem(value: 13.0, child: Text('Normal text')),
+          PopupMenuItem(value: 15.0, child: Text('Large text')),
+          PopupMenuItem(value: 18.0, child: Text('Extra large text')),
+        ],
+      ),
       IconButton(
         tooltip: times ? 'Hide times' : 'Show times',
         icon: Icon(times ? Icons.schedule_rounded : Icons.schedule_outlined),
@@ -562,7 +574,8 @@ class _Line extends StatelessWidget {
             const SizedBox(width: 10),
           ],
           Expanded(
-            child: Text(line.kind == ConsoleKind.sent ? '> ${line.text}' : line.text, style: mono.copyWith(color: color)),
+            child: Text(line.kind == ConsoleKind.sent ? '> ${line.text}' : line.text,
+                style: mono.copyWith(color: color, fontSize: settings.number('console.size', 13))),
           ),
           if (hint != null)
             SizedBox(

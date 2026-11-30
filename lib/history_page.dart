@@ -69,6 +69,32 @@ String _csvCell(Object? v) {
   return s.contains(RegExp('[",\r\n]')) ? '"${s.replaceAll('"', '""')}"' : s;
 }
 
+/// Sort orders for the History list (key: menu label).
+const historySorts = {
+  'newest': 'Newest first',
+  'oldest': 'Oldest first',
+  'longest': 'Longest first',
+  'shortest': 'Shortest first',
+  'filament': 'Most filament',
+  'cost': 'Most expensive',
+  'name': 'By name',
+};
+
+/// Sorts [jobs] in place by one of [historySorts]' keys.
+void sortJobs(List<PrintJob> jobs, String by) {
+  final c = switch (by) {
+    'oldest' => (PrintJob a, PrintJob b) => a.start.compareTo(b.start),
+    'longest' => (PrintJob a, PrintJob b) => b.duration.compareTo(a.duration),
+    'shortest' => (PrintJob a, PrintJob b) => a.duration.compareTo(b.duration),
+    'filament' => (PrintJob a, PrintJob b) => b.filament.compareTo(a.filament),
+    'cost' => (PrintJob a, PrintJob b) => jobCost(b).compareTo(jobCost(a)),
+    'name' => (PrintJob a, PrintJob b) =>
+        a.filename.split('/').last.toLowerCase().compareTo(b.filename.split('/').last.toLowerCase()),
+    _ => (PrintJob a, PrintJob b) => b.start.compareTo(a.start),
+  };
+  jobs.sort(c);
+}
+
 /// Ended badly: anything but completed, cancelled or still running
 /// (error, klippy_shutdown, klippy_disconnected, interrupted, server_exit).
 bool endedBadly(PrintJob j) => !const {'completed', 'cancelled', 'in_progress'}.contains(j.status);
@@ -108,10 +134,15 @@ class _HistoryTabState extends State<HistoryTab> {
   List<PrintJob>? _jobs;
   HistoryTotals? _totals;
   String? _error;
-  String _filter = 'all';
+  // The status filter, time span and sort are remembered per printer.
+  String get _pk => '${widget.client.host}:${widget.client.port}';
+  late String _filter = const {'all', 'completed', 'cancelled', 'failed'}.contains(settings.text('histFilter.$_pk'))
+      ? settings.text('histFilter.$_pk')
+      : 'all';
   String _query = '', _material = '';
-  int _days = 0; // 0 = all time
-  bool _notesOnly = false;
+  late int _days = settings.number('histDays.$_pk', 0).round(); // 0 = all time
+  late String _sort = historySorts.containsKey(settings.text('histSort.$_pk')) ? settings.text('histSort.$_pk') : 'newest';
+  bool _notesOnly = false, _goodOnly = false;
 
   @override
   void initState() {
@@ -152,9 +183,12 @@ class _HistoryTabState extends State<HistoryTab> {
   List<PrintJob>? _shown;
 
   void _clearFilters() => setState(() {
+        settings.setText('histFilter.$_pk', 'all');
+        settings.setNumber('histDays.$_pk', 0);
         _filter = 'all';
         _days = 0;
         _notesOnly = false;
+        _goodOnly = false;
         _material = '';
         _search.clear();
         _query = '';
@@ -194,6 +228,10 @@ class _HistoryTabState extends State<HistoryTab> {
         .where((j) => !_notesOnly ||
             settings.text('jobNote.${widget.client.host}:${widget.client.port}.${jobKey(j)}').isNotEmpty)
         .toList();
+    if (_goodOnly) {
+      shown.retainWhere((j) => settings.number('rating.$_pk.${jobKey(j)}', 0) >= 4);
+    }
+    sortJobs(shown, _sort);
     // Notes match the search too ("which print did I note 'warped' on?").
     if (_query.trim().isNotEmpty) {
       final q = _query.trim().toLowerCase();
@@ -237,7 +275,7 @@ class _HistoryTabState extends State<HistoryTab> {
                     padding: const EdgeInsets.only(bottom: 12),
                     child: Hint('Couldn\'t refresh: ${cleanError(_error!)}. Showing the last history loaded.', color: C.ink(C.warn)),
                   ),
-                _StatsPanel(jobs: jobs, totals: _totals, onExport: _export),
+                _StatsPanel(jobs: jobs, totals: _totals, onExport: _export, exportCount: shown.length),
                 const SizedBox(height: 16),
                 LayoutBuilder(builder: (context, c) {
                   final monthly = _MonthlyPanel(jobs: jobs);
@@ -262,18 +300,46 @@ class _HistoryTabState extends State<HistoryTab> {
                     ChoiceChip(
                       label: Text(label),
                       selected: _filter == key,
-                      onSelected: (_) => setState(() => _filter = key),
+                      onSelected: (_) {
+                        settings.setText('histFilter.$_pk', key);
+                        setState(() => _filter = key);
+                      },
                     ),
                 ]),
                 const SizedBox(height: 8),
                 Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
                   for (final (d, label) in const [(0, 'All time'), (7, '7 days'), (30, '30 days'), (90, '90 days')])
-                    ChoiceChip(label: Text(label), selected: _days == d, onSelected: (_) => setState(() => _days = d)),
+                    ChoiceChip(
+                        label: Text(label),
+                        selected: _days == d,
+                        onSelected: (_) {
+                          settings.setNumber('histDays.$_pk', d.toDouble());
+                          setState(() => _days = d);
+                        }),
                   FilterChip(
                     avatar: const Icon(Icons.edit_note_rounded, size: 16),
                     label: const Text('With notes'),
                     selected: _notesOnly,
                     onSelected: (v) => setState(() => _notesOnly = v),
+                  ),
+                  FilterChip(
+                    avatar: const Icon(Icons.star_rounded, size: 16),
+                    label: const Text('Rated 4+'),
+                    tooltip: 'Prints you rated 4 or 5 stars',
+                    selected: _goodOnly,
+                    onSelected: (v) => setState(() => _goodOnly = v),
+                  ),
+                  PopupMenuButton<String>(
+                    tooltip: 'Sort prints',
+                    initialValue: _sort,
+                    onSelected: (v) {
+                      settings.setText('histSort.$_pk', v);
+                      setState(() => _sort = v);
+                    },
+                    itemBuilder: (_) => [
+                      for (final e in historySorts.entries) PopupMenuItem(value: e.key, child: Text(e.value)),
+                    ],
+                    child: Chip(avatar: const Icon(Icons.sort_rounded, size: 16), label: Text(historySorts[_sort]!)),
                   ),
                   if (materials.length > 1)
                     DropdownButton<String>(
@@ -327,7 +393,8 @@ class _StatsPanel extends StatelessWidget {
   final List<PrintJob> jobs;
   final HistoryTotals? totals;
   final VoidCallback onExport;
-  const _StatsPanel({required this.jobs, required this.totals, required this.onExport});
+  final int exportCount;
+  const _StatsPanel({required this.jobs, required this.totals, required this.onExport, required this.exportCount});
 
   @override
   Widget build(BuildContext context) {
@@ -346,7 +413,8 @@ class _StatsPanel extends StatelessWidget {
       trailing: TextButton.icon(
         onPressed: jobs.isEmpty ? null : onExport,
         icon: const Icon(Icons.download_rounded, size: 18),
-        label: const Text('Export CSV'),
+        // Says how many: the export follows the filters below.
+        label: Text(exportCount == jobs.length ? 'Export CSV' : 'Export $exportCount'),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
        Wrap(spacing: 28, runSpacing: 14, children: [
@@ -611,6 +679,14 @@ class _JobTile extends StatelessWidget {
               icon: const Icon(Icons.slideshow_rounded),
               label: const Text('Play'),
             ),
+          TextButton.icon(
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: _summary()));
+              toast(ctx, 'Copied');
+            },
+            icon: const Icon(Icons.copy_rounded, size: 18),
+            label: const Text('Copy'),
+          ),
           if (!jobOk(job) && job.status != 'in_progress')
             TextButton.icon(
               onPressed: () => HelpPage.open(ctx, client: client),
@@ -622,6 +698,10 @@ class _JobTile extends StatelessWidget {
       ),
     );
   }
+
+  /// One line about this print, for the clipboard.
+  String _summary() => '${job.filename.split('/').last} · ${job.status} · ${fmtDate(job.start)} ${fmtTime(job.start)} · '
+      '${fmtDuration(job.duration)} · ${fmtFilament(job.filament)} · ${money(jobCost(job))}';
 
   String? _reason(PrintJob j) {
     try {
@@ -645,9 +725,7 @@ class _JobTile extends StatelessWidget {
       child: ListTile(
         onTap: () => _pictures(context),
         onLongPress: () {
-          Clipboard.setData(ClipboardData(
-              text: '$name · ${job.status} · ${fmtDate(job.start)} · ${fmtDuration(job.duration)} · '
-                  '${fmtFilament(job.filament)} · ${money(jobCost(job))}'));
+          Clipboard.setData(ClipboardData(text: _summary()));
           toast(context, 'Copied');
         },
         leading: job.exists

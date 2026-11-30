@@ -105,12 +105,23 @@ class _PrinterPageState extends State<PrinterPage> {
     final body = IndexedStack(index: _tab, children: [
       for (final (i, t) in tabs.indexed) _TabPane(active: i == _tab, child: t),
     ]);
-    // Keyboard: Ctrl+Tab / Ctrl+Shift+Tab switch tabs, Esc goes back.
+    // Keyboard: Ctrl+Tab / Ctrl+Shift+Tab switch tabs, Ctrl+1…5 jump, Esc goes back.
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.tab, control: true): () => _go((_tab + 1) % 5),
         const SingleActivator(LogicalKeyboardKey.tab, control: true, shift: true): () => _go((_tab + 4) % 5),
         const SingleActivator(LogicalKeyboardKey.escape): () => Navigator.maybePop(context),
+        // Ctrl+1…5 (Cmd on a Mac) jump straight to a tab.
+        for (final (i, k) in const [
+          LogicalKeyboardKey.digit1,
+          LogicalKeyboardKey.digit2,
+          LogicalKeyboardKey.digit3,
+          LogicalKeyboardKey.digit4,
+          LogicalKeyboardKey.digit5,
+        ].indexed) ...{
+          SingleActivator(k, control: true): () => _go(i),
+          SingleActivator(k, meta: true): () => _go(i),
+        },
       },
       child: Focus(autofocus: true, child: _layout(body)),
     );

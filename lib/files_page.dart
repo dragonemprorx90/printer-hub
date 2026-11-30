@@ -19,7 +19,7 @@ import 'u1_panels.dart';
 import 'ui.dart';
 import 'workshop_page.dart';
 
-enum _Sort { newest, oldest, name, size, smallest, popular }
+enum _Sort { newest, oldest, name, nameDesc, size, smallest, popular }
 
 const _gcodeExt = ['gcode', 'g', 'gco', '3mf'];
 final _isDesktop = !kIsWeb && (Platform.isMacOS || Platform.isWindows || Platform.isLinux);
@@ -43,7 +43,8 @@ class _FilesTabState extends State<FilesTab> {
   // Remembered per printer.
   late _Sort _sort = _Sort.values.asNameMap()[settings.text('filesSort.${widget.printer.key}')] ?? _Sort.newest;
   String? _allError; // listing every file failed (search, favourites, recent)
-  bool _favOnly = false, _dragging = false, _uploading = false, _recentOnly = false;
+  bool _favOnly = false, _dragging = false, _uploading = false, _recentOnly = false, _newOnly = false;
+  final _searchFocus = FocusNode();
   List<QueuedJob> _queue = const [];
   final _sel = <String>{}; // long-press to select several files
   String _queueState = '';
@@ -55,6 +56,7 @@ class _FilesTabState extends State<FilesTab> {
   @override
   void dispose() {
     _searchCtl.dispose();
+    _searchFocus.dispose();
     super.dispose();
   }
 
@@ -83,7 +85,7 @@ class _FilesTabState extends State<FilesTab> {
       if (mounted && path == _path) setState(() => _error = '$e');
     }
     // Searching or filtering lists every file: refill it after a reload.
-    if (mounted && (_query.isNotEmpty || _favOnly || _recentOnly)) _ensureAll();
+    if (mounted && (_query.isNotEmpty || _favOnly || _recentOnly || _newOnly)) _ensureAll();
     _loadQueue();
   }
 
@@ -170,7 +172,16 @@ class _FilesTabState extends State<FilesTab> {
             ),
             OutlinedButton.icon(
               style: OutlinedButton.styleFrom(foregroundColor: C.danger),
-              onPressed: () async {
+              onPressed: _deleteSelected,
+              icon: const Icon(Icons.delete_outline_rounded),
+              label: const Text('Delete'),
+            ),
+            TextButton(onPressed: () => setState(_sel.clear), child: const Text('Done')),
+          ]),
+        ),
+      );
+
+  Future<void> _deleteSelected() async {
                 final picked = _sel.toList();
                 final names = [for (final p in picked.take(5)) p.split('/').last];
                 if (!await confirm(context, 'Delete ${picked.length} file${picked.length == 1 ? '' : 's'}?',
@@ -189,14 +200,7 @@ class _FilesTabState extends State<FilesTab> {
                 setState(_sel.clear);
                 _all = null;
                 _load();
-              },
-              icon: const Icon(Icons.delete_outline_rounded),
-              label: const Text('Delete'),
-            ),
-            TextButton(onPressed: () => setState(_sel.clear), child: const Text('Done')),
-          ]),
-        ),
-      );
+  }
 
   Future<void> _loadQueue() async {
     try {
@@ -350,7 +354,7 @@ class _FilesTabState extends State<FilesTab> {
   List<GcodeFile> get _visible {
     final favs = settings.favourites(_favScope);
     final q = _query.toLowerCase();
-    final source = (_query.isNotEmpty || _favOnly || _recentOnly) ? (_all ?? const []) : (_files ?? const []);
+    final source = (_query.isNotEmpty || _favOnly || _recentOnly || _newOnly) ? (_all ?? const []) : (_files ?? const []);
     final recent = {
       for (final j in c.lastHistory?.$1 ?? const <PrintJob>[])
         if (DateTime.now().difference(j.start).inDays < 30) j.filename,
@@ -359,6 +363,7 @@ class _FilesTabState extends State<FilesTab> {
       for (final f in source)
         if ((!_favOnly || favs.contains(f.path)) &&
             (!_recentOnly || recent.contains(f.path)) &&
+            (!_newOnly || DateTime.now().difference(f.modified).inHours < 24) &&
             (q.isEmpty ||
                 f.path.toLowerCase().contains(q) ||
                 (q.startsWith('#') && hasTag(settings.text('tags.$_favScope.${f.path}'), q.substring(1)))))
@@ -369,6 +374,8 @@ class _FilesTabState extends State<FilesTab> {
         list.sort((a, b) => b.modified.compareTo(a.modified));
       case _Sort.name:
         list.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      case _Sort.nameDesc:
+        list.sort((a, b) => b.name.toLowerCase().compareTo(a.name.toLowerCase()));
       case _Sort.size:
         list.sort((a, b) => b.size.compareTo(a.size));
       case _Sort.oldest:
@@ -583,7 +590,7 @@ class _FilesTabState extends State<FilesTab> {
 
   @override
   Widget build(BuildContext context) {
-    final browsing = _query.isEmpty && !_favOnly && !_recentOnly;
+    final browsing = _query.isEmpty && !_favOnly && !_recentOnly && !_newOnly;
     final files = _visible;
     final crumbs = _path.isEmpty ? <String>[] : _path.split('/');
 
@@ -593,6 +600,7 @@ class _FilesTabState extends State<FilesTab> {
         Expanded(
           child: TextField(
             controller: _searchCtl,
+            focusNode: _searchFocus,
             decoration: InputDecoration(
                 hintText: 'Search all files, or #tag',
                 prefixIcon: const Icon(Icons.search_rounded),
@@ -633,7 +641,8 @@ class _FilesTabState extends State<FilesTab> {
           },
           itemBuilder: (_) => const [
             PopupMenuItem(value: _Sort.newest, child: Text('Newest first')),
-            PopupMenuItem(value: _Sort.name, child: Text('Name')),
+            PopupMenuItem(value: _Sort.name, child: Text('Name A–Z')),
+            PopupMenuItem(value: _Sort.nameDesc, child: Text('Name Z–A')),
             PopupMenuItem(value: _Sort.size, child: Text('Largest first')),
             PopupMenuItem(value: _Sort.oldest, child: Text('Oldest first')),
             PopupMenuItem(value: _Sort.smallest, child: Text('Smallest first')),
@@ -642,7 +651,7 @@ class _FilesTabState extends State<FilesTab> {
         ),
         PopupMenuButton<String>(
           tooltip: 'More',
-          icon: Icon(Icons.more_vert_rounded, color: _recentOnly ? C.accent : null),
+          icon: Icon(Icons.more_vert_rounded, color: _recentOnly || _newOnly ? C.accent : null),
           onSelected: (v) {
             switch (v) {
               case 'grid':
@@ -653,6 +662,9 @@ class _FilesTabState extends State<FilesTab> {
               case 'recent':
                 setState(() => _recentOnly = !_recentOnly);
                 if (_recentOnly) _ensureAll();
+              case 'new':
+                setState(() => _newOnly = !_newOnly);
+                if (_newOnly) _ensureAll();
               case 'tags':
                 _tagList();
               case 'tidy':
@@ -663,6 +675,7 @@ class _FilesTabState extends State<FilesTab> {
           },
           itemBuilder: (_) => [
             CheckedPopupMenuItem(value: 'recent', checked: _recentOnly, child: const Text('Printed in the last 30 days')),
+            CheckedPopupMenuItem(value: 'new', checked: _newOnly, child: const Text('Added in the last 24 hours')),
             PopupMenuItem(value: 'grid', child: Text(settings.flag('filesGrid', false) ? 'Show as a list' : 'Show as a grid')),
             const PopupMenuItem(value: 'refresh', child: Text('Refresh')),
             const PopupMenuDivider(),
@@ -855,13 +868,16 @@ class _FilesTabState extends State<FilesTab> {
                     Icons.search_off_rounded,
                     _query.isNotEmpty
                         ? 'No files match "$_query"${_favOnly || _recentOnly ? ' with the filters on' : ''}'
-                        : 'No files printed in the last 30 days',
+                        : _newOnly
+                            ? 'No files added in the last 24 hours'
+                            : 'No files printed in the last 30 days',
                     action: TextButton(
                       onPressed: () => setState(() {
                         _searchCtl.clear();
                         _query = '';
                         _favOnly = false;
                         _recentOnly = false;
+                        _newOnly = false;
                       }),
                       child: const Text('Clear search and filters'),
                     ),
@@ -957,7 +973,22 @@ class _FilesTabState extends State<FilesTab> {
       );
     }
 
-    Widget body = Center(
+    Widget body = CallbackShortcuts(
+      // Desktop: Ctrl/Cmd+F search, Ctrl/Cmd+A select all shown, Delete
+      // deletes the selection (asks first), Esc clears the selection.
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true): _searchFocus.requestFocus,
+        const SingleActivator(LogicalKeyboardKey.keyF, meta: true): _searchFocus.requestFocus,
+        const SingleActivator(LogicalKeyboardKey.keyA, control: true): () => setState(() => _sel.addAll(_visible.map((f) => f.path))),
+        const SingleActivator(LogicalKeyboardKey.keyA, meta: true): () => setState(() => _sel.addAll(_visible.map((f) => f.path))),
+        // Only with a selection, so Esc still goes back from the page otherwise.
+        if (_sel.isNotEmpty) ...{
+          const SingleActivator(LogicalKeyboardKey.delete): _deleteSelected,
+          const SingleActivator(LogicalKeyboardKey.backspace, meta: true): _deleteSelected,
+          const SingleActivator(LogicalKeyboardKey.escape): () => setState(_sel.clear),
+        },
+      },
+      child: Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 960),
         child: Column(children: [
@@ -968,7 +999,7 @@ class _FilesTabState extends State<FilesTab> {
           Expanded(child: AnimatedSwitcher(duration: M.base, child: list)),
         ]),
       ),
-    );
+    ));
     if (_isDesktop) {
       body = DropTarget(
         onDragEntered: (_) => setState(() => _dragging = true),

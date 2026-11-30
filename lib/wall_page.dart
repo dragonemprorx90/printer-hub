@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'core_util.dart';
 
 import 'camera.dart';
@@ -37,8 +38,13 @@ class _WallPageState extends State<WallPage> {
     super.initState();
     if (_awake) Awake.hold('wall');
     // One big printer at a time, next every 15 s (for a TV or a spare tablet).
-    _cycleTimer = Timer.periodic(const Duration(seconds: 15), (_) {
-      if (_cycle && mounted) setState(() => _at++);
+    // Ticks every second; moves on once the chosen interval has passed.
+    _cycleTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!_cycle || !mounted || _held) return;
+      if (++_since >= _every) {
+        _since = 0;
+        setState(() => _at++);
+      }
     });
     _clock = Timer.periodic(const Duration(seconds: 30), (_) {
       if (mounted) setState(() {});
@@ -63,6 +69,16 @@ class _WallPageState extends State<WallPage> {
 
   bool get _busyOnly => settings.flag('wallBusyOnly', false);
   bool get _cycle => settings.flag('wallCycle', false);
+  int get _every => const [5, 15, 30, 60].contains(settings.number('wallCycleSecs', 15).round())
+      ? settings.number('wallCycleSecs', 15).round()
+      : 15;
+  int _since = 0; // seconds since the cycle last moved on
+  bool _held = false; // Space pauses the cycle
+
+  void _step(int by) => setState(() {
+        _since = 0;
+        _at += by;
+      });
   int _at = 0; // which printer the cycle shows
   Timer? _cycleTimer, _clock;
   int get _cols => settings.number('wallCols', 0).round(); // 0 = fit the screen
@@ -98,6 +114,18 @@ class _WallPageState extends State<WallPage> {
 
   @override
   Widget build(BuildContext context) {
+    // Cycle mode: ← → step through printers, Space holds the current one.
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.arrowRight): () => _step(1),
+        const SingleActivator(LogicalKeyboardKey.arrowLeft): () => _step(-1),
+        const SingleActivator(LogicalKeyboardKey.space): () => setState(() => _held = !_held),
+      },
+      child: Focus(autofocus: true, child: _scaffold(context)),
+    );
+  }
+
+  Widget _scaffold(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -136,6 +164,16 @@ class _WallPageState extends State<WallPage> {
             selectedIcon: Icon(Icons.slideshow_rounded, color: C.accent),
             onPressed: () => setState(() => settings.setFlag('wallCycle', !_cycle)),
           ),
+          if (_cycle)
+            PopupMenuButton<int>(
+              tooltip: 'How long each printer shows',
+              icon: const Icon(Icons.timer_outlined),
+              initialValue: _every,
+              onSelected: (v) => setState(() => settings.setNumber('wallCycleSecs', v.toDouble())),
+              itemBuilder: (_) => [
+                for (final n in const [5, 15, 30, 60]) PopupMenuItem(value: n, child: Text('Every $n s')),
+              ],
+            ),
           PopupMenuButton<int>(
             tooltip: 'Columns',
             icon: const Icon(Icons.view_column_outlined),
@@ -175,10 +213,18 @@ class _WallPageState extends State<WallPage> {
         }
         if (_cycle) {
           final p = order[_at % order.length];
+          // Shown under the picture: where you are, and if Space paused it.
+          final where = '${_at % order.length + 1} of ${order.length}${_held ? ' · paused (Space)' : ''}';
           return Padding(
             padding: const EdgeInsets.all(16),
             child: Center(
-              child: AspectRatio(aspectRatio: 16 / 12.5, child: _WallTile(key: ValueKey('cycle ${p.key}'), printer: p)),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Flexible(
+                  child: AspectRatio(aspectRatio: 16 / 12.5, child: _WallTile(key: ValueKey('cycle ${p.key}'), printer: p)),
+                ),
+                const SizedBox(height: 8),
+                Text(where, style: T.caption.copyWith(color: C.muted)),
+              ]),
             ),
           );
         }
