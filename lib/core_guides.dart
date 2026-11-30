@@ -202,4 +202,87 @@ const howTos = <HowTo>[
     'Reorder them in the queue panel.',
     'Start the queue; clear the plate before each one starts.',
   ]),
+  HowTo('Print ABS or ASA without warping', 'Printing', [
+    'Close the enclosure and heat the bed (100 °C) for 10–15 minutes first.',
+    'Use a brim and a clean plate (glue helps on smooth PEI).',
+    'Turn the part fan down (0–30%) except for bridges.',
+    'Let the part cool in the closed printer before opening the door.',
+  ]),
+  HowTo('Print TPU (flexible)', 'Printing', [
+    'Dry the filament.',
+    'Print slowly: about 20–30 mm/s.',
+    'Use little or no retraction.',
+    'A direct-drive extruder works best; feed the filament without kinks.',
+  ]),
+  HowTo('Print PETG cleanly', 'Printing', [
+    'Use a textured plate or glue stick: PETG bonds hard to smooth PEI.',
+    'Raise the Z offset a little compared to PLA (less squish).',
+    'Use moderate fan (30–60%).',
+    'Dry it if it strings a lot.',
+  ]),
+  HowTo('Use carbon or glass fibre filament', 'Printing', [
+    'Fit a hardened steel nozzle (0.4 or bigger, 0.6 is easier).',
+    'Dry the filament.',
+    'Expect a matte, stiff part; slow down a little for overhangs.',
+  ]),
+  HowTo('Anneal PLA for heat resistance', 'Printing', [
+    'Print with plenty of walls and infill.',
+    'Put the part in an oven at about 80 °C (check your filament\'s instructions).',
+    'Hold for 30–60 minutes, then let it cool slowly in the oven.',
+    'Expect a little shrinking: test with a small part first.',
+  ]),
+  HowTo('Embed nuts or magnets mid-print', 'Printing', [
+    'In the slicer, find the layer where the pocket closes.',
+    'Start the print and set Pause at layer for that layer (printer page, Quick actions).',
+    'When it pauses, drop the parts in, keeping fingers clear of the nozzle.',
+    'Resume.',
+  ]),
+  HowTo('Change filament mid-print', 'Printing', [
+    'Pause the print (or use Pause at layer).',
+    'Unload the filament, load the new one and extrude until clean.',
+    'Remove the purged plastic from the nozzle.',
+    'Resume.',
+  ]),
+  HowTo('Cancel one failed object', 'Printing', [
+    'Turn on "label objects" in the slicer so objects can be cancelled.',
+    'During the print, open Objects on the printer page.',
+    'Pick the failed object and cancel it; the rest keep printing.',
+  ]),
+  HowTo('Find why a print failed', 'Recovering', [
+    'Open the print in History and look at its pictures if it has them.',
+    'Read the console around the time it failed; tap Explain on errors.',
+    'Search Help, Print problems for what you saw.',
+    'Note what you changed in History, so you can compare next time.',
+  ]),
+  HowTo('Update Klipper and Moonraker', 'Maintenance', [
+    'Wait until no print is running.',
+    'Update from the printer\'s web interface (Mainsail or Fluidd, update manager).',
+    'If Klipper says the firmware is out of date, reflash the boards.',
+    'Run FIRMWARE_RESTART and check the printer is ready.',
+  ]),
+  HowTo('Back up printer.cfg', 'Maintenance', [
+    'Download printer.cfg (and included files) from the web interface\'s config editor.',
+    'Keep a dated copy before big changes.',
+    'Many setups can also commit the config folder to git automatically.',
+  ]),
+  HowTo('Check a printer\'s camera', 'App', [
+    'Open the camera on the printer page; tap Adjust to rotate or mirror it.',
+    'If it says no camera, check the webcam in the printer\'s web interface.',
+    'Some cameras allow one viewer: close other apps using it.',
+  ]),
+  HowTo('Use the console safely', 'App', [
+    'Type a command; the line under the field says what it does and what it risks.',
+    'During a print, commands that move, heat or stop ask first.',
+    'Tap ? for the full command reference, and Explain on any error.',
+  ]),
+  HowTo('Share printers with another device', 'App', [
+    'Settings, Printers: Share printers shows a QR code.',
+    'On the other device use Scan to import (or paste the code).',
+    'API keys are included: share it only with your own devices.',
+  ]),
+  HowTo('Keep the screen on while watching a print', 'App', [
+    'On the printer page tap "Keep screen on".',
+    'Or turn it on for every print in Settings, Appearance.',
+    'The Wall has its own switch for a spare tablet or TV.',
+  ]),
 ];
