@@ -111,6 +111,7 @@ class _ConsoleTabState extends State<ConsoleTab> {
 
   late final _history = CommandHistory(settings.strings('console.history'));
   bool _errorsOnly = false, _hideTemps = true, _sentOnly = false;
+  int _running = 0; // commands sent and not answered yet (homing can take a while)
   DateTime? _clearedAt; // "Clear" hides what came before, it doesn't delete it
 
   @override
@@ -279,7 +280,7 @@ class _ConsoleTabState extends State<ConsoleTab> {
       _history.add(text);
       settings.setStrings('console.history', _history.items);
     }
-    setState(() {}); // the Recent chip and the suggestions follow the field
+    setState(() => _running++); // the Recent chip and the suggestions follow the field
     if (_scroll.hasClients) _scroll.jumpTo(0);
     try {
       // G28 and M84 go through the client so its print lock applies (G28
@@ -297,6 +298,8 @@ class _ConsoleTabState extends State<ConsoleTab> {
       if (mounted && !widget.client.console.any((l) => l.text.contains(e.message))) toast(context, e.message, error: true);
     } catch (_) {
       // The error is already printed in the console.
+    } finally {
+      if (mounted) setState(() => _running--);
     }
   }
 
@@ -472,7 +475,7 @@ class _ConsoleTabState extends State<ConsoleTab> {
                                   reverse: true,
                                   padding: const EdgeInsets.all(12),
                                   itemCount: lines.length,
-                                  itemBuilder: (_, i) => _Line(line: lines[lines.length - 1 - i]),
+                                  itemBuilder: (_, i) => _Line(line: lines[lines.length - 1 - i], find: _findCtl.text.trim()),
                                 ),
                               ),
                       ),
@@ -605,9 +608,12 @@ class _ConsoleTabState extends State<ConsoleTab> {
                       ),
                       const SizedBox(width: 10),
                       IconButton.filled(
-                        tooltip: 'Send',
+                        tooltip: _running > 0 ? 'Send (a command is still running)' : 'Send',
                         onPressed: typed.isEmpty ? null : _send,
-                        icon: const Icon(Icons.send_rounded),
+                        // A ring while a command is still running (G28, probing…).
+                        icon: _running > 0
+                            ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                            : const Icon(Icons.send_rounded),
                       ),
                     ]),
                   ),
@@ -619,6 +625,21 @@ class _ConsoleTabState extends State<ConsoleTab> {
       ),
     );
   }
+}
+
+/// [text] as spans with every case-insensitive match of [find] in [hit] style.
+TextSpan highlightSpans(String text, String find, TextStyle base, TextStyle hit) {
+  if (find.isEmpty) return TextSpan(text: text, style: base);
+  final lower = text.toLowerCase(), f = find.toLowerCase();
+  final spans = <TextSpan>[];
+  var at = 0;
+  for (var i = lower.indexOf(f); i >= 0; i = lower.indexOf(f, at)) {
+    if (i > at) spans.add(TextSpan(text: text.substring(at, i), style: base));
+    spans.add(TextSpan(text: text.substring(i, i + f.length), style: hit));
+    at = i + f.length;
+  }
+  if (at < text.length) spans.add(TextSpan(text: text.substring(at), style: base));
+  return TextSpan(children: spans, style: base);
 }
 
 /// [all] with the console's filters applied. Clearing hides lines up to
@@ -650,7 +671,8 @@ List<String> suggestCommands(String typed, Iterable<String> own) {
 
 class _Line extends StatelessWidget {
   final ConsoleLine line;
-  const _Line({required this.line});
+  final String find; // highlighted where it appears
+  const _Line({required this.line, this.find = ''});
 
   @override
   Widget build(BuildContext context) {
@@ -674,8 +696,10 @@ class _Line extends StatelessWidget {
             const SizedBox(width: 10),
           ],
           Expanded(
-            child: Text(line.kind == ConsoleKind.sent ? '> ${line.text}' : line.text,
-                style: mono.copyWith(color: color, fontSize: settings.number('console.size', 13))),
+            child: Text.rich(
+                highlightSpans(line.kind == ConsoleKind.sent ? '> ${line.text}' : line.text, find,
+                    mono.copyWith(color: color, fontSize: settings.number('console.size', 13)),
+                    mono.copyWith(color: color, fontSize: settings.number('console.size', 13), backgroundColor: C.warn.withValues(alpha: 0.35)))),
           ),
           if (hint != null)
             SizedBox(

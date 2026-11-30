@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import 'moonraker.dart';
+import 'core_util.dart';
 import 'settings.dart';
 import 'ui.dart';
 
@@ -39,12 +40,14 @@ class _ScreenPageState extends State<ScreenPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    Awake.hold('printer-screen'); // using the printer's screen: keep ours on
     _loop();
   }
 
   @override
   void dispose() {
     _alive = false;
+    Awake.release('printer-screen');
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }

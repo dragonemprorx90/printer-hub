@@ -697,6 +697,8 @@ class _FilesTabState extends State<FilesTab> {
             switch (v) {
               case 'grid':
                 setState(() => settings.setFlag('filesGrid', !settings.flag('filesGrid', false)));
+              case 'gridSize':
+                setState(() => settings.setNumber('filesGridSize', settings.number('filesGridSize', 200) >= 240 ? 160 : 260));
               case 'refresh':
                 _all = null;
                 _load();
@@ -718,6 +720,11 @@ class _FilesTabState extends State<FilesTab> {
             CheckedPopupMenuItem(value: 'recent', checked: _recentOnly, child: const Text('Printed in the last 30 days')),
             CheckedPopupMenuItem(value: 'new', checked: _newOnly, child: const Text('Added in the last 24 hours')),
             PopupMenuItem(value: 'grid', child: Text(settings.flag('filesGrid', false) ? 'Show as a list' : 'Show as a grid')),
+            if (settings.flag('filesGrid', false))
+              PopupMenuItem(
+                value: 'gridSize',
+                child: Text(settings.number('filesGridSize', 200) >= 240 ? 'Smaller tiles' : 'Bigger tiles'),
+              ),
             const PopupMenuItem(value: 'refresh', child: Text('Refresh')),
             const PopupMenuDivider(),
             const PopupMenuItem(value: 'tags', child: Text('Tags')),
@@ -977,8 +984,8 @@ class _FilesTabState extends State<FilesTab> {
             ? GridView.builder(
                 key: ValueKey('grid $_path'),
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 96),
-                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                    maxCrossAxisExtent: 200, mainAxisSpacing: 12, crossAxisSpacing: 12, childAspectRatio: 0.8),
+                gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+                    maxCrossAxisExtent: settings.number('filesGridSize', 200).clamp(140, 280).toDouble(), mainAxisSpacing: 12, crossAxisSpacing: 12, childAspectRatio: 0.8),
                 itemCount: files.length,
                 itemBuilder: (_, i) {
                   final f = files[i];
@@ -1489,6 +1496,27 @@ class _FileSheetState extends State<_FileSheet> {
     final n = (await askText(context, 'Rename file', initial: f.name, action: 'Rename'))?.trim();
     if (n == null || n.isEmpty || n == f.name || !mounted) return;
     if (nameError(n) case final e?) return toast(context, e, error: true);
+    // Dropping the .gcode ending hides the file from the printer: ask.
+    final ext = f.name.contains('.') ? f.name.substring(f.name.lastIndexOf('.')) : '';
+    if (ext.isNotEmpty && !n.toLowerCase().endsWith(ext.toLowerCase())) {
+      final keep = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('Keep the $ext ending?'),
+          content: Text('Without it the printer may not list or print "$n".'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Rename anyway')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text('Use "$n$ext"')),
+          ],
+        ),
+      );
+      if (keep == null || !mounted) return;
+      if (keep) return _renameTo('$n$ext');
+    }
+    return _renameTo(n);
+  }
+
+  Future<void> _renameTo(String n) async {
     final nav = Navigator.of(context);
     final to = f.dir.isEmpty ? n : '${f.dir}/$n';
     // Tags and the star only move when the rename worked (a taken name fails).

@@ -312,6 +312,14 @@ class _WallTile extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 6),
               child: Column(children: [
                 Row(children: [
+                  // The colour you gave the printer.
+                  if (settings.printerColor(printer.key) case final col?)
+                    Container(
+                      width: 4,
+                      height: 16,
+                      margin: const EdgeInsets.only(right: 6),
+                      decoration: BoxDecoration(color: Color(col), borderRadius: BorderRadius.circular(2)),
+                    ),
                   Expanded(
                     // Tap the name to open the printer (double-tap anywhere works too).
                     child: GestureDetector(

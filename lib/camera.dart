@@ -10,6 +10,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:http/http.dart' as http;
 import 'package:hub_link/hub_link.dart';
 
+import 'core_util.dart';
 import 'moonraker.dart';
 import 'settings.dart';
 import 'ui.dart';
@@ -799,7 +800,14 @@ class _CameraFullscreenState extends State<CameraFullscreen> {
   }
 
   @override
+  void initState() {
+    super.initState();
+    Awake.hold('fullscreen-camera'); // watching: don't let the screen dim
+  }
+
+  @override
   void dispose() {
+    Awake.release('fullscreen-camera');
     if (_onTop) keepOnTop(false);
     settings.setStrings(_key, [for (final v in _t.value.storage) '$v']);
     _t.dispose();

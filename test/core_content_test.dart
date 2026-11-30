@@ -120,6 +120,13 @@ void main() {
       expect(suggestCommands('M10', []).length, lessThanOrEqualTo(8));
     });
 
+    test('find matches are highlighted, any case', () {
+      const base = TextStyle(), hit = TextStyle(fontWeight: FontWeight.bold);
+      final s = highlightSpans('Probe hit, probe done', 'PROBE', base, hit);
+      expect([for (final c in s.children!) (c as TextSpan).text], ['Probe', ' hit, ', 'probe', ' done']);
+      expect(highlightSpans('x', '', base, hit).text, 'x');
+    });
+
     test('filters: cleared, errors only, temps, find', () {
       final t0 = DateTime(2026, 1, 1, 10);
       final all = [

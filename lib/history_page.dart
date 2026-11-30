@@ -250,7 +250,8 @@ class _HistoryTabState extends State<HistoryTab> {
     if (json == null || !mounted) return;
     try {
       final saved = await FilePicker.saveFile(
-        fileName: 'print-history-${fmtDate(DateTime.now())}.${json ? 'json' : 'csv'}',
+        // Which printer it came from, in the file name.
+        fileName: 'print-history-${widget.client.host.replaceAll(RegExp(r'[^\w.-]'), '_')}-${fmtDate(DateTime.now())}.${json ? 'json' : 'csv'}',
         bytes: Uint8List.fromList(utf8.encode(json ? historyJson(jobs) : historyCsv(jobs))),
         mimeType: json ? 'application/json' : 'text/csv',
       );
@@ -652,7 +653,23 @@ class _JobTile extends StatelessWidget {
                     StatTile(label: 'This file', value: '$n prints, $ok finished'),
                 ]),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 8),
+              // The note on this print (also set from the printer page while printing).
+              StatefulBuilder(builder: (ctx, set) {
+                final k = 'jobNote.${client.host}:${client.port}.${jobKey(job)}';
+                final note = settings.text(k);
+                return ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.edit_note_rounded),
+                  title: Text(note.isEmpty ? 'Add a note' : note),
+                  subtitle: note.isEmpty ? const Text('What you changed, what went wrong…') : null,
+                  onTap: () async {
+                    final t = await askText(ctx, 'Note on this print', initial: note, action: 'Save');
+                    if (t != null) set(() => settings.setText(k, t));
+                  },
+                );
+              }),
+              const SizedBox(height: 8),
               StatefulBuilder(builder: (ctx, set) {
                 // How it came out, 1–5 (Workshop averages them).
                 final k = 'rating.${client.host}:${client.port}.${jobKey(job)}';

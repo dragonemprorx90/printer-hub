@@ -1487,7 +1487,13 @@ class _PrinterDialogState extends State<PrinterDialog> {
             _field(_name, 'Name', hint: 'K2 Plus'),
             _field(_host, 'IP address', hint: '192.168.1.50'),
             _field(_port, 'Moonraker port', number: true),
-            _field(_key, 'API key (optional)'),
+            _field(_key, 'API key (optional)',
+                obscure: !_showKey,
+                suffix: IconButton(
+                  tooltip: _showKey ? 'Hide the key' : 'Show the key',
+                  icon: Icon(_showKey ? Icons.visibility_off_outlined : Icons.visibility_outlined),
+                  onPressed: () => setState(() => _showKey = !_showKey),
+                )),
             _field(_cam, 'Camera URL (optional)', hint: 'Leave empty to auto-detect'),
             _field(_relay, 'Remote access code (optional)',
                 hint: 'PHB1:… from your home bridge, for use away from home',
@@ -1555,12 +1561,17 @@ class _PrinterDialogState extends State<PrinterDialog> {
     });
   }
 
+  bool _showKey = false; // the API key is hidden like a password until asked
+
   Widget _field(TextEditingController c, String label,
-          {String? hint, bool number = false, Widget? suffix}) =>
+          {String? hint, bool number = false, Widget? suffix, bool obscure = false}) =>
       Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: TextField(
           controller: c,
+          obscureText: obscure,
+          autocorrect: !obscure,
+          enableSuggestions: !obscure,
           keyboardType: number ? TextInputType.number : null,
           decoration: InputDecoration(labelText: label, hintText: hint, suffixIcon: suffix),
         ),

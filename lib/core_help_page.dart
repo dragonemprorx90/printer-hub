@@ -41,6 +41,7 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
     ..addListener(() => settings.setNumber('helpTab', _tabs.index.toDouble()));
   late final _q = TextEditingController(text: widget.initialQuery);
   String? _area;
+  String? _family; // Materials: one family only
 
   @override
   void dispose() {
@@ -255,9 +256,24 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
   }
 
   Widget _materials() {
-    final rows = searchMaterials(q);
-    if (rows.isEmpty) return _empty();
-    return ListView(padding: const EdgeInsets.fromLTRB(8, 4, 8, 24), children: [
+    final rows = [for (final m in searchMaterials(q)) if (_family == null || m.family == _family) m];
+    final families = <String>{for (final m in materials) m.family}.toList();
+    return Column(children: [
+      SizedBox(
+        height: 44,
+        child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 16), children: [
+          Padding(
+            padding: const EdgeInsets.only(right: 6, top: 4),
+            child: ChoiceChip(label: const Text('All'), selected: _family == null, onSelected: (_) => setState(() => _family = null)),
+          ),
+          for (final f in families)
+            Padding(
+              padding: const EdgeInsets.only(right: 6, top: 4),
+              child: ChoiceChip(label: Text(f), selected: _family == f, onSelected: (v) => setState(() => _family = v ? f : null)),
+            ),
+        ]),
+      ),
+      Expanded(child: rows.isEmpty ? _empty() : ListView(padding: const EdgeInsets.fromLTRB(8, 4, 8, 24), children: [
       for (final m in rows)
         ExpansionTile(
           leading: Icon(Icons.circle, size: 14, color: m.enclosure ? C.ink(C.hot) : C.ink(C.accent)),
@@ -291,6 +307,7 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
             ),
           ],
         ),
+    ])),
     ]);
   }
 
