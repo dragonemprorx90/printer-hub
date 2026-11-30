@@ -8,6 +8,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'insights.dart';
+import 'core_util.dart';
 import 'moonraker.dart';
 import 'scan.dart';
 import 'settings.dart';
@@ -26,7 +27,7 @@ class HeaterPanel extends StatelessWidget {
     final mode = '${d['mode'] ?? 'off'}';
     if (mode == 'drying') return 'Drying filament at ${(d['target'] as num? ?? 0).round()}°C';
     if (d['heating'] == true) return 'Heating to ${(d['target'] as num? ?? 0).round()}°C';
-    return mode == 'off' ? 'Off' : mode[0].toUpperCase() + mode.substring(1);
+    return mode == 'off' || mode.isEmpty ? 'Off' : mode[0].toUpperCase() + mode.substring(1);
   }
 
   Future<void> _dry(BuildContext context) async {
@@ -49,15 +50,18 @@ class HeaterPanel extends StatelessWidget {
     if (preset == null || !context.mounted) return;
     int? t = preset.$2, h = preset.$3;
     if (preset.$1.isEmpty) {
-      t = await askNumber(context, 'Drying temperature', presets: const [40, 45, 50, 55, 60, 65]);
+      t = await askNumber(context, 'Drying temperature', presets: const [40, 45, 50, 55, 60, 65], min: 30, max: 70);
       if (t == null || !context.mounted) return;
-      h = await askNumber(context, 'Drying time', presets: const [2, 4, 6, 8, 12], unit: ' h');
+      h = await askNumber(context, 'Drying time', presets: const [2, 4, 6, 8, 12], unit: ' h', min: 1, max: 12);
       if (h == null || !context.mounted) return;
     }
     final tc = t.clamp(30, 70), hc = h.clamp(1, 12);
     if (!await confirm(context, 'Start drying at $tc°C for $hc h?', action: 'Start') || !context.mounted) return;
-    await run(context, () => client.heaterCommand('drying_start', {'target_c': tc, 'hours': hc}),
-        done: 'Drying at $tc°C for $hc h');
+    // Only a start that worked goes in the drying log.
+    if (!await run(context, () => client.heaterCommand('drying_start', {'target_c': tc, 'hours': hc}),
+        done: 'Drying at $tc°C for $hc h')) {
+      return;
+    }
     settings.setJsonList('dryLog', [
       ...settings.jsonList('dryLog'),
       {'spool': preset.$1.isEmpty ? 'DragonBreath $tc°C' : 'DragonBreath ${preset.$1}', 'at': DateTime.now().millisecondsSinceEpoch},
@@ -360,6 +364,7 @@ class SpoolmanPanel extends StatefulWidget {
 
 class _SpoolmanPanelState extends State<SpoolmanPanel> {
   String _spoolFind = '', _spoolSort = '';
+  final _spoolFindCtl = TextEditingController();
   late Future<(List<Spool>, int?)?> _data = _load();
 
   Future<(List<Spool>, int?)?> _load() async {
@@ -415,7 +420,7 @@ class _SpoolmanPanelState extends State<SpoolmanPanel> {
           const ListTile(title: Text('Add the spool in…')),
           for (final l in lanes)
             ListTile(
-              leading: CircleAvatar(radius: 12, backgroundColor: Color(l.color!)),
+              leading: CircleAvatar(radius: 12, backgroundColor: Color(l.color ?? 0xFF808080)),
               title: Text('Lane ${l.label} · ${l.material}'),
               onTap: () => Navigator.pop(ctx, l),
             ),
@@ -430,14 +435,14 @@ class _SpoolmanPanelState extends State<SpoolmanPanel> {
     if (pick == null || !mounted) return;
     if (pick is! CfsSlot) return _addManual();
     final g = await askNumber(context, 'Filament weight on the spool',
-        presets: const [1000, 750, 500, 250], unit: ' g');
+        presets: const [1000, 750, 500, 250], unit: ' g', min: 1, max: 10000);
     if (g == null || g <= 0 || !mounted) return;
     await run(context, () async {
       final id = await c.addSpool(
-          vendor: 'Generic', material: pick.material, color: pick.color!, grams: g.toDouble());
+          vendor: 'Generic', material: pick.material, color: pick.color ?? 0xFF808080, grams: g.toDouble());
       await c.setLaneSpool(pick.lane!, id);
     }, done: 'Spool added to lane ${pick.label}');
-    _reload();
+    if (mounted) _reload();
   }
 
   Future<void> _addManual() async {
@@ -492,12 +497,16 @@ class _SpoolmanPanelState extends State<SpoolmanPanel> {
     );
     if (ok != true || !mounted) return;
     final name = vendor.text.trim().isEmpty ? 'Generic' : vendor.text.trim();
+    final g = double.tryParse(grams.text.trim().replaceAll(',', '.'));
+    vendor.dispose();
+    grams.dispose();
+    // A typo used to become 1000 g silently.
+    if (g == null || !g.isFinite || g <= 0 || g > 10000) return toast(context, 'Enter the grams on the spool (1–10000)', error: true);
     await run(
         context,
-        () => widget.client.addSpool(
-            vendor: name, material: material, color: color, grams: double.tryParse(grams.text) ?? 1000),
+        () => widget.client.addSpool(vendor: name, material: material, color: color, grams: g),
         done: 'Spool added');
-    _reload();
+    if (mounted) _reload();
   }
 
   Future<void> _pick(Spool sp, int? active) async {
@@ -590,7 +599,8 @@ class _SpoolmanPanelState extends State<SpoolmanPanel> {
                 IconButton(
                     tooltip: 'Scan spool label',
                     icon: const Icon(Icons.qr_code_scanner_rounded),
-                    onPressed: () => _scan(spools, active)),
+                    // The whole list: a search mustn't hide the scanned spool.
+                    onPressed: () => _scan(all, active)),
               IconButton(tooltip: 'Add spool', icon: const Icon(Icons.add_rounded), onPressed: _add),
               IconButton(
                 tooltip: 'Copy the spool list',
@@ -607,7 +617,7 @@ class _SpoolmanPanelState extends State<SpoolmanPanel> {
               ),
               IconButton(tooltip: 'Refresh', icon: const Icon(Icons.refresh_rounded), onPressed: _reload),
             ]),
-            child: spools.isEmpty
+            child: all.isEmpty
                 ? Text('No spools yet. Add them in Spoolman.', style: TextStyle(color: C.muted))
                 : Column(children: [
                     Align(
@@ -620,7 +630,21 @@ class _SpoolmanPanelState extends State<SpoolmanPanel> {
                       Row(children: [
                         Expanded(
                           child: TextField(
-                            decoration: const InputDecoration(isDense: true, hintText: 'Find a spool (brand, material, colour)', prefixIcon: Icon(Icons.search_rounded)),
+                            decoration: InputDecoration(
+                                isDense: true,
+                                hintText: 'Find a spool (brand, material, colour)',
+                                prefixIcon: const Icon(Icons.search_rounded),
+                                suffixIcon: _spoolFind.isEmpty
+                                    ? null
+                                    : IconButton(
+                                        tooltip: 'Clear search',
+                                        icon: const Icon(Icons.close_rounded, size: 18),
+                                        onPressed: () => setState(() {
+                                          _spoolFindCtl.clear();
+                                          _spoolFind = '';
+                                        }),
+                                      )),
+                            controller: _spoolFindCtl,
                             onChanged: (v) => setState(() => _spoolFind = v),
                           ),
                         ),
@@ -636,6 +660,11 @@ class _SpoolmanPanelState extends State<SpoolmanPanel> {
                           ],
                         ),
                       ]),
+                    if (spools.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        child: Text('No spool matches "$_spoolFind"', style: TextStyle(color: C.muted)),
+                      ),
                     for (final sp in spools)
                       ListTile(
                         contentPadding: EdgeInsets.zero,
@@ -801,6 +830,9 @@ class HealthPanel extends StatefulWidget {
 
 class _HealthPanelState extends State<HealthPanel> {
   late var _data = widget.client.health();
+  late var _updates = _loadUpdates();
+  Future<List<(String, String, String)>> _loadUpdates() =>
+      widget.client.updatesWaiting().catchError((_) => <(String, String, String)>[]);
 
   @override
   Widget build(BuildContext context) => FutureBuilder<(List<(String, String)>, List<String>)>(
@@ -816,12 +848,17 @@ class _HealthPanelState extends State<HealthPanel> {
             for (final e in (jsonDecode(settings.text(key, '{}')) as Map).entries) '${e.key}': '${e.value}',
           };
           final changes = versionChanges(before, now);
-          if (changes.isNotEmpty) {
-            final log = settings.strings('$key.log');
-            settings.setStrings('$key.log', [...log, for (final c in changes) '${fmtDate(DateTime.now())} $c'].reversed.take(20).toList().reversed.toList());
+          final log = [
+            ...settings.strings('$key.log'),
+            for (final c in changes) '${fmtDate(DateTime.now())} $c',
+          ].reversed.take(20).toList().reversed.toList();
+          // Saved after this frame: writing settings while building rebuilds the whole app mid-build.
+          if (now.isNotEmpty && jsonEncode(now) != jsonEncode(before)) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (changes.isNotEmpty) settings.setStrings('$key.log', log);
+              settings.setText(key, jsonEncode(now));
+            });
           }
-          if (now.isNotEmpty && jsonEncode(now) != jsonEncode(before)) settings.setText(key, jsonEncode(now));
-          final log = settings.strings('$key.log');
           return Panel(
             title: 'Printer health',
             icon: Icons.monitor_heart_outlined,
@@ -838,7 +875,10 @@ class _HealthPanelState extends State<HealthPanel> {
               IconButton(
                 tooltip: 'Refresh',
                 icon: const Icon(Icons.refresh_rounded),
-                onPressed: () => setState(() => _data = widget.client.health()),
+                onPressed: () => setState(() {
+                  _data = widget.client.health();
+                  _updates = _loadUpdates();
+                }),
               ),
             ]),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -860,7 +900,7 @@ class _HealthPanelState extends State<HealthPanel> {
                 for (final (k, v) in rows) StatTile(label: k, value: v),
               ]),
               FutureBuilder<List<(String, String, String)>>(
-                future: widget.client.updatesWaiting().catchError((_) => <(String, String, String)>[]),
+                future: _updates, // once, not on every status update
                 builder: (_, u) => (u.data ?? const []).isEmpty
                     ? const SizedBox.shrink()
                     : Padding(
@@ -949,6 +989,20 @@ class RulesPanel extends StatefulWidget {
 
 class _RulesPanelState extends State<RulesPanel> {
   late Future<List<Map<String, dynamic>>> _rules = widget.client.rules();
+
+  /// The rules last shown. The printer answers a failed read with no rules,
+  /// so an empty answer when rules were showing is treated as a failed read:
+  /// saving "[] + the new rule" would wipe the others.
+  List<Map<String, dynamic>> _known = const [];
+
+  /// The printer's rules right now, for changing and saving them.
+  Future<List<Map<String, dynamic>>> _fresh() async {
+    final r = await widget.client.rules();
+    if (r.isEmpty && _known.isNotEmpty) {
+      throw MoonrakerError('Couldn\'t read the rules from the printer just now, so nothing was changed. Try again.');
+    }
+    return r;
+  }
   // When each rule last ran, written by the home bridge.
   late final Future<Map> _ran = widget.client.dbGet('rules_ran').then((v) => v is Map ? v : const {}).catchError((_) => const {});
 
@@ -1089,8 +1143,15 @@ class _RulesPanelState extends State<RulesPanel> {
       if (g == null || g.isEmpty || !mounted) return;
       (label, gcode) = (g, g);
     }
+    final List<Map<String, dynamic>> current;
+    try {
+      current = await _fresh();
+    } catch (e) {
+      if (mounted) toast(context, '$e', error: true);
+      return;
+    }
     final list = [
-      ...await _rules,
+      ...current,
       {
         'on': on,
         'at': ?at,
@@ -1102,7 +1163,7 @@ class _RulesPanelState extends State<RulesPanel> {
     ];
     if (!mounted) return;
     await run(context, () => c.setRules(list), done: 'Rule added');
-    setState(() => _rules = c.rules());
+    if (mounted) setState(() => _rules = c.rules());
   }
 
   Future<void> _templates() async {
@@ -1117,10 +1178,8 @@ class _RulesPanelState extends State<RulesPanel> {
       ),
     );
     if (pick == null || !mounted) return;
-    final list = [...await _rules, pick];
-    if (!mounted) return;
-    await run(context, () => widget.client.setRules(list), done: 'Rule added');
-    setState(() => _rules = widget.client.rules());
+    await run(context, () async => widget.client.setRules([...await _fresh(), pick]), done: 'Rule added');
+    if (mounted) setState(() => _rules = widget.client.rules());
   }
 
   /// Does the rule's action once, now, from the app (asks first). The bridge-only
@@ -1208,30 +1267,43 @@ class _RulesPanelState extends State<RulesPanel> {
     if (win.$3.isNotEmpty) r.addAll({'from': win.$3, 'to': win.$4});
     final list = [...all]..[i] = r;
     await run(context, () => widget.client.setRules(list), done: 'Rule changed');
-    setState(() => _rules = widget.client.rules());
+    if (mounted) setState(() => _rules = widget.client.rules());
   }
 
   Future<void> _remove(List<Map<String, dynamic>> all, int i) async {
+    final removed = all[i];
     final list = [...all]..removeAt(i);
-    await run(context, () => widget.client.setRules(list));
+    if (!await run(context, () => widget.client.setRules(list)) || !mounted) return;
     setState(() => _rules = widget.client.rules());
+    // Undo puts it back where it was.
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text('Removed "${ruleText(removed, _triggers)}"'),
+        action: SnackBarAction(
+          label: 'Undo',
+          onPressed: () async {
+            final now = [...list]..insert(i.clamp(0, list.length), removed);
+            await widget.client.setRules(now).catchError((_) {});
+            if (mounted) setState(() => _rules = widget.client.rules());
+          },
+        ),
+      ));
   }
 
   Future<void> _toggle(List<Map<String, dynamic>> all, int i, bool on) async {
     final list = [...all];
     list[i] = {...list[i], 'off': !on};
     await run(context, () => widget.client.setRules(list));
-    setState(() => _rules = widget.client.rules());
+    if (mounted) setState(() => _rules = widget.client.rules());
   }
 
   /// Copies a rule to every other printer (skipping ones that have it).
   Future<void> _copyToAll(Map<String, dynamic> rule) async {
-    final others = [
-      for (final s in settings.strings('printers')) Printer.fromJson(jsonDecode(s)),
-    ].map(clientFor).where((c) => c != widget.client).toList();
+    final others = loadPrinters().map(clientFor).where((c) => c != widget.client).toList();
     if (others.isEmpty) return toast(context, 'You have only one printer');
     var copied = 0;
-    await run(context, () async {
+    final ok = await run(context, () async {
       for (final c in others) {
         final list = await c.rules();
         if (list.any((r) => r['on'] == rule['on'] && r['at'] == rule['at'] && r['do'] == rule['do'])) continue;
@@ -1239,7 +1311,7 @@ class _RulesPanelState extends State<RulesPanel> {
         copied++;
       }
     });
-    if (mounted) toast(context, 'Copied to $copied printer${copied == 1 ? '' : 's'}');
+    if (ok && mounted) toast(context, 'Copied to $copied printer${copied == 1 ? '' : 's'}');
   }
 
   @override
@@ -1247,6 +1319,7 @@ class _RulesPanelState extends State<RulesPanel> {
         future: _rules,
         builder: (context, snap) {
           final rules = snap.data ?? const [];
+          if (snap.hasData) _known = rules;
           return Panel(
             title: 'Rules',
             icon: Icons.rule_rounded,
@@ -1300,25 +1373,47 @@ class _RulesPanelState extends State<RulesPanel> {
                       icon: const Icon(Icons.science_outlined),
                       onPressed: () => _test(r),
                     ),
-                    IconButton(
+                    if (MediaQuery.sizeOf(context).width >= 600) IconButton(
                       tooltip: 'Duplicate (then change its days or hours)',
                       icon: const Icon(Icons.control_point_duplicate_rounded),
                       onPressed: () async {
                         final list = [...rules, Map<String, dynamic>.from(r)..remove('off')];
                         await run(context, () => widget.client.setRules(list), done: 'Rule duplicated');
-                        setState(() => _rules = widget.client.rules());
+                        if (mounted) setState(() => _rules = widget.client.rules());
                       },
                     ),
-                    IconButton(
-                      tooltip: 'Copy to all printers',
-                      icon: const Icon(Icons.copy_all_rounded),
-                      onPressed: () => _copyToAll(r),
-                    ),
-                    IconButton(
-                      tooltip: 'Remove',
-                      icon: const Icon(Icons.delete_outline_rounded),
-                      onPressed: () => _remove(rules, i),
-                    ),
+                    if (MediaQuery.sizeOf(context).width >= 600) ...[
+                      IconButton(
+                        tooltip: 'Copy to all printers',
+                        icon: const Icon(Icons.copy_all_rounded),
+                        onPressed: () => _copyToAll(r),
+                      ),
+                      IconButton(
+                        tooltip: 'Remove',
+                        icon: const Icon(Icons.delete_outline_rounded),
+                        onPressed: () => _remove(rules, i),
+                      ),
+                    ] else
+                      // Phones: the rarer actions in a menu so the rule text has room.
+                      PopupMenuButton<String>(
+                        tooltip: 'More for this rule',
+                        onSelected: (v) async {
+                          if (v == 'dup') {
+                            await run(context, () => widget.client.setRules([...rules, Map<String, dynamic>.from(r)..remove('off')]),
+                                done: 'Rule duplicated');
+                            if (mounted) setState(() => _rules = widget.client.rules());
+                          } else if (v == 'copy') {
+                            _copyToAll(r);
+                          } else {
+                            _remove(rules, i);
+                          }
+                        },
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(value: 'dup', child: Text('Duplicate')),
+                          PopupMenuItem(value: 'copy', child: Text('Copy to all printers')),
+                          PopupMenuItem(value: 'remove', child: Text('Remove')),
+                        ],
+                      ),
                   ]),
                 ),
             ]),
@@ -1422,7 +1517,7 @@ Map<int, int> defaultHeads(List<ToolNeed> needs, List<CfsSlot> lanes, List<int> 
       continue;
     }
     final ok = lanes.where(fits).toList()
-      ..sort((a, b) => n.color == null ? 0 : dist(a.color!, n.color!).compareTo(dist(b.color!, n.color!)));
+      ..sort((a, b) => n.color == null ? 0 : dist(a.color ?? 0xFF808080, n.color!).compareTo(dist(b.color ?? 0xFF808080, n.color!)));
     out[n.tool] = ok.isEmpty ? now : laneHead(ok.first);
   }
   return out;
@@ -1484,9 +1579,11 @@ Future<bool> snapmakerPrintSetup(BuildContext context, MoonrakerClient c, String
                       Expanded(
                         child: DropdownButton<int>(
                           isExpanded: true,
-                          value: heads[n.tool],
+                          // A head no lane maps to would make the menu assert: show it unset.
+                          value: {for (final l in lanes) laneHead(l)}.contains(heads[n.tool]) ? heads[n.tool] : null,
+                          hint: const Text('Pick a lane'),
                           items: [
-                            for (final l in lanes)
+                            for (final l in {for (final l in lanes) laneHead(l): l}.values)
                               DropdownMenuItem(
                                 value: laneHead(l),
                                 child: Row(children: [
