@@ -3,10 +3,12 @@
 // reminders. Tested in test/core_util_test.dart.
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'moonraker.dart';
+import 'settings.dart';
 
 /// Keep-screen-on shared by every screen that asks for it: the screen stays
 /// on while anyone holds it, so closing the Wall doesn't switch off the
@@ -99,4 +101,52 @@ String? pauseLayerError(int layer, int current, int? total) {
   if (layer <= current) return 'Layer $layer has already started; pick one after $current.';
   if (total != null && total > 0 && layer > total) return 'This print only has $total layers.';
   return null;
+}
+
+/// The saved printers. A damaged entry (bad backup, partial write) is
+/// skipped instead of stopping the app from starting.
+List<Printer> loadPrinters() => [
+      for (final s in settings.strings('printers')) ?_tryPrinter(s),
+    ];
+
+Printer? _tryPrinter(String json) {
+  try {
+    final m = jsonDecode(json);
+    return m is Map ? Printer.fromJson(Map<String, dynamic>.from(m)) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Why [name] can't be a file or folder name, or null.
+String? nameError(String name) {
+  final n = name.trim();
+  if (n.isEmpty) return 'Give it a name';
+  if (n == '.' || n == '..') return 'That name is reserved';
+  if (n.contains('/') || n.contains('\\')) return 'Names can\'t contain / or \\';
+  if (n.length > 200) return 'That name is too long';
+  return null;
+}
+
+/// The tags stored as "a, b, c" (blank ones dropped).
+List<String> tagsOf(String stored) => [for (final t in stored.split(',')) if (t.trim().isNotEmpty) t.trim()];
+
+/// Whether stored tags include [tag] exactly (any case). "#art" no longer
+/// matches "parts".
+bool hasTag(String stored, String tag) {
+  final t = tag.trim().toLowerCase();
+  return t.isNotEmpty && tagsOf(stored).any((x) => x.toLowerCase() == t);
+}
+
+/// Tags and the favourite star follow a renamed or moved file.
+void carryOverFileMeta(String scope, String from, String to) {
+  final tags = settings.text('tags.$scope.$from');
+  if (tags.isNotEmpty) {
+    settings.setText('tags.$scope.$to', tags);
+    settings.setText('tags.$scope.$from', '');
+  }
+  if (settings.isFavourite(scope, from)) {
+    settings.toggleFavourite(scope, from);
+    if (!settings.isFavourite(scope, to)) settings.toggleFavourite(scope, to);
+  }
 }

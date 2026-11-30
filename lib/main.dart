@@ -9,6 +9,7 @@ import 'package:hub_link/hub_link.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'camera.dart';
+import 'core_util.dart';
 import 'discovery.dart';
 import 'gcode.dart';
 import 'insights.dart';
@@ -1443,17 +1444,3 @@ class StreamGroupLite {
   }
 }
 
-/// The saved printers. A damaged entry (bad backup, partial write) is
-/// skipped instead of stopping the app from starting.
-List<Printer> loadPrinters() => [
-      for (final s in settings.strings('printers')) ?_tryPrinter(s),
-    ];
-
-Printer? _tryPrinter(String json) {
-  try {
-    final m = jsonDecode(json);
-    return m is Map ? Printer.fromJson(Map<String, dynamic>.from(m)) : null;
-  } catch (_) {
-    return null;
-  }
-}

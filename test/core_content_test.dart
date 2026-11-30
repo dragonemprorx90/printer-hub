@@ -6,7 +6,7 @@ import 'package:printer_hub/core_glossary.dart';
 import 'package:printer_hub/core_materials.dart';
 import 'package:printer_hub/core_tips.dart';
 import 'package:printer_hub/core_troubleshoot.dart';
-import 'package:printer_hub/main.dart' show loadPrinters;
+import 'package:printer_hub/core_util.dart' show loadPrinters;
 import 'package:printer_hub/settings_page.dart' show rangeError, presetError, parsePresets;
 import 'package:printer_hub/core_gcode_ref.dart';
 import 'package:printer_hub/moonraker.dart';

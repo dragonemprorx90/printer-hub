@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'gcode.dart';
 import 'models_page.dart';
 import 'insights.dart';
+import 'core_util.dart';
 import 'moonraker.dart';
 import 'settings.dart';
 import 'slice_where.dart';
@@ -39,7 +40,9 @@ class _FilesTabState extends State<FilesTab> {
   String? _error;
   String _query = '';
   final _searchCtl = TextEditingController();
-  _Sort _sort = _Sort.newest;
+  // Remembered per printer.
+  late _Sort _sort = _Sort.values.asNameMap()[settings.text('filesSort.${widget.printer.key}')] ?? _Sort.newest;
+  String? _allError; // listing every file failed (search, favourites, recent)
   bool _favOnly = false, _dragging = false, _uploading = false, _recentOnly = false;
   List<QueuedJob> _queue = const [];
   final _sel = <String>{}; // long-press to select several files
@@ -66,17 +69,21 @@ class _FilesTabState extends State<FilesTab> {
   }
 
   Future<void> _load() async {
+    final path = _path;
     setState(() => _error = null);
     try {
-      final (dirs, files) = await c.directory(_path);
-      if (!mounted) return;
+      final (dirs, files) = await c.directory(path);
+      // Another folder was opened meanwhile: this answer is for the old one.
+      if (!mounted || path != _path) return;
       setState(() {
         _dirs = dirs;
         _files = files;
       });
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      if (mounted && path == _path) setState(() => _error = '$e');
     }
+    // Searching or filtering lists every file: refill it after a reload.
+    if (mounted && (_query.isNotEmpty || _favOnly || _recentOnly)) _ensureAll();
     _loadQueue();
   }
 
@@ -93,6 +100,16 @@ class _FilesTabState extends State<FilesTab> {
               onPressed: () => setState(() => _sel.addAll(_visible.map((f) => f.path))),
               child: const Text('Select all'),
             ),
+            TextButton(
+              onPressed: () => setState(() {
+                final shown = _visible.map((f) => f.path).toSet();
+                final now = shown.difference(_sel);
+                _sel
+                  ..removeAll(shown)
+                  ..addAll(now);
+              }),
+              child: const Text('Invert'),
+            ),
             OutlinedButton.icon(
               onPressed: () async {
                 final t = await askText(context, 'Add tags to ${_sel.length} files', hint: 'e.g. gifts, spare parts', action: 'Add');
@@ -103,7 +120,7 @@ class _FilesTabState extends State<FilesTab> {
                   final have = settings.text(k).split(', ').where((x) => x.isNotEmpty).toSet()..addAll(add);
                   settings.setText(k, have.join(', '));
                 }
-                toast(context, 'Tagged ${_sel.length} files');
+                toast(context, 'Tagged ${_sel.length} file${_sel.length == 1 ? '' : 's'}');
                 setState(_sel.clear);
               },
               icon: const Icon(Icons.sell_outlined),
@@ -117,6 +134,7 @@ class _FilesTabState extends State<FilesTab> {
                     await c.enqueue(p);
                   }
                 }, done: 'Added ${picked.length} to the queue');
+                if (!mounted) return;
                 setState(_sel.clear);
                 _loadQueue();
               },
@@ -130,12 +148,19 @@ class _FilesTabState extends State<FilesTab> {
                     hint: 'folder/sub-folder (empty = top level)', action: 'Move');
                 if (dir == null || !mounted) return;
                 final clean = dir.replaceAll(RegExp(r'^/+|/+$'), '');
+                if (clean.split('/').any((part) => part == '.' || part == '..')) {
+                  return toast(context, 'Folder names can\'t be . or ..', error: true);
+                }
                 await run(context, () async {
                   for (final p in picked) {
                     final name = p.split('/').last;
-                    await c.moveFile(p, clean.isEmpty ? name : '$clean/$name');
+                    final to = clean.isEmpty ? name : '$clean/$name';
+                    if (to == p) continue;
+                    await c.moveFile(p, to);
+                    carryOverFileMeta(_favScope, p, to); // tags and stars move with each file
                   }
-                }, done: 'Moved ${picked.length} files');
+                }, done: 'Moved ${picked.length} file${picked.length == 1 ? '' : 's'}');
+                if (!mounted) return;
                 setState(_sel.clear);
                 _all = null;
                 _load();
@@ -147,8 +172,11 @@ class _FilesTabState extends State<FilesTab> {
               style: OutlinedButton.styleFrom(foregroundColor: C.danger),
               onPressed: () async {
                 final picked = _sel.toList();
-                if (!await confirm(context, 'Delete ${picked.length} files?',
-                        message: 'They are removed from the printer.', action: 'Delete', danger: true) ||
+                final names = [for (final p in picked.take(5)) p.split('/').last];
+                if (!await confirm(context, 'Delete ${picked.length} file${picked.length == 1 ? '' : 's'}?',
+                        message: '${names.join('\n')}${picked.length > 5 ? '\n…and ${picked.length - 5} more' : ''}\n\nThey are removed from the printer.',
+                        action: 'Delete',
+                        danger: true) ||
                     !mounted) {
                   return;
                 }
@@ -156,7 +184,8 @@ class _FilesTabState extends State<FilesTab> {
                   for (final p in picked) {
                     await c.deleteFile(p);
                   }
-                }, done: 'Deleted ${picked.length} files');
+                }, done: 'Deleted ${picked.length} file${picked.length == 1 ? '' : 's'}');
+                if (!mounted) return;
                 setState(_sel.clear);
                 _all = null;
                 _load();
@@ -297,8 +326,16 @@ class _FilesTabState extends State<FilesTab> {
     if (_all != null) return;
     try {
       final all = await c.listFiles();
-      if (mounted) setState(() => _all = all);
-    } catch (_) {}
+      if (mounted) {
+        setState(() {
+          _all = all;
+          _allError = null;
+        });
+      }
+    } catch (e) {
+      // Shown instead of an endless spinner, with Retry.
+      if (mounted) setState(() => _allError = '$e');
+    }
   }
 
   void _openDir(String dir) {
@@ -324,7 +361,7 @@ class _FilesTabState extends State<FilesTab> {
             (!_recentOnly || recent.contains(f.path)) &&
             (q.isEmpty ||
                 f.path.toLowerCase().contains(q) ||
-                (q.startsWith('#') && settings.text('tags.$_favScope.${f.path}').toLowerCase().contains(q.substring(1)))))
+                (q.startsWith('#') && hasTag(settings.text('tags.$_favScope.${f.path}'), q.substring(1)))))
           f,
     ];
     switch (_sort) {
@@ -373,23 +410,29 @@ class _FilesTabState extends State<FilesTab> {
     if (f != null) _openFile(f);
   }
 
-  Future<void> _upload(String name, Uint8List bytes) async {
-    if (modelExt.contains(name.split('.').last.toLowerCase())) return _slice(name, bytes);
+  /// Uploads one file; true when it arrived. [ask] offers to print it.
+  Future<bool> _upload(String name, Uint8List bytes, {bool ask = true}) async {
+    if (modelExt.contains(name.split('.').last.toLowerCase())) {
+      await _slice(name, bytes);
+      return true;
+    }
     if (name.toLowerCase().endsWith('.3mf')) {
       // Snapmaker Orca / Orca / Bambu project: take the sliced plate's G-code.
       final Map<int, Uint8List> plates;
       try {
         plates = platesIn3mf(bytes);
       } catch (e) {
-        return toast(context, 'Could not read $name: $e', error: true);
+        toast(context, 'Could not read $name: $e', error: true);
+        return false;
       }
       if (plates.isEmpty) {
         if (c.relay == null) {
-          return toast(context,
-              'No sliced plate in $name. In the slicer, slice it and use Export plate sliced file (.gcode.3mf).',
+          toast(context, 'No sliced plate in $name. In the slicer, slice it and use Export plate sliced file (.gcode.3mf).',
               error: true);
+          return false;
         }
-        return _slice(name, bytes);
+        await _slice(name, bytes);
+        return true;
       }
       var plate = plates.keys.first;
       if (plates.length > 1) {
@@ -403,7 +446,7 @@ class _FilesTabState extends State<FilesTab> {
             ]),
           ),
         );
-        if (pick == null || !mounted) return;
+        if (pick == null || !mounted) return false;
         plate = pick;
       }
       final base = name.replaceAll(RegExp(r'(\.gcode)?\.3mf$', caseSensitive: false), '');
@@ -418,15 +461,15 @@ class _FilesTabState extends State<FilesTab> {
         setState(() => _uploading = false);
         toast(context, 'Upload failed: $e', error: true);
       }
-      return;
+      return false;
     }
-    if (!mounted) return;
+    if (!mounted) return true;
     setState(() {
       _uploading = false;
       _all = null;
     });
     await _load();
-    if (!mounted) return;
+    if (!mounted || !ask) return true;
     final dest = _path.isEmpty ? name : '$_path/$name';
     if (await confirm(context, 'Uploaded $name',
             message: 'Start printing it now?', action: 'Print') &&
@@ -438,38 +481,49 @@ class _FilesTabState extends State<FilesTab> {
         if (await preflight(context) && mounted) run(context, () => c.startPrint(dest), done: 'Print started');
       }
     }
+    return true;
   }
 
   Future<void> _pick() async {
     // Pick one or several: each goes up in turn (models still open the slicer one by one).
     final picked = await FilePicker.pickFiles(
         type: FileType.custom, allowedExtensions: [..._gcodeExt, ...modelExt]);
+    var ok = 0;
     for (final f in picked) {
       if (!mounted) return;
-      await _upload(f.name, await f.readAsBytes());
+      // Several at once: no "print it now?" per file (only one can print).
+      if (await _upload(f.name, await f.readAsBytes(), ask: picked.length == 1)) ok++;
     }
-    if (picked.length > 1 && mounted) toast(context, 'Uploaded ${picked.length} files');
+    if (picked.length > 1 && mounted) {
+      toast(context, ok == picked.length ? 'Uploaded $ok files' : 'Uploaded $ok of ${picked.length} files', error: ok < picked.length);
+    }
   }
 
   Future<void> _onDrop(DropDoneDetails d) async {
     setState(() => _dragging = false);
-    for (final f in d.files) {
-      final ext = f.name.split('.').last.toLowerCase();
-      if (!_gcodeExt.contains(ext) && !modelExt.contains(ext)) {
-        toast(context, '${f.name} is not G-code or a 3D model', error: true);
-        continue;
-      }
-      await _upload(f.name, await f.readAsBytes());
+    final usable = [
+      for (final f in d.files)
+        if (_gcodeExt.contains(f.name.split('.').last.toLowerCase()) || modelExt.contains(f.name.split('.').last.toLowerCase())) f,
+    ];
+    if (usable.length < d.files.length) {
+      toast(context, '${d.files.length - usable.length} file${d.files.length - usable.length == 1 ? ' is' : 's are'} not G-code or a 3D model',
+          error: true);
+    }
+    var ok = 0;
+    for (final f in usable) {
+      if (await _upload(f.name, await f.readAsBytes(), ask: usable.length == 1)) ok++;
       if (!mounted) return;
     }
+    if (usable.length > 1) toast(context, 'Uploaded $ok of ${usable.length} files', error: ok < usable.length);
   }
 
   Future<void> _newFolder() async {
-    final n = await askText(context, 'New folder',
-        hint: 'Folder name', action: 'Create');
+    final n = (await askText(context, 'New folder', hint: 'Folder name', action: 'Create'))?.trim();
     if (n == null || n.isEmpty || !mounted) return;
-    await run(context, () => c.createDir(_path.isEmpty ? n : '$_path/$n'));
-    _load();
+    if (nameError(n) case final e?) return toast(context, e, error: true);
+    if (_dirs.contains(n)) return toast(context, 'There is already a folder called $n', error: true);
+    final ok = await run(context, () => c.createDir(_path.isEmpty ? n : '$_path/$n'), done: 'Folder $n created');
+    if (ok && mounted) _load();
   }
 
   Future<void> _folderMenu(String name) async {
@@ -494,8 +548,9 @@ class _FilesTabState extends State<FilesTab> {
     );
     if (!mounted || choice == null) return;
     if (choice == 'rename') {
-      final n = await askText(context, 'Rename folder', initial: name, action: 'Rename');
+      final n = (await askText(context, 'Rename folder', initial: name, action: 'Rename'))?.trim();
       if (n == null || n.isEmpty || n == name || !mounted) return;
+      if (nameError(n) case final e?) return toast(context, e, error: true);
       await run(context, () => c.moveFile(full, _path.isEmpty ? n : '$_path/$n'));
     } else {
       if (!await confirm(context, 'Delete $name?',
@@ -507,6 +562,7 @@ class _FilesTabState extends State<FilesTab> {
       }
       await run(context, () => c.deleteDir(full), done: 'Deleted');
     }
+    if (!mounted) return;
     _all = null;
     _load();
   }
@@ -537,8 +593,19 @@ class _FilesTabState extends State<FilesTab> {
         Expanded(
           child: TextField(
             controller: _searchCtl,
-            decoration: const InputDecoration(
-                hintText: 'Search all files, or #tag', prefixIcon: Icon(Icons.search_rounded)),
+            decoration: InputDecoration(
+                hintText: 'Search all files, or #tag',
+                prefixIcon: const Icon(Icons.search_rounded),
+                suffixIcon: _query.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: 'Clear search',
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                        onPressed: () => setState(() {
+                          _searchCtl.clear();
+                          _query = '';
+                        }),
+                      )),
             onChanged: (v) {
               setState(() => _query = v);
               if (v.isNotEmpty) _ensureAll();
@@ -560,7 +627,10 @@ class _FilesTabState extends State<FilesTab> {
           tooltip: 'Sort',
           icon: const Icon(Icons.sort_rounded),
           initialValue: _sort,
-          onSelected: (v) => setState(() => _sort = v),
+          onSelected: (v) {
+            settings.setText('filesSort.${widget.printer.key}', v.name);
+            setState(() => _sort = v);
+          },
           itemBuilder: (_) => const [
             PopupMenuItem(value: _Sort.newest, child: Text('Newest first')),
             PopupMenuItem(value: _Sort.name, child: Text('Name')),
@@ -657,7 +727,7 @@ class _FilesTabState extends State<FilesTab> {
                   if (!context.mounted) return;
                   await run(context,
                       _queueState == 'ready' ? c.pauseQueue : c.startQueue);
-                  _loadQueue();
+                  if (mounted) _loadQueue();
                 },
                 icon: Icon(_queueState == 'ready'
                     ? Icons.pause_rounded
@@ -681,11 +751,16 @@ class _FilesTabState extends State<FilesTab> {
                             await c.dequeue(j.id);
                           }
                         }, done: 'Queue cleared');
-                        _loadQueue();
+                        if (mounted) _loadQueue();
                       },
                       child: const Text('Clear queue'),
                     ),
                   ),
+                // A long queue scrolls inside the panel instead of pushing the file list off a phone screen.
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.3),
+                  child: SingleChildScrollView(
+                    child: Column(children: [
                 for (final (i, j) in _queue.indexed)
                   Row(children: [
                     if (_queueState != 'ready')
@@ -698,7 +773,20 @@ class _FilesTabState extends State<FilesTab> {
                             : () async {
                                 final l = [..._queue]..insert(i - 1, _queue[i])..removeAt(i + 1);
                                 await run(context, () => c.setQueueOrder(l));
-                                _loadQueue();
+                                if (mounted) _loadQueue();
+                              },
+                      ),
+                    if (_queueState != 'ready')
+                      IconButton(
+                        tooltip: 'Move down',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.arrow_downward_rounded, size: 18),
+                        onPressed: i == _queue.length - 1
+                            ? null
+                            : () async {
+                                final l = [..._queue]..removeAt(i)..insert(i + 1, _queue[i]);
+                                await run(context, () => c.setQueueOrder(l));
+                                if (mounted) _loadQueue();
                               },
                       ),
                     SizedBox(
@@ -717,11 +805,14 @@ class _FilesTabState extends State<FilesTab> {
                       tooltip: 'Remove',
                       icon: const Icon(Icons.close_rounded, size: 18),
                       onPressed: () async {
-                        await run(context, () => c.dequeue(j.id));
-                        _loadQueue();
+                        await run(context, () => c.dequeue(j.id), done: 'Removed ${j.filename.split('/').last} from the queue');
+                        if (mounted) _loadQueue();
                       },
                     ),
                   ]),
+                    ]),
+                  ),
+                ),
                 if (total > 0)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 4),
@@ -741,6 +832,11 @@ class _FilesTabState extends State<FilesTab> {
     Widget list;
     if (_error != null) {
       list = StateView.error(_error!, onRetry: _load);
+    } else if (!browsing && _all == null && _allError != null) {
+      list = StateView.error(_allError!, onRetry: () {
+        setState(() => _allError = null);
+        _ensureAll();
+      });
     } else if (_files == null || (!browsing && _all == null)) {
       list = const Center(child: CircularProgressIndicator());
     } else {
@@ -754,9 +850,26 @@ class _FilesTabState extends State<FilesTab> {
         child: dirs.isEmpty && files.isEmpty
             ? ListView(children: [
                 const SizedBox(height: 56),
+                if (!browsing && !(_favOnly && _query.isEmpty && !_recentOnly))
+                  StateView.empty(
+                    Icons.search_off_rounded,
+                    _query.isNotEmpty
+                        ? 'No files match "$_query"${_favOnly || _recentOnly ? ' with the filters on' : ''}'
+                        : 'No files printed in the last 30 days',
+                    action: TextButton(
+                      onPressed: () => setState(() {
+                        _searchCtl.clear();
+                        _query = '';
+                        _favOnly = false;
+                        _recentOnly = false;
+                      }),
+                      child: const Text('Clear search and filters'),
+                    ),
+                  )
+                else
                 StateView.empty(
                   _favOnly ? Icons.star_outline_rounded : Icons.folder_open_rounded,
-                  _favOnly ? 'No favourite files yet' : 'No files here',
+                  _favOnly ? 'No favourite files yet. Open a file and tap its star.' : 'No files here',
                   action: _favOnly
                       ? null
                       : FilledButton.tonalIcon(
@@ -1018,9 +1131,7 @@ class _FileSheetState extends State<_FileSheet> {
   GcodeFile get f => widget.file;
   bool get _busy => c.status.state == 'printing' || c.status.state == 'paused';
 
-  List<Printer> get _others => [
-        for (final s in settings.strings('printers')) Printer.fromJson(jsonDecode(s)),
-      ].where((p) => clientFor(p) != c).toList();
+  List<Printer> get _others => loadPrinters().where((p) => clientFor(p) != c).toList();
 
   /// Copies this file to another printer and offers to start it there.
   bool _idle(Printer p) {
@@ -1058,13 +1169,31 @@ class _FileSheetState extends State<_FileSheet> {
     );
     if (to == null || !mounted) return;
     if (to.host == '*') {
-      // One download, then up to each printer; nothing starts printing.
-      await run(context, () async {
+      // One download, then up to each online printer; nothing starts printing.
+      // One failing printer doesn't stop the rest; the toast names it.
+      final targets = [for (final p in _others) if (clientFor(p).status.online) p];
+      if (targets.isEmpty) return toast(context, 'No other printer is online', error: true);
+      final failed = <String>[];
+      final ok = await run(context, () async {
         final bytes = await c.download(f.path);
-        for (final p in _others) {
-          await clientFor(p).upload(f.name, bytes);
+        for (final p in targets) {
+          try {
+            await clientFor(p).upload(f.name, bytes);
+          } catch (_) {
+            failed.add(p.name);
+          }
         }
-      }, done: 'Sent to ${_others.length} printers');
+      });
+      if (!ok || !mounted) return;
+      final skipped = _others.length - targets.length;
+      toast(
+          context,
+          [
+            'Sent to ${targets.length - failed.length} printer${targets.length - failed.length == 1 ? '' : 's'}',
+            if (failed.isNotEmpty) 'failed on ${failed.join(', ')}',
+            if (skipped > 0) '$skipped offline skipped',
+          ].join(' · '),
+          error: failed.isNotEmpty);
       return;
     }
     final other = clientFor(to);
@@ -1116,13 +1245,13 @@ class _FileSheetState extends State<_FileSheet> {
     }
     if (!await preflight(context) || !mounted) return;
     final nav = Navigator.of(context);
-    await run(context, () => c.startPrint(f.path), done: 'Print started');
-    nav.pop();
+    // The sheet stays open when it fails, so you can try again.
+    if (await run(context, () => c.startPrint(f.path), done: 'Print started')) nav.pop();
   }
 
   Future<void> _enqueue() async {
     final nav = Navigator.of(context);
-    await run(context, () => c.enqueue(f.path), done: 'Added to the print queue');
+    if (!await run(context, () => c.enqueue(f.path), done: 'Added to the print queue')) return;
     widget.onChanged();
     nav.pop();
   }
@@ -1195,31 +1324,29 @@ class _FileSheetState extends State<_FileSheet> {
       ),
     );
     if (at == null || !mounted) return;
+    // Only one print can wait for a time: say which one this replaces.
+    if (c.scheduled case (final other, final at0) when other != f.path) {
+      if (!await confirm(context, 'Replace the scheduled print?',
+              message: '${other.split('/').last} is set to start at ${fmtTime(at0)}. Only one print can wait for a time.',
+              action: 'Replace') ||
+          !mounted) {
+        return;
+      }
+    }
     c.schedulePrint(f.path, at);
     toast(context, '${f.name} starts at ${fmtTime(at)}');
     Navigator.pop(context);
   }
 
-  /// Tags and the favourite star follow a renamed or moved file.
-  void _carryOver(String to) {
-    final tags = settings.text(_tagKey);
-    if (tags.isNotEmpty) {
-      settings.setText('tags.${widget.favScope}.$to', tags);
-      settings.setText(_tagKey, '');
-    }
-    if (settings.isFavourite(widget.favScope, f.path)) {
-      settings.toggleFavourite(widget.favScope, f.path);
-      settings.toggleFavourite(widget.favScope, to);
-    }
-  }
-
   Future<void> _rename() async {
-    final n = await askText(context, 'Rename file', initial: f.name, action: 'Rename');
+    final n = (await askText(context, 'Rename file', initial: f.name, action: 'Rename'))?.trim();
     if (n == null || n.isEmpty || n == f.name || !mounted) return;
+    if (nameError(n) case final e?) return toast(context, e, error: true);
     final nav = Navigator.of(context);
     final to = f.dir.isEmpty ? n : '${f.dir}/$n';
-    await run(context, () => c.moveFile(f.path, to), done: 'Renamed');
-    _carryOver(to);
+    // Tags and the star only move when the rename worked (a taken name fails).
+    if (!await run(context, () => c.moveFile(f.path, to), done: 'Renamed')) return;
+    carryOverFileMeta(widget.favScope, f.path, to);
     widget.onChanged();
     nav.pop();
   }
@@ -1231,8 +1358,8 @@ class _FileSheetState extends State<_FileSheet> {
     final clean = dir.replaceAll(RegExp(r'^/+|/+$'), '');
     final nav = Navigator.of(context);
     final to = clean.isEmpty ? f.name : '$clean/${f.name}';
-    await run(context, () => c.moveFile(f.path, to), done: 'Moved');
-    _carryOver(to);
+    if (!await run(context, () => c.moveFile(f.path, to), done: 'Moved')) return;
+    carryOverFileMeta(widget.favScope, f.path, to);
     widget.onChanged();
     nav.pop();
   }
@@ -1246,7 +1373,10 @@ class _FileSheetState extends State<_FileSheet> {
       return;
     }
     final nav = Navigator.of(context);
-    await run(context, () => c.deleteFile(f.path), done: 'Deleted');
+    if (!await run(context, () => c.deleteFile(f.path), done: 'Deleted')) return;
+    // Its tags and star would otherwise linger for a file that's gone.
+    settings.setText(_tagKey, '');
+    if (settings.isFavourite(widget.favScope, f.path)) settings.toggleFavourite(widget.favScope, f.path);
     widget.onChanged();
     nav.pop();
   }
@@ -1264,11 +1394,15 @@ class _FileSheetState extends State<_FileSheet> {
                   style: T.title),
             ),
             IconButton(
-              tooltip: 'Copy the file name',
+              tooltip: 'Copy the file name (long-press: the full path)',
               icon: const Icon(Icons.copy_rounded, size: 20),
               onPressed: () {
                 Clipboard.setData(ClipboardData(text: f.name));
                 toast(context, 'Name copied');
+              },
+              onLongPress: () {
+                Clipboard.setData(ClipboardData(text: f.path));
+                toast(context, 'Path copied');
               },
             ),
             IconButton(
@@ -1287,7 +1421,16 @@ class _FileSheetState extends State<_FileSheet> {
             Padding(
               padding: const EdgeInsets.only(top: 6),
               child: Wrap(spacing: 6, children: [
-                for (final t in settings.text(_tagKey).split(', ')) Chip(label: Text('#$t'), visualDensity: VisualDensity.compact),
+                for (final t in tagsOf(settings.text(_tagKey)))
+                  InputChip(
+                    label: Text('#$t'),
+                    visualDensity: VisualDensity.compact,
+                    deleteButtonTooltipMessage: 'Remove the tag $t',
+                    onDeleted: () {
+                      setState(() => settings.setText(_tagKey, tagsOf(settings.text(_tagKey)).where((x) => x != t).join(', ')));
+                      widget.onChanged();
+                    },
+                  ),
               ]),
             ),
           const SizedBox(height: 16),
@@ -1413,14 +1556,17 @@ class _FileSheetState extends State<_FileSheet> {
                 avatar: const Icon(Icons.repeat_rounded, size: 16),
                 label: const Text('Queue several'),
                 onPressed: () async {
-                  final n = await askNumber(context, 'How many copies in the queue?', presets: const [2, 3, 5, 10], unit: '');
+                  final n = await askNumber(context, 'How many copies in the queue?',
+                      presets: const [2, 3, 5, 10], unit: '', min: 1, max: 50);
                   if (n == null || n < 1 || !context.mounted) return;
                   final nav = Navigator.of(context);
-                  await run(context, () async {
-                    for (var i = 0; i < n.clamp(1, 50); i++) {
+                  if (!await run(context, () async {
+                    for (var i = 0; i < n; i++) {
                       await c.enqueue(f.path);
                     }
-                  }, done: 'Added $n to the queue');
+                  }, done: 'Added $n to the queue')) {
+                    return;
+                  }
                   widget.onChanged();
                   nav.pop();
                 }),
@@ -1430,20 +1576,25 @@ class _FileSheetState extends State<_FileSheet> {
                 onPressed: () async {
                   final stem = f.name.replaceAll(RegExp(r'\.[^.]+$'), '');
                   final ext = f.name.contains('.') ? f.name.substring(f.name.lastIndexOf('.')) : '';
-                  final n = await askText(context, 'Name of the copy', initial: '$stem copy$ext', action: 'Copy');
+                  final n = (await askText(context, 'Name of the copy', initial: '$stem copy$ext', action: 'Copy'))?.trim();
                   if (n == null || n.isEmpty || !context.mounted) return;
+                  if (nameError(n) case final e?) return toast(context, e, error: true);
                   final nav = Navigator.of(context);
-                  await run(context, () => c.copyFile(f.path, f.dir.isEmpty ? n : '${f.dir}/$n'), done: 'Copied');
+                  if (!await run(context, () => c.copyFile(f.path, f.dir.isEmpty ? n : '${f.dir}/$n'), done: 'Copied')) return;
                   widget.onChanged();
                   nav.pop();
                 }),
             ActionChip(
                 avatar: const Icon(Icons.save_alt_rounded, size: 16),
                 label: const Text('Save to this device'),
-                onPressed: () => run(context, () async {
-                      final bytes = await c.download(f.path);
-                      await FilePicker.saveFile(fileName: f.name, bytes: bytes);
-                    })),
+                onPressed: () async {
+                  Object? saved;
+                  final ok = await run(context, () async {
+                    final bytes = await c.download(f.path);
+                    saved = await FilePicker.saveFile(fileName: f.name, bytes: bytes);
+                  });
+                  if (ok && saved != null && context.mounted) toast(context, 'Saved ${f.name}');
+                }),
             if (_others.isNotEmpty)
               ActionChip(
                 avatar: const Icon(Icons.send_rounded, size: 16),
@@ -1527,7 +1678,13 @@ class _GcodePreviewPageState extends State<GcodePreviewPage> {
     return Scaffold(
       appBar: AppBar(title: Text(widget.file.name, overflow: TextOverflow.ellipsis)),
       body: _error != null
-          ? Center(child: Text(_error!, style: const TextStyle(color: C.danger)))
+          ? StateView.error(_error!, onRetry: () {
+              setState(() {
+                _error = null;
+                _status = 'Downloading…';
+              });
+              _load();
+            })
           : m == null
               ? Center(
                   child: Column(mainAxisSize: MainAxisSize.min, children: [

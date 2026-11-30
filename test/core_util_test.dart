@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:printer_hub/core_util.dart';
 import 'package:printer_hub/moonraker.dart';
+import 'package:printer_hub/settings.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 PrintJob _job(String f, String status, DateTime start) => PrintJob(f, status, start, 60, 100, true);
 
@@ -58,5 +60,29 @@ void main() {
       await t.pump(const Duration(minutes: 10));
       expect(fired, 1);
     }
+  });
+
+  test('file and folder names are checked before sending', () {
+    expect(nameError('cube.gcode'), isNull);
+    expect(nameError('  '), isNotNull);
+    expect(nameError('..'), isNotNull);
+    expect(nameError('a/b'), contains('/'));
+    expect(nameError('x' * 300), contains('long'));
+  });
+
+  test('tags match whole words, any case', () {
+    expect(hasTag('gifts, parts', 'Parts'), isTrue);
+    expect(hasTag('gifts, parts', 'art'), isFalse, reason: '#art used to match parts');
+    expect(hasTag('gifts', ''), isFalse, reason: 'a bare # matched every file');
+    expect(tagsOf(' a, ,b ,'), ['a', 'b']);
+  });
+
+  test('tags and the star follow a moved file', () async {
+    SharedPreferences.setMockInitialValues({'tags.s./a.gcode': 'x, y', 'fav.s': ['/a.gcode']});
+    await settings.load();
+    carryOverFileMeta('s', '/a.gcode', 'dir/a.gcode');
+    expect(settings.text('tags.s.dir/a.gcode'), 'x, y');
+    expect(settings.text('tags.s./a.gcode'), '');
+    expect(settings.favourites('s'), {'dir/a.gcode'});
   });
 }
