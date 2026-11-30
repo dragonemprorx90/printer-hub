@@ -95,6 +95,17 @@ void sortJobs(List<PrintJob> jobs, String by) {
   jobs.sort(c);
 }
 
+/// The file printed most often and how many times, or null.
+(String, int)? mostPrinted(List<PrintJob> jobs) {
+  final n = <String, int>{};
+  for (final j in jobs) {
+    n[j.filename] = (n[j.filename] ?? 0) + 1;
+  }
+  if (n.isEmpty) return null;
+  final best = n.entries.reduce((a, b) => b.value > a.value ? b : a);
+  return (best.key, best.value);
+}
+
 /// The weekday with the most prints started, or null with fewer than 5 prints.
 String? busiestDay(List<PrintJob> jobs) {
   if (jobs.length < 5) return null;
@@ -469,6 +480,11 @@ class _StatsPanel extends StatelessWidget {
         if (jobs.isNotEmpty) StatTile(label: 'Per print', value: money(cost / jobs.length)),
         if (rateBy(jobs, (j) => j.material).where((r) => r.$1 != 'Unknown').firstOrNull case final top?)
           StatTile(label: 'Most used', value: '${top.$1} (${top.$3})'),
+        if (mostPrinted(jobs) case (final f, final n) when n > 1)
+          StatTile(label: 'Printed most', value: '${f.split('/').last} ($n×)'),
+        if (jobs.where((j) => j.start.year == DateTime.now().year && j.start.month == DateTime.now().month).toList()
+            case final m when m.isNotEmpty)
+          StatTile(label: 'This month', value: '${m.length} · ${fmtDuration(m.fold<double>(0, (a, j) => a + j.duration))}'),
         if (hours > 0) StatTile(label: 'Per print hour', value: money(cost / (hours / 3600))),
         StatTile(label: 'Longest', value: fmtDuration(totals?.longest)),
         if (jobs.isNotEmpty) StatTile(label: 'Average print', value: fmtDuration(hours / jobs.length)),

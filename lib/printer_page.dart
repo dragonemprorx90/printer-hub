@@ -1567,6 +1567,12 @@ class _Actions extends StatelessWidget {
               icon: const Icon(Icons.stop_rounded),
               label: const Text('Cancel'),
             ),
+          if (s.led != null)
+            OutlinedButton.icon(
+              onPressed: () => run(context, () => client.setLed(!s.led!)),
+              icon: Icon(s.led! ? Icons.lightbulb_rounded : Icons.lightbulb_outline_rounded),
+              label: Text(s.led! ? 'Light off' : 'Light on'),
+            ),
           if (!busy && (s.hotendTarget > 0 || s.bedTarget > 0 || (s.chamberHeatable && s.chamberTarget > 0)))
             OutlinedButton.icon(
               onPressed: () => run(context, () => client.gcode('TURN_OFF_HEATERS'), done: 'Heaters off'),

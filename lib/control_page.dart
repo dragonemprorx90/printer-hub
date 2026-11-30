@@ -480,6 +480,11 @@ class _ControlTabState extends State<ControlTab> {
               }),
             ),
         ]),
+        Wrap(spacing: 8, children: [
+          Text('Flow', style: T.small.copyWith(color: C.muted)),
+          for (final pct in const [95, 100, 105])
+            ActionChip(label: Text('$pct%'), tooltip: 'Set flow to $pct%', onPressed: () => run(context, () => c.setFlow(pct))),
+        ]),
         _SliderRow(
           key: const ValueKey('speed'),
           label: 'Speed',

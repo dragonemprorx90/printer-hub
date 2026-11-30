@@ -200,6 +200,17 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
                       Text('TRY', style: T.label.copyWith(color: C.muted)),
                       const SizedBox(height: 4),
                       Text(p.fix),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton.icon(
+                          onPressed: () {
+                            Clipboard.setData(ClipboardData(text: '${p.symptom}\nWhy: ${p.cause}\nTry: ${p.fix}'));
+                            toast(context, 'Copied');
+                          },
+                          icon: const Icon(Icons.copy_rounded, size: 16),
+                          label: const Text('Copy'),
+                        ),
+                      ),
                     ],
                   ),
               ]),

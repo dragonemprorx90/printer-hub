@@ -9,6 +9,7 @@ import 'package:hub_link/hub_link.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'camera.dart';
+import 'console_page.dart' show ConsolePage;
 import 'core_help_page.dart';
 import 'core_tips.dart';
 import 'core_util.dart';
@@ -1184,6 +1185,38 @@ class _PrinterCard extends StatelessWidget {
                 onTap: () {
                   Navigator.pop(ctx);
                   run(context, () => client.gcode('TURN_OFF_HEATERS'), done: 'Heaters off');
+                },
+              ),
+            // Straight to a tab of the printer page.
+            for (final (icon, label, tab) in const [
+              (Icons.folder_outlined, 'Files', 2),
+              (Icons.history, 'History', 4),
+            ])
+              ListTile(
+                leading: Icon(icon),
+                title: Text(label),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => PrinterPage(printer: printer, tab: tab)));
+                },
+              ),
+            if (s.online)
+              ListTile(
+                leading: const Icon(Icons.terminal_rounded),
+                title: const Text('Console'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => ConsolePage(client: client)));
+                },
+              ),
+            if (s.online && (s.state == 'printing' || s.state == 'paused') && s.filename != null)
+              ListTile(
+                leading: const Icon(Icons.copy_rounded),
+                title: const Text('Copy status'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  Clipboard.setData(ClipboardData(text: statusShare(printer.name, s.filename!, s.progress, s.eta)));
+                  toast(context, 'Status copied');
                 },
               ),
             ListTile(

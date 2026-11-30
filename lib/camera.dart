@@ -693,7 +693,8 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
           constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.8),
           child: ListView(shrinkWrap: true, children: [
           for (final (k, icon, label) in [
-            ('rotate', Icons.rotate_right_rounded, 'Rotate 90°'),
+            ('rotate', Icons.rotate_right_rounded, 'Rotate 90° right'),
+            ('rotateLeft', Icons.rotate_left_rounded, 'Rotate 90° left'),
             ('flip', Icons.flip_rounded, 'Mirror'),
             ('brighter', Icons.brightness_high_rounded, 'Brighter'),
             ('darker', Icons.brightness_low_rounded, 'Darker'),
@@ -716,6 +717,7 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
     if (pick == null) return;
     setState(() {
       if (pick == 'rotate') settings.setNumber(_turnsKey, ((settings.number(_turnsKey, 0) + 1) % 4));
+      if (pick == 'rotateLeft') settings.setNumber(_turnsKey, ((settings.number(_turnsKey, 0) + 3) % 4));
       if (pick == 'flip') settings.setFlag(_flipKey, !settings.flag(_flipKey, false));
       if (pick == 'brighter') settings.setNumber(_brightKey, (settings.number(_brightKey, 0) + 0.1).clamp(-0.5, 0.5));
       if (pick == 'darker') settings.setNumber(_brightKey, (settings.number(_brightKey, 0) - 0.1).clamp(-0.5, 0.5));

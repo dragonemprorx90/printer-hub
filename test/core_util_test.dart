@@ -8,7 +8,7 @@ import 'package:printer_hub/wall_page.dart' show wallTileAspect;
 import 'package:printer_hub/screen_page.dart' show pngSize;
 import 'dart:convert';
 import 'dart:typed_data';
-import 'package:printer_hub/history_page.dart' show historyCsv, historyJson, busiestDay, endedBadly, sortJobs, historySorts;
+import 'package:printer_hub/history_page.dart' show historyCsv, historyJson, busiestDay, mostPrinted, endedBadly, sortJobs, historySorts;
 import 'package:printer_hub/moonraker.dart';
 import 'package:printer_hub/settings.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -219,6 +219,12 @@ void main() {
     expect(nozzle, [...nozzle]..sort());
     expect(nozzle.toSet().length, nozzle.length);
     expect(nozzle.length, greaterThanOrEqualTo(4));
+  });
+
+  test('most printed file', () {
+    PrintJob j(String f) => PrintJob(f, 'completed', DateTime(2026), 1, 1, true);
+    expect(mostPrinted([]), isNull);
+    expect(mostPrinted([j('a'), j('b'), j('b')]), ('b', 2));
   });
 }
 

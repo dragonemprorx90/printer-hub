@@ -267,6 +267,9 @@ class _WallTile extends StatelessWidget {
       onDoubleTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => PrinterPage(printer: printer))),
       onLongPress: () => Navigator.push(context,
           MaterialPageRoute(builder: (_) => CameraFullscreen(client: client, cameraUrl: printer.cameraUrl, title: printer.name))),
+      // Desktop: right-click opens the camera full screen too.
+      onSecondaryTap: () => Navigator.push(context,
+          MaterialPageRoute(builder: (_) => CameraFullscreen(client: client, cameraUrl: printer.cameraUrl, title: printer.name))),
       child: Panel(
       padding: const EdgeInsets.all(8),
       child: Column(children: [

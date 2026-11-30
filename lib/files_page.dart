@@ -611,6 +611,14 @@ class _FilesTabState extends State<FilesTab> {
             _all = null;
             _load();
           },
+          onOpenDir: (d) {
+            _searchCtl.clear();
+            setState(() {
+              _query = '';
+              _favOnly = _recentOnly = _newOnly = false;
+            });
+            _openDir(d);
+          },
           onTag: (t) {
             // Show every file with this tag.
             _searchCtl.text = '#$t';
@@ -1246,8 +1254,10 @@ class _FileSheet extends StatefulWidget {
   final String favScope;
   final VoidCallback onChanged;
   final void Function(String tag)? onTag;
+  final void Function(String dir)? onOpenDir;
   const _FileSheet({
     this.onTag,
+    this.onOpenDir,
     required this.client,
     required this.file,
     required this.favScope,
@@ -1552,8 +1562,21 @@ class _FileSheetState extends State<_FileSheet> {
               },
             ),
           ]),
-          Text('${fmtBytes(f.size)} · ${fmtAgo(f.modified)}${f.dir.isEmpty ? '' : ' · ${f.dir}'}',
-              style: TextStyle(color: C.muted)),
+          Row(children: [
+            Flexible(
+              child: Text('${fmtBytes(f.size)} · ${fmtAgo(f.modified)}${f.dir.isEmpty ? '' : ' · ${f.dir}'}',
+                  style: TextStyle(color: C.muted)),
+            ),
+            // From a search: jump to the folder the file is in.
+            if (f.dir.isNotEmpty && widget.onOpenDir != null)
+              TextButton(
+                onPressed: () {
+                  Navigator.pop(context);
+                  widget.onOpenDir!(f.dir);
+                },
+                child: const Text('Open folder'),
+              ),
+          ]),
           if (settings.text(_tagKey).isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 6),
