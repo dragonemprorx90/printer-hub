@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:printer_hub/camera.dart' show cameraBackoff, savedZoom;
 import 'package:printer_hub/core_util.dart';
 import 'package:printer_hub/history_page.dart' show historyCsv, endedBadly;
 import 'package:printer_hub/moonraker.dart';
@@ -100,5 +101,13 @@ void main() {
     for (final s in ['completed', 'cancelled', 'in_progress']) {
       expect(endedBadly(PrintJob('f', s, DateTime(2026), 1, 1, true)), isFalse, reason: s);
     }
+  });
+
+  test('camera: reconnect backoff grows and caps; damaged zoom is ignored', () {
+    expect([for (var i = 0; i < 6; i++) cameraBackoff(i).inSeconds], [2, 5, 15, 30, 30, 30]);
+    expect(savedZoom(['1', 'x']).isIdentity(), isTrue);
+    expect(savedZoom([for (var i = 0; i < 16; i++) i == 3 ? 'Infinity' : '0']).isIdentity(), isTrue);
+    final z = savedZoom([for (var i = 0; i < 16; i++) i % 5 == 0 ? '2' : '0']);
+    expect(z.getMaxScaleOnAxis(), 2);
   });
 }

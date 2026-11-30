@@ -55,13 +55,25 @@ bool isCrealitySignal(String url) => url.contains('/call/webrtc');
 /// Camera URL per printer host, found once per app run. Probing the K2's
 /// :8000 endpoint can take seconds, so later opens skip it.
 final _detected = <String, String?>{};
+final _detectedAt = <String, DateTime>{};
+
+/// Forgets what was found for [host], so the next view probes again
+/// (Retry after adding a webcam).
+void forgetCamera(String host) {
+  _detected.remove(host);
+  _detectedAt.remove(host);
+}
 
 /// The camera to use for [client]: [typed] if set, else Creality's WebRTC
 /// signalling on :8000, else the first webcam Moonraker knows. Null = none.
 Future<String?> detectCamera(MoonrakerClient client, String? typed) async {
   if (typed != null && typed.isNotEmpty) return typed;
   final host = client.host;
-  if (_detected.containsKey(host)) return _detected[host];
+  // "No camera" is only trusted for a minute: one may have been added since.
+  if (_detected.containsKey(host) &&
+      (_detected[host] != null || DateTime.now().difference(_detectedAt[host] ?? DateTime(0)).inSeconds < 60)) {
+    return _detected[host];
+  }
   final creality = 'http://$host:8000/call/webrtc_local';
   // Both probes at once; Creality wins when it answers.
   final cams = client.webcams().then<List<String>?>((v) => v).catchError((_) => null);
@@ -71,6 +83,7 @@ Future<String?> detectCamera(MoonrakerClient client, String? typed) async {
   } catch (_) {}
   final list = await cams;
   if (list == null) return null; // Moonraker unreachable: don't cache
+  _detectedAt[host] = DateTime.now();
   return _detected[host] = list.isEmpty ? null : list.first;
 }
 
@@ -196,6 +209,8 @@ Future<void> _crealitySignal(
         body: body,
       )
       .timeout(const Duration(seconds: 8));
+  // An error page isn't an answer; say what the camera said.
+  if (r.statusCode >= 300) throw 'Camera returned HTTP ${r.statusCode}';
   final txt = r.body.trim();
   final answer = jsonDecode(
     txt.startsWith('{') ? txt : utf8.decode(base64.decode(txt)),
@@ -322,18 +337,26 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
     widget.missing?.value = m == _Mode.none;
   }
 
+  /// Whether the view is still on screen and nothing restarted it since
+  /// [gen] (each teardown starts a new generation).
+  bool _live(int gen) => mounted && gen == _gen;
+
   Future<void> _start() async {
+    final gen = _gen;
     _set(_Mode.probing);
     try {
       if (widget.client.viaRelay) return await _startRelay();
       final url = await detectCamera(widget.client, widget.cameraUrl);
+      // Left the page (or restarted) during the probe: start nothing.
+      if (!_live(gen)) return;
       if (url == null) return _set(_Mode.none);
       if (url.contains('webrtc')) {
-        await _startWebRtc(url);
+        await _startWebRtc(url, gen);
       } else {
-        await _startMjpeg(url);
+        await _startMjpeg(url, gen);
       }
     } catch (e) {
+      if (!_live(gen)) return;
       _error = '$e';
       _set(_Mode.error);
     }
@@ -367,27 +390,49 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
     }
   }
 
-  Future<void> _startMjpeg(String url) async {
+  StreamSubscription<List<int>>? _mjpegSub;
+  Timer? _stall, _retry;
+  int _reconnects = 0;
+
+
+  /// The stream ended or stalled: show it, and try again after a pause.
+  void _mjpegLost(int gen, String why) {
+    if (!_live(gen)) return;
+    _error = why;
+    _set(_Mode.error);
+    _retry?.cancel();
+    _retry = Timer(cameraBackoff(_reconnects++), () {
+      if (_live(gen)) restart(keepBackoff: true);
+    });
+  }
+
+  Future<void> _startMjpeg(String url, int gen) async {
     final client = http.Client();
     _mjpegClient = client;
     final res = await client
         .send(http.Request('GET', Uri.parse(url)))
         .timeout(const Duration(seconds: 8));
+    if (!_live(gen)) return client.close(); // the view went away while connecting
     if (res.statusCode >= 300) throw 'Camera returned HTTP ${res.statusCode}';
     _set(_Mode.mjpeg);
     final splitter = JpegSplitter();
-    res.stream.listen(
+    void watch() {
+      _stall?.cancel();
+      _stall = Timer(const Duration(seconds: 10), () => _mjpegLost(gen, 'The camera stopped sending pictures. Reconnecting…'));
+    }
+    watch();
+    _mjpegSub = res.stream.listen(
       (chunk) {
         final frames = splitter.add(chunk);
-        if (frames.isNotEmpty && mounted) {
+        if (frames.isNotEmpty && _live(gen)) {
+          _reconnects = 0;
+          watch();
           _tick();
           setState(() => _frame = frames.last);
         }
       },
-      onError: (Object e) {
-        _error = '$e';
-        _set(_Mode.error);
-      },
+      onError: (Object e) => _mjpegLost(gen, '$e'),
+      onDone: () => _mjpegLost(gen, 'The camera stream ended. Reconnecting…'),
       cancelOnError: true,
     );
   }
@@ -397,9 +442,10 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
 
   /// Receive-only WebRTC on the LAN (no STUN/TURN), through the shared
   /// [RtcCamera] session for this camera.
-  Future<void> _startWebRtc(String signalUrl) async {
+  Future<void> _startWebRtc(String signalUrl, int gen) async {
     final renderer = RTCVideoRenderer();
     await renderer.initialize();
+    if (!_live(gen)) return renderer.dispose(); // never took the camera: nothing to release
     _renderer = renderer;
     final cam = _rtc = RtcCamera.acquire(signalUrl);
     // A track arrives as soon as the answer is applied, before any media, so
@@ -420,8 +466,9 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
     attach();
     await cam.ready;
 
+    if (!_live(gen)) return;
     _watchdog = Timer(const Duration(seconds: 8), () async {
-      if (_mode != _Mode.probing || !mounted) return;
+      if (_mode != _Mode.probing || !_live(gen)) return;
       // No frame: drop this session (it may be a refused one) and retry a
       // couple of times, the camera can hold on to a session that just closed.
       await cam.close();
@@ -449,6 +496,11 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
   Future<void> _teardown() async {
     _gen++;
     _watchdog?.cancel();
+    _stall?.cancel();
+    _retry?.cancel();
+    // Cancel before closing the client, so its error can't land on the next session.
+    _mjpegSub?.cancel();
+    _mjpegSub = null;
     _mjpegClient?.close();
     _mjpegClient = null;
     _frame = null;
@@ -466,10 +518,14 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
     _set(_Mode.stopped);
   }
 
-  Future<void> restart() async {
+  Future<void> restart({bool keepBackoff = false}) async {
     await _teardown();
+    if (!mounted) return;
+    // Retry after "no camera" or an error looks again instead of using the remembered answer.
+    if (_mode == _Mode.none || _mode == _Mode.error) forgetCamera(widget.client.host);
     _error = null;
     _attempts = 0;
+    if (!keepBackoff) _reconnects = 0;
     _start();
   }
 
@@ -629,14 +685,18 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
   Future<void> adjust(BuildContext context) async {
     final pick = await showModalBottomSheet<String>(
       context: context,
+      isScrollControlled: true, // eleven rows: scroll instead of overflowing short screens
       builder: (ctx) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.8),
+          child: ListView(shrinkWrap: true, children: [
           for (final (k, icon, label) in [
             ('rotate', Icons.rotate_right_rounded, 'Rotate 90°'),
             ('flip', Icons.flip_rounded, 'Mirror'),
             ('brighter', Icons.brightness_high_rounded, 'Brighter'),
             ('darker', Icons.brightness_low_rounded, 'Darker'),
             ('contrast', Icons.contrast_rounded, 'More contrast'),
+            ('less', Icons.contrast_outlined, 'Less contrast'),
             ('grid', Icons.grid_4x4_rounded, 'Grid: ${settings.text(_guideKey) == 'grid' ? 'on' : 'off'}'),
             ('cross', Icons.add_rounded, 'Crosshair: ${settings.text(_guideKey) == 'cross' ? 'on' : 'off'}'),
             ('stamp', Icons.text_fields_rounded,
@@ -647,7 +707,8 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
             ('reset', Icons.restart_alt_rounded, 'Reset'),
           ])
             ListTile(leading: Icon(icon), title: Text(label), onTap: () => Navigator.pop(ctx, k)),
-        ]),
+          ]),
+        ),
       ),
     );
     if (pick == null) return;
@@ -660,6 +721,7 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
         final c = settings.number(_contrastKey, 1);
         settings.setNumber(_contrastKey, c >= 1.6 ? 1 : c + 0.2);
       }
+      if (pick == 'less') settings.setNumber(_contrastKey, (settings.number(_contrastKey, 1) - 0.2).clamp(0.4, 1.6));
       if (pick == 'grid' || pick == 'cross') {
         settings.setText(_guideKey, settings.text(_guideKey) == pick ? '' : pick);
       }
@@ -695,11 +757,7 @@ class CameraFullscreen extends StatefulWidget {
 
 class _CameraFullscreenState extends State<CameraFullscreen> {
   String get _key => 'cam.zoom.${widget.client.host}';
-  late final _t = TransformationController(Matrix4.fromList([
-    for (final v in settings.strings(_key)) double.tryParse(v) ?? 0,
-  ].length == 16
-      ? [for (final v in settings.strings(_key)) double.parse(v)]
-      : Matrix4.identity().storage.toList()));
+  late final _t = TransformationController(savedZoom(settings.strings(_key)));
 
   bool _onTop = false;
 
@@ -773,10 +831,22 @@ class _CameraFullscreenState extends State<CameraFullscreen> {
   );
 }
 
+/// Waits before reconnecting a dropped MJPEG stream: 2 s, 5 s, 15 s, then 30 s.
+Duration cameraBackoff(int attempt) => Duration(seconds: const [2, 5, 15, 30][attempt.clamp(0, 3)]);
+
+/// A remembered zoom; anything damaged (wrong length, not numbers,
+/// infinities) gives no zoom instead of a crash or a blank view.
+Matrix4 savedZoom(List<String> stored) {
+  final v = [for (final s in stored) double.tryParse(s)];
+  if (v.length != 16 || v.any((x) => x == null || !x.isFinite)) return Matrix4.identity();
+  return Matrix4.fromList([for (final x in v) x!]);
+}
+
 /// Draws [text] in a dark band along the bottom of a JPEG/PNG and returns a PNG.
 Future<Uint8List> stampImage(Uint8List bytes, String text) async {
   final codec = await ui.instantiateImageCodec(bytes);
   final img = (await codec.getNextFrame()).image;
+  codec.dispose();
   final w = img.width.toDouble(), h = img.height.toDouble();
   final rec = ui.PictureRecorder();
   final canvas = Canvas(rec);
@@ -790,8 +860,13 @@ Future<Uint8List> stampImage(Uint8List bytes, String text) async {
     ellipsis: '…',
   )..layout(maxWidth: w - band);
   tp.paint(canvas, Offset(band / 2, h - band + (band - tp.height) / 2));
-  final out = await rec.endRecording().toImage(img.width, img.height);
+  final pic = rec.endRecording();
+  final out = await pic.toImage(img.width, img.height);
   final data = await out.toByteData(format: ui.ImageByteFormat.png);
+  // Native image memory isn't garbage collected: free it per snapshot.
+  img.dispose();
+  out.dispose();
+  pic.dispose();
   return data!.buffer.asUint8List();
 }
 
