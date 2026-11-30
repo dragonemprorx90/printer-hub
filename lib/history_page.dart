@@ -125,7 +125,7 @@ String? busiestDay(List<PrintJob> jobs) {
 bool endedBadly(PrintJob j) => !const {'completed', 'cancelled', 'in_progress'}.contains(j.status);
 
 /// History as JSON (a list of jobs with the same fields as the CSV).
-String historyJson(List<PrintJob> jobs) => const JsonEncoder.withIndent('  ').convert([
+String historyJson(List<PrintJob> jobs, {(int?, String) Function(PrintJob)? notes}) => const JsonEncoder.withIndent('  ').convert([
       for (final j in jobs)
         {
           'file': j.filename,
@@ -135,13 +135,15 @@ String historyJson(List<PrintJob> jobs) => const JsonEncoder.withIndent('  ').co
           'filament_mm': j.filament.round(),
           'material': j.material,
           'est_cost': double.parse(jobCost(j).toStringAsFixed(2)),
+          if (notes != null) ...{'rating': notes(j).$1, 'note': notes(j).$2},
         },
     ]);
 
 /// History as CSV (one row per job).
-String historyCsv(List<PrintJob> jobs) {
+/// [notes] gives a job's rating (1-5 or null) and note, when known.
+String historyCsv(List<PrintJob> jobs, {(int?, String) Function(PrintJob)? notes}) {
   final rows = [
-    ['file', 'status', 'started', 'duration_s', 'filament_mm', 'filament_g', 'material', 'est_cost'],
+    ['file', 'status', 'started', 'duration_s', 'filament_mm', 'filament_g', 'material', 'est_cost', 'rating', 'note'],
     for (final j in jobs)
       [
         j.filename,
@@ -154,6 +156,7 @@ String historyCsv(List<PrintJob> jobs) {
             .toStringAsFixed(1),
         j.material ?? '',
         jobCost(j).toStringAsFixed(2),
+        if (notes != null) ...[notes(j).$1 ?? '', notes(j).$2] else ...['', ''],
       ],
   ];
   return '${rows.map((r) => r.map(_csvCell).join(',')).join('\n')}\n';
@@ -221,6 +224,11 @@ class _HistoryTabState extends State<HistoryTab> {
 
   List<PrintJob>? _shown;
 
+  (int?, String) _notesOf(PrintJob j) {
+    final r = settings.number('rating.$_pk.${jobKey(j)}', 0).round();
+    return (r > 0 ? r : null, settings.text('jobNote.$_pk.${jobKey(j)}'));
+  }
+
   void _clearFilters() => setState(() {
         settings.setText('histFilter.$_pk', 'all');
         settings.setNumber('histDays.$_pk', 0);
@@ -252,7 +260,8 @@ class _HistoryTabState extends State<HistoryTab> {
       final saved = await FilePicker.saveFile(
         // Which printer it came from, in the file name.
         fileName: 'print-history-${widget.client.host.replaceAll(RegExp(r'[^\w.-]'), '_')}-${fmtDate(DateTime.now())}.${json ? 'json' : 'csv'}',
-        bytes: Uint8List.fromList(utf8.encode(json ? historyJson(jobs) : historyCsv(jobs))),
+        // Your ratings and notes go along.
+        bytes: Uint8List.fromList(utf8.encode(json ? historyJson(jobs, notes: _notesOf) : historyCsv(jobs, notes: _notesOf))),
         mimeType: json ? 'application/json' : 'text/csv',
       );
       if (saved != null && mounted) toast(context, 'Exported ${jobs.length} jobs');

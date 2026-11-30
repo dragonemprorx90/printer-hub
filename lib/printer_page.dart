@@ -95,7 +95,7 @@ class _PrinterPageState extends State<PrinterPage> {
     if (_plotter) return PlotterPage(printer: widget.printer, client: _client);
     final tabs = [
       OverviewTab(
-          printer: widget.printer, client: _client, onBrowseFiles: () => _go(2), onHistory: () => _go(4)),
+          printer: widget.printer, client: _client, onBrowseFiles: () => _go(2), onHistory: () => _go(4), onControl: () => _go(1)),
       ControlTab(client: _client, printer: widget.printer),
       FilesTab(client: _client, printer: widget.printer),
       ToolsTab(client: _client, printer: widget.printer),
@@ -331,10 +331,11 @@ class OverviewTab extends StatefulWidget {
   final Printer printer;
   final MoonrakerClient client;
   final VoidCallback onBrowseFiles;
-  final VoidCallback? onHistory;
+  final VoidCallback? onHistory, onControl;
   const OverviewTab({
     super.key,
     this.onHistory,
+    this.onControl,
     required this.printer,
     required this.client,
     required this.onBrowseFiles,
@@ -442,7 +443,7 @@ class _OverviewTabState extends State<OverviewTab> {
         final s = snap.data!;
         final job = _JobPanel(
             name: widget.printer.name,
-            s: s, client: c, onBrowseFiles: widget.onBrowseFiles, onHistory: widget.onHistory);
+            s: s, client: c, onBrowseFiles: widget.onBrowseFiles, onHistory: widget.onHistory, onControl: widget.onControl);
         final temps = _Temps(s: s, client: c);
         final cfs = Column(children: [
           _CfsPanel(boxes: s.cfs, client: c),
@@ -615,10 +616,10 @@ class _JobPanel extends StatelessWidget {
   final PrinterStatus s;
   final MoonrakerClient client;
   final VoidCallback onBrowseFiles;
-  final VoidCallback? onHistory;
+  final VoidCallback? onHistory, onControl;
   final String name;
   const _JobPanel(
-      {required this.s, required this.client, required this.onBrowseFiles, required this.name, this.onHistory});
+      {required this.s, required this.client, required this.onBrowseFiles, required this.name, this.onHistory, this.onControl});
 
   /// Filament (at this job's material price) plus electricity.
   double _cost(double grams, double secs) =>
@@ -815,7 +816,11 @@ class _JobPanel extends StatelessWidget {
                 if (active && (s.currentLayer ?? 0) > 1)
                   StatTile(label: 'Per layer', value: fmtDuration(s.printDuration / s.currentLayer!)),
                 if (active && ((s.speedFactor - 1).abs() > 0.01 || (s.flowFactor - 1).abs() > 0.01))
-                  StatTile(label: 'Speed / flow', value: '${(s.speedFactor * 100).round()}% / ${(s.flowFactor * 100).round()}%'),
+                  // Tap to change them on the Control tab.
+                  InkWell(
+                    onTap: onControl,
+                    child: StatTile(label: 'Speed / flow', value: '${(s.speedFactor * 100).round()}% / ${(s.flowFactor * 100).round()}%'),
+                  ),
               ]),
               if (active && (s.etaFactor - 1).abs() > 0.03 && (s.jobMeta['estimated_time'] as num? ?? 0) > 0)
                 Padding(
@@ -1280,11 +1285,25 @@ class _TempHistoryState extends State<_TempHistory> {
 
   @override
   Widget build(BuildContext context) {
+    // How much to show: the last 2, 5 or 10 minutes (samples are kept for 10).
+    final mins = const [2, 5, 10].contains(settings.number('chartMins', 10).round()) ? settings.number('chartMins', 10).round() : 10;
+    List<double>? tail(List<double>? l) => l == null || l.length <= mins * 60 ? l : l.sublist(l.length - mins * 60);
     Series series(String label, Color color, String key) =>
-        Series(label, color, _data[key] ?? const [], _data['$key#target']);
+        Series(label, color, tail(_data[key]) ?? const [], tail(_data['$key#target']));
     return Panel(
-      title: 'Temperatures · last 10 min',
+      title: 'Temperatures · last $mins min',
       icon: Icons.show_chart_rounded,
+      trailing: PopupMenuButton<int>(
+        tooltip: 'How much to show',
+        icon: const Icon(Icons.schedule_rounded, size: 20),
+        initialValue: mins,
+        onSelected: (v) => setState(() => settings.setNumber('chartMins', v.toDouble())),
+        itemBuilder: (_) => const [
+          PopupMenuItem(value: 2, child: Text('Last 2 minutes')),
+          PopupMenuItem(value: 5, child: Text('Last 5 minutes')),
+          PopupMenuItem(value: 10, child: Text('Last 10 minutes')),
+        ],
+      ),
       child: !_loaded
           ? const SizedBox(
               height: 170, child: Center(child: CircularProgressIndicator()))
@@ -1572,6 +1591,19 @@ class _Actions extends StatelessWidget {
               onPressed: () => run(context, () => client.setLed(!s.led!)),
               icon: Icon(s.led! ? Icons.lightbulb_rounded : Icons.lightbulb_outline_rounded),
               label: Text(s.led! ? 'Light off' : 'Light on'),
+            ),
+          // Idle with the motors holding: let the axes move by hand.
+          if (!busy && s.online && s.homedAxes.isNotEmpty)
+            OutlinedButton.icon(
+              onPressed: () async {
+                if (await confirm(context, 'Turn the motors off?',
+                        message: 'The axes can then be moved by hand, and need homing before the next move.', action: 'Motors off') &&
+                    context.mounted) {
+                  run(context, client.motorsOff, done: 'Motors off');
+                }
+              },
+              icon: const Icon(Icons.power_off_outlined),
+              label: const Text('Motors off'),
             ),
           if (!busy && (s.hotendTarget > 0 || s.bedTarget > 0 || (s.chamberHeatable && s.chamberTarget > 0)))
             OutlinedButton.icon(

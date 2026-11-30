@@ -302,6 +302,21 @@ class _ControlTabState extends State<ControlTab> {
         ),
         const SizedBox(height: 4),
         Text('Length (mm)', textAlign: TextAlign.center, style: TextStyle(color: C.muted, fontSize: 12)),
+        // The printer's own load/unload macros, when it has them.
+        if ([for (final m in const ['LOAD_FILAMENT', 'UNLOAD_FILAMENT']) if (c.macros.contains(m)) m] case final fm
+            when fm.isNotEmpty && !busy)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Wrap(spacing: 8, alignment: WrapAlignment.center, children: [
+              for (final m in fm)
+                ActionChip(
+                  avatar: Icon(m == 'LOAD_FILAMENT' ? Icons.login_rounded : Icons.logout_rounded, size: 16),
+                  label: Text(m == 'LOAD_FILAMENT' ? 'Load filament' : 'Unload filament'),
+                  tooltip: 'Runs $m (asks first)',
+                  onPressed: () => _runMacro(m, busy),
+                ),
+            ]),
+          ),
         const SizedBox(height: 12),
         Row(children: [
           Expanded(
@@ -609,14 +624,22 @@ class _ControlTabState extends State<ControlTab> {
   Widget _macroPanel(bool busy) {
     final q = _macroFilter.toLowerCase();
     final favs = settings.favourites(_favScope);
-    final list = c.macros.where((m) => m.toLowerCase().contains(q)).toList()
+    // Klipper's convention: macros starting with _ are helpers, hidden unless asked.
+    final showHidden = settings.flag('macros.hidden', false);
+    final list = c.macros.where((m) => m.toLowerCase().contains(q) && (showHidden || !m.startsWith('_'))).toList()
       ..sort((a, b) {
         final fa = favs.contains(a), fb = favs.contains(b);
         return fa == fb ? a.compareTo(b) : (fa ? -1 : 1);
       });
     return Panel(
-      title: 'Macros (${c.macros.length})',
+      title: 'Macros (${c.macros.where((m) => showHidden || !m.startsWith('_')).length})',
       icon: Icons.code_rounded,
+      trailing: c.macros.any((m) => m.startsWith('_'))
+          ? TextButton(
+              onPressed: () => setState(() => settings.setFlag('macros.hidden', !showHidden)),
+              child: Text(showHidden ? 'Hide helpers' : 'Show helpers'),
+            )
+          : null,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         TextField(
           controller: _macroCtl,

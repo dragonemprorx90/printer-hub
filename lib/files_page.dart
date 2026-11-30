@@ -1592,8 +1592,12 @@ class _FileSheetState extends State<_FileSheet> {
           ]),
           Row(children: [
             Flexible(
-              child: Text('${fmtBytes(f.size)} · ${fmtAgo(f.modified)}${f.dir.isEmpty ? '' : ' · ${f.dir}'}',
-                  style: TextStyle(color: C.muted)),
+              child: Tooltip(
+                // The exact upload time on hover / long-press.
+                message: 'Uploaded ${fmtDate(f.modified)} ${fmtClock(f.modified)}',
+                child: Text('${fmtBytes(f.size)} · ${fmtAgo(f.modified)}${f.dir.isEmpty ? '' : ' · ${f.dir}'}',
+                    style: TextStyle(color: C.muted)),
+              ),
             ),
             // From a search: jump to the folder the file is in.
             if (f.dir.isNotEmpty && widget.onOpenDir != null)

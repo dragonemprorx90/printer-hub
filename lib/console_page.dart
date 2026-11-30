@@ -836,6 +836,21 @@ class _ReferenceState extends State<_Reference> {
                   child: Text('${hits.length + macros.length} command${hits.length + macros.length == 1 ? '' : 's'} · tap to use, long-press for the full usage',
                       style: T.caption.copyWith(color: C.muted)),
                 ),
+                // Commands you used lately, first.
+                if (_risk == null && q.isEmpty && settings.strings('console.history').isNotEmpty) ...[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                    child: Text('RECENTLY USED', style: T.label.copyWith(color: C.muted)),
+                  ),
+                  for (final c in settings.strings('console.history').reversed.take(5))
+                    ListTile(
+                      dense: true,
+                      leading: const Icon(Icons.history_rounded, size: 20),
+                      title: Text(c, style: mono, overflow: TextOverflow.ellipsis),
+                      subtitle: lookupGcode(c) == null ? null : Text(lookupGcode(c)!.summary),
+                      onTap: () => Navigator.pop(context, c),
+                    ),
+                ],
                 if (macros.isNotEmpty && _risk == null) ...[
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
