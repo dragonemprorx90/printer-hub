@@ -96,6 +96,11 @@ class _SettingsPageState extends State<SettingsPage> {
                 autofocus: true,
                 decoration: const InputDecoration(hintText: 'Find a setting', prefixIcon: Icon(Icons.search_rounded)),
                 onChanged: (v) => set(() => q = v.toLowerCase()),
+                // Enter opens the first match.
+                onSubmitted: (_) {
+                  final first = _index.where((e) => e.$1.toLowerCase().contains(q) || e.$2.toLowerCase().contains(q)).firstOrNull;
+                  if (first != null) Navigator.pop(ctx, first.$2);
+                },
               ),
               ConstrainedBox(
                 constraints: const BoxConstraints(maxHeight: 360),
@@ -103,6 +108,16 @@ class _SettingsPageState extends State<SettingsPage> {
                   for (final (label, sec) in _index)
                     if (q.isEmpty || label.toLowerCase().contains(q) || sec.toLowerCase().contains(q))
                       ListTile(title: Text(label), subtitle: Text(sec), onTap: () => Navigator.pop(ctx, sec)),
+                  if (q.isNotEmpty && !_index.any((e) => e.$1.toLowerCase().contains(q) || e.$2.toLowerCase().contains(q)))
+                    ListTile(
+                      leading: const Icon(Icons.help_outline_rounded),
+                      title: Text('No setting matches "$q"'),
+                      subtitle: const Text('Search the help instead'),
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        HelpPage.open(context, query: q);
+                      },
+                    ),
                 ]),
               ),
             ]),
@@ -644,6 +659,10 @@ class _SettingsPageState extends State<SettingsPage> {
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Check automatically once a day'),
+                  subtitle: settings.number('updateCheckedAt', 0) > 0
+                      ? Text('Last checked ${fmtAgo(DateTime.fromMillisecondsSinceEpoch(settings.number('updateCheckedAt', 0).toInt()))}',
+                          style: T.caption.copyWith(color: C.muted))
+                      : null,
                   value: settings.flag('updateAuto'),
                   onChanged: (v) {
                     settings.setFlag('updateAuto', v);

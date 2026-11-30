@@ -585,6 +585,12 @@ class _FilesTabState extends State<FilesTab> {
             _all = null;
             _load();
           },
+          onTag: (t) {
+            // Show every file with this tag.
+            _searchCtl.text = '#$t';
+            setState(() => _query = '#$t');
+            _ensureAll();
+          },
         ),
       );
 
@@ -911,15 +917,22 @@ class _FilesTabState extends State<FilesTab> {
                       onLongPress: () => _toggleSel(f.path),
                       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                         Expanded(
-                          child: Container(
-                            color: _sel.contains(f.path) ? C.accent.withValues(alpha: 0.2) : C.surfaceHi,
-                            child: FutureBuilder<Uint8List?>(
-                              future: Thumbs.of(c, f.path),
-                              builder: (_, snap) => snap.data == null
-                                  ? Icon(Icons.description_outlined, color: C.accent, size: 40)
-                                  : Image.memory(snap.data!, fit: BoxFit.contain, gaplessPlayback: true),
+                          child: Stack(fit: StackFit.expand, children: [
+                            Container(
+                              color: _sel.contains(f.path) ? C.accent.withValues(alpha: 0.2) : C.surfaceHi,
+                              child: FutureBuilder<Uint8List?>(
+                                future: Thumbs.of(c, f.path),
+                                builder: (_, snap) => snap.data == null
+                                    ? Icon(Icons.description_outlined, color: C.accent, size: 40)
+                                    : Image.memory(snap.data!, fit: BoxFit.contain, gaplessPlayback: true),
+                              ),
                             ),
-                          ),
+                            // Grid tiles show the star and the selection like list rows do.
+                            if (favs.contains(f.path))
+                              const Positioned(top: 6, right: 6, child: Icon(Icons.star_rounded, color: C.warn, size: 20)),
+                            if (_sel.contains(f.path))
+                              Positioned(top: 6, left: 6, child: Icon(Icons.check_circle_rounded, color: C.accent, size: 22)),
+                          ]),
                         ),
                         Padding(
                           padding: const EdgeInsets.all(8),
@@ -1157,7 +1170,9 @@ class _FileSheet extends StatefulWidget {
   final GcodeFile file;
   final String favScope;
   final VoidCallback onChanged;
+  final void Function(String tag)? onTag;
   const _FileSheet({
+    this.onTag,
     required this.client,
     required this.file,
     required this.favScope,
@@ -1468,6 +1483,13 @@ class _FileSheetState extends State<_FileSheet> {
                 for (final t in tagsOf(settings.text(_tagKey)))
                   InputChip(
                     label: Text('#$t'),
+                    tooltip: 'Show every file tagged $t',
+                    onPressed: widget.onTag == null
+                        ? null
+                        : () {
+                            Navigator.pop(context);
+                            widget.onTag!(t);
+                          },
                     visualDensity: VisualDensity.compact,
                     deleteButtonTooltipMessage: 'Remove the tag $t',
                     onDeleted: () {

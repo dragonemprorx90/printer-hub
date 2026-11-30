@@ -1074,6 +1074,7 @@ class _PrinterCard extends StatelessWidget {
                 ]),
               )),
               PopupMenuButton<String>(
+                tooltip: 'Actions for ${printer.name}',
                 icon: Icon(Icons.more_vert_rounded, color: C.muted),
                 onSelected: (v) async {
                   switch (v) {

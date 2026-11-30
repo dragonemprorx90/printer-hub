@@ -279,7 +279,10 @@ class _HistoryTabState extends State<HistoryTab> {
                 const SizedBox(height: 16),
                 LayoutBuilder(builder: (context, c) {
                   final monthly = _MonthlyPanel(jobs: jobs);
-                  final materials = _MaterialsPanel(jobs: jobs);
+                  final materials = _MaterialsPanel(
+                      jobs: jobs,
+                      selected: _material,
+                      onPick: (m) => setState(() => _material = _material == m ? '' : m));
                   if (c.maxWidth < 700) {
                     return Column(children: [monthly, const SizedBox(height: 16), materials]);
                   }
@@ -472,13 +475,15 @@ class _MonthlyPanel extends StatelessWidget {
 
 class _MaterialsPanel extends StatelessWidget {
   final List<PrintJob> jobs;
-  const _MaterialsPanel({required this.jobs});
+  final String selected;
+  final ValueChanged<String>? onPick; // tap a row to show only that material
+  const _MaterialsPanel({required this.jobs, this.selected = '', this.onPick});
 
   @override
   Widget build(BuildContext context) {
     final byMat = <String, (int, int)>{};
     for (final j in jobs) {
-      final k = j.material ?? 'Unknown';
+      final k = j.material ?? 'Not recorded';
       final (n, ok) = byMat[k] ?? (0, 0);
       byMat[k] = (n + 1, ok + (j.status == 'completed' ? 1 : 0));
     }
@@ -488,12 +493,17 @@ class _MaterialsPanel extends StatelessWidget {
       icon: Icons.category_outlined,
       child: Column(children: [
         for (final e in rows.take(8))
-          Padding(
+          InkWell(
+            borderRadius: BorderRadius.circular(R.sm),
+            onTap: onPick == null || e.key == 'Not recorded' ? null : () => onPick!(e.key),
+            child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 5),
             child: Row(children: [
               SizedBox(
                   width: 80,
-                  child: Text(e.key, style: const TextStyle(fontWeight: FontWeight.w700))),
+                  child: Text(e.key,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontWeight: FontWeight.w700, color: selected == e.key ? C.ink(C.accent) : null))),
               Expanded(
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(99),
@@ -513,7 +523,7 @@ class _MaterialsPanel extends StatelessWidget {
                 ),
               ),
             ]),
-          ),
+          )),
       ]),
     );
   }

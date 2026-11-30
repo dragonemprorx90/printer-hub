@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:http/http.dart' as http;
 import 'package:hub_link/hub_link.dart';
@@ -760,6 +760,22 @@ class _CameraFullscreenState extends State<CameraFullscreen> {
   late final _t = TransformationController(savedZoom(settings.strings(_key)));
 
   bool _onTop = false;
+  Offset _tapAt = Offset.zero;
+
+  /// Zooms by [f] around the middle of the view, between 1× and 6×.
+  void _zoomBy(double f) {
+    final now = _t.value.getMaxScaleOnAxis();
+    final to = (now * f).clamp(1.0, 6.0);
+    if (to == now) return;
+    final size = MediaQuery.sizeOf(context);
+    final c = Offset(size.width / 2, size.height / 2);
+    final k = to / now;
+    _t.value = Matrix4.identity()
+      ..translateByDouble(c.dx, c.dy, 0, 1)
+      ..scaleByDouble(k, k, 1, 1)
+      ..translateByDouble(-c.dx, -c.dy, 0, 1)
+      ..multiply(_t.value);
+  }
 
   @override
   void dispose() {
@@ -787,13 +803,34 @@ class _CameraFullscreenState extends State<CameraFullscreen> {
             },
           ),
         IconButton(
-          tooltip: 'Reset zoom',
+          tooltip: 'Reset zoom (0)',
           icon: const Icon(Icons.zoom_out_map_rounded),
           onPressed: () => _t.value = Matrix4.identity(),
         ),
       ],
     ),
-    body: Stack(children: [
+    // Keyboard: + / − zoom around the middle, 0 resets.
+    body: CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.equal): () => _zoomBy(1.25),
+        const SingleActivator(LogicalKeyboardKey.equal, shift: true): () => _zoomBy(1.25),
+        const SingleActivator(LogicalKeyboardKey.add): () => _zoomBy(1.25),
+        const SingleActivator(LogicalKeyboardKey.numpadAdd): () => _zoomBy(1.25),
+        const SingleActivator(LogicalKeyboardKey.minus): () => _zoomBy(0.8),
+        const SingleActivator(LogicalKeyboardKey.numpadSubtract): () => _zoomBy(0.8),
+        const SingleActivator(LogicalKeyboardKey.digit0): () => _t.value = Matrix4.identity(),
+      },
+      child: Focus(
+        autofocus: true,
+        child: GestureDetector(
+          // Double-tap: 2× there, or back to the whole picture.
+          onDoubleTapDown: (d) => _tapAt = d.localPosition,
+          onDoubleTap: () => _t.value = _t.value.getMaxScaleOnAxis() > 1.01
+              ? Matrix4.identity()
+              : (Matrix4.identity()
+                ..translateByDouble(-_tapAt.dx, -_tapAt.dy, 0, 1)
+                ..scaleByDouble(2, 2, 1, 1)),
+          child: Stack(children: [
       InteractiveViewer(
         transformationController: _t,
         maxScale: 6,
@@ -828,6 +865,9 @@ class _CameraFullscreenState extends State<CameraFullscreen> {
         ),
       ),
     ]),
+        ),
+      ),
+    ),
   );
 }
 

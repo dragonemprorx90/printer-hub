@@ -321,7 +321,9 @@ class _WallTile extends StatelessWidget {
                   const SizedBox(height: 4),
                   Align(
                     alignment: Alignment.centerLeft,
-                    child: Text((s.filename ?? '').split('/').last,
+                    child: Text(
+                        '${(s.filename ?? '').split('/').last}'
+                        '${s.currentLayer != null && (s.totalLayers ?? 0) > 0 ? ' · layer ${s.currentLayer}/${s.totalLayers}' : ''}',
                         maxLines: 1, overflow: TextOverflow.ellipsis, style: T.caption.copyWith(color: C.muted)),
                   ),
                   const SizedBox(height: 6),

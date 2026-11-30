@@ -714,6 +714,11 @@ class _ReferenceState extends State<_Reference> {
                 if (marlin.isEmpty) const StateView.empty(Icons.search_off_rounded, 'No Marlin command matches'),
               ])
             : ListView(children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+                  child: Text('${hits.length + macros.length} command${hits.length + macros.length == 1 ? '' : 's'} · tap to use, long-press for the full usage',
+                      style: T.caption.copyWith(color: C.muted)),
+                ),
                 if (macros.isNotEmpty && _risk == null) ...[
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),

@@ -109,8 +109,10 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
                   for (final o in searchConfigOptions(q)) ('[${o.section}] ${o.option}', o.meaning),
                 ], Icons.settings_suggest_outlined, monoTitle: true),
                 _list([
+                  // Today's tip first.
+                  if (_has(q, [tipOfTheDay()])) ('Today', tipOfTheDay()),
                   for (final t in tips)
-                    if (_has(q, [t])) ('', t),
+                    if (t != tipOfTheDay() && _has(q, [t])) ('', t),
                 ], Icons.lightbulb_outline_rounded),
               ]),
             ),
@@ -259,6 +261,18 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
               if (m.enclosure) _fact(Icons.inventory_2_outlined, 'Needs an enclosure'),
               if (m.hardened) _fact(Icons.hardware_outlined, 'Hardened nozzle'),
             ]),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(
+                      text: '${m.name}: nozzle ${m.nozzleMin}-${m.nozzleMax} °C, bed ${m.bedMin}-${m.bedMax} °C, dry ${m.dryC} °C ${m.dryH} h'));
+                  toast(context, 'Copied ${m.name} temperatures');
+                },
+                icon: const Icon(Icons.copy_rounded, size: 16),
+                label: const Text('Copy temperatures'),
+              ),
+            ),
           ],
         ),
     ]);
