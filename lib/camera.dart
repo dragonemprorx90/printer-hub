@@ -893,7 +893,9 @@ class _CameraFullscreenState extends State<CameraFullscreen> {
               decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(R.md)),
               child: Text(
                 '${(s.progress * 100).round()}%${s.eta == null ? '' : ' · ${fmtDuration(s.eta)} left'}'
-                '${s.currentLayer == null ? '' : ' · layer ${s.currentLayer}'}',
+                '${s.currentLayer == null ? '' : ' · layer ${s.currentLayer}'}'
+                // And the temperatures, so fullscreen needs no other screen.
+                ' · ${Units.deg(s.hotend)} / ${Units.deg(s.bed)}',
                 style: T.small.copyWith(color: Colors.white, fontWeight: FontWeight.w700),
               ),
             );

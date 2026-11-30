@@ -98,9 +98,10 @@ class _PrinterHubAppState extends State<PrinterHubApp> with WidgetsBindingObserv
     Units.fahrenheit = settings.flag('fahrenheit', false);
     Units.twelveHour = settings.flag('twelveHour', false);
     Units.grams = settings.flag('filamentGramsUnit', false);
+    Units.tenths = settings.flag('tempTenths', false);
     final accent = accents[settings.accent] ?? accents['Mint']!;
     final look = '${palette.bg.toARGB32()}-${palette.muted.toARGB32()}-${settings.accent}-${Units.fahrenheit}-${Units.twelveHour}'
-        '-${settings.flag('bigButtons', false)}-${settings.flag('boldText', false)}-${Units.grams}';
+        '-${settings.flag('bigButtons', false)}-${settings.flag('boldText', false)}-${Units.grams}-${Units.tenths}';
     var theme = buildTheme(palette, accent);
     if (settings.flag('bigButtons', false)) {
       // Bigger touch targets everywhere.
@@ -1346,7 +1347,8 @@ class _DiscoverySheetState extends State<_DiscoverySheet> {
             // Many printers found: the list scrolls inside the sheet.
             Flexible(
               child: ListView(shrinkWrap: true, children: [
-                for (final f in _found)
+                // In name order, not the order they answered in.
+                for (final f in [..._found]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase())))
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: Icon(Icons.print_rounded, color: C.accent),

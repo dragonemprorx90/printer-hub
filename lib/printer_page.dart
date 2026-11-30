@@ -12,6 +12,7 @@ import 'control_page.dart';
 import 'files_page.dart';
 import 'history_page.dart';
 import 'core_errors.dart';
+import 'core_help_page.dart';
 import 'core_materials.dart';
 import 'core_util.dart';
 import 'moonraker.dart';
@@ -85,7 +86,19 @@ class _PrinterPageState extends State<PrinterPage> {
     (Icons.history, Icons.history, 'History'),
   ];
 
+  /// A dot on History after a print failed, until History is opened.
+  Widget _badge(int tab, Widget icon) {
+    if (tab != 4) return icon;
+    final last = _client.lastHistory?.$1.firstOrNull;
+    final unseen = last != null && endedBadly(last) && settings.text('failSeen.${widget.printer.key}') != jobKey(last);
+    return Badge(isLabelVisible: unseen, smallSize: 8, backgroundColor: C.dangerFill, child: icon);
+  }
+
   void _go(int i) {
+    if (i == 4) {
+      final last = _client.lastHistory?.$1.firstOrNull;
+      if (last != null) settings.setText('failSeen.${widget.printer.key}', jobKey(last));
+    }
     settings.setNumber('lastTab.${widget.printer.key}', i.toDouble());
     setState(() => _tab = i);
   }
@@ -218,6 +231,11 @@ class _PrinterPageState extends State<PrinterPage> {
                 MaterialPageRoute(builder: (_) => ConsolePage(client: _client)),
               ),
             ),
+            IconButton(
+              tooltip: 'Help',
+              icon: const Icon(Icons.help_outline_rounded),
+              onPressed: () => HelpPage.open(context, client: _client),
+            ),
             const SizedBox(width: 4),
             StreamBuilder<PrinterStatus>(
               stream: _client.stream,
@@ -254,9 +272,9 @@ class _PrinterPageState extends State<PrinterPage> {
                   onDestinationSelected: _go,
                   labelType: NavigationRailLabelType.all,
                   destinations: [
-                    for (final d in _dest)
+                    for (final (i, d) in _dest.indexed)
                       NavigationRailDestination(
-                        icon: Icon(d.$1),
+                        icon: _badge(i, Icon(d.$1)),
                         selectedIcon: Icon(d.$2),
                         label: Text(d.$3),
                       ),
@@ -272,9 +290,9 @@ class _PrinterPageState extends State<PrinterPage> {
                 selectedIndex: _tab,
                 onDestinationSelected: _go,
                 destinations: [
-                  for (final d in _dest)
+                  for (final (i, d) in _dest.indexed)
                     NavigationDestination(
-                      icon: Icon(d.$1),
+                      icon: _badge(i, Icon(d.$1)),
                       selectedIcon: Icon(d.$2),
                       label: d.$3,
                     ),
@@ -942,6 +960,12 @@ class _JobPanel extends StatelessWidget {
                   ...rest,
                 ]);
         }),
+        // The first layer decides most prints: a nudge to look now.
+        if (s.state == 'printing' && s.currentLayer == 1)
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: Hint('First layer: check the lines touch without being scraped. Control → Fine tuning babysteps the height.'),
+          ),
         if (active && s.failureWatch != null) _FailureWatch(watch: s.failureWatch!, client: client),
         _QueueHint(client: client, printing: active),
         // Just finished: rate it here (also in History).

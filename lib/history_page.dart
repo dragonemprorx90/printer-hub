@@ -435,6 +435,31 @@ class _HistoryTabState extends State<HistoryTab> {
                             )),
                   onChanged: (v) => setState(() => _query = v),
                 ),
+                // Clean out the failures in one go (the files stay).
+                if (_filter == 'failed' && shown.where((j) => j.id != null).length > 1)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: () async {
+                        final ids = [for (final j in shown) ?j.id];
+                        if (!await confirm(context, 'Remove ${ids.length} failed prints from history?',
+                                message: 'Only the history entries go; the files stay. This can\'t be undone.',
+                                action: 'Remove',
+                                danger: true) ||
+                            !context.mounted) {
+                          return;
+                        }
+                        await run(context, () async {
+                          for (final id in ids) {
+                            await widget.client.deleteJob(id);
+                          }
+                        }, done: 'Removed ${ids.length} from history');
+                        _load();
+                      },
+                      icon: const Icon(Icons.delete_sweep_outlined, size: 18),
+                      label: Text('Remove these ${shown.where((j) => j.id != null).length} from history'),
+                    ),
+                  ),
                 if (shown.length != jobs.length)
                   Padding(
                     padding: const EdgeInsets.only(top: 8),

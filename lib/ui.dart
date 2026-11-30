@@ -61,12 +61,13 @@ void keepOnTop(bool on) {
 
 /// Display units, set from Settings at the app root.
 class Units {
-  static bool fahrenheit = false, twelveHour = false, grams = false;
+  static bool fahrenheit = false, twelveHour = false, grams = false, tenths = false;
 
   /// "215°" or "419°" (Fahrenheit when set); [unit] adds the C/F letter.
   static String deg(num c, {bool unit = false}) {
     final v = fahrenheit ? c * 9 / 5 + 32 : c;
-    return '${v.toStringAsFixed(0)}°${unit ? (fahrenheit ? 'F' : 'C') : ''}';
+    // Settings → Appearance → "Tenths of a degree".
+    return '${v.toStringAsFixed(tenths ? 1 : 0)}°${unit ? (fahrenheit ? 'F' : 'C') : ''}';
   }
 }
 

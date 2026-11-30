@@ -42,6 +42,7 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
   late final _q = TextEditingController(text: widget.initialQuery);
   String? _area;
   String? _family; // Materials: one family only
+  final _done = <String>{}; // guide steps ticked off
 
   @override
   void dispose() {
@@ -231,13 +232,16 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
           childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
           expandedCrossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            // Tick steps off as you go (kept while Help is open).
             for (final (i, step) in h.steps.indexed)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  SizedBox(width: 24, child: Text('${i + 1}.', style: T.small.copyWith(color: C.muted))),
-                  Expanded(child: SelectableText(step)),
-                ]),
+              CheckboxListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                value: _done.contains('${h.title}#$i'),
+                onChanged: (v) => setState(() => v == true ? _done.add('${h.title}#$i') : _done.remove('${h.title}#$i')),
+                title: Text('${i + 1}. $step',
+                    style: _done.contains('${h.title}#$i') ? TextStyle(color: C.muted, decoration: TextDecoration.lineThrough) : null),
               ),
             Align(
               alignment: Alignment.centerRight,

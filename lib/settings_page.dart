@@ -399,6 +399,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   ('filamentGramsUnit', 'Filament in grams', 'Shows 12.4 g instead of 4.2 m'),
                   ('reduceMotion', 'Reduce motion', 'No sliding and fading, whatever the system setting'),
                   ('hideTips', 'Hide the tip of the day', 'No printing tip on the home screen'),
+                  ('tempTenths', 'Tenths of a degree', 'Shows 214.6° instead of 215°'),
                   ('bigButtons', 'Larger buttons', 'More room around everything you tap'),
                   ('awakePrinting', 'Keep the screen on during a print', 'While a printing printer is open'),
                   ('compactCards', 'Compact printer cards', 'Hides the temperatures on the printer list'),
