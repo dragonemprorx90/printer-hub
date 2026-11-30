@@ -265,6 +265,7 @@ class TimelapsePanel extends StatefulWidget {
 }
 
 class _TimelapsePanelState extends State<TimelapsePanel> {
+  bool _all = false; // more than 20: show every one
   late var _list =
       widget.client.timelapses().catchError((_) => <(String, int, DateTime)>[]);
 
@@ -302,12 +303,33 @@ class _TimelapsePanelState extends State<TimelapsePanel> {
             title: 'Timelapses',
             icon: Icons.movie_outlined,
             child: Column(children: [
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Text('${vids.length} videos · ${fmtBytes(vids.fold(0, (a, v) => a + v.$2))}',
-                    style: T.small.copyWith(color: C.muted)),
-              ),
-              for (final (path, size, at) in vids.take(20))
+              Row(children: [
+                Expanded(
+                  child: Text('${vids.length} videos · ${fmtBytes(vids.fold(0, (a, v) => a + v.$2))}',
+                      style: T.small.copyWith(color: C.muted)),
+                ),
+                // Free space in one go: every video older than 30 days.
+                if (vids.where((v) => DateTime.now().difference(v.$3).inDays > 30).toList() case final old when old.isNotEmpty)
+                  TextButton(
+                    onPressed: () async {
+                      if (!await confirm(context, 'Delete ${old.length} old timelapse${old.length == 1 ? '' : 's'}?',
+                              message: 'Videos older than 30 days (${fmtBytes(old.fold(0, (a, v) => a + v.$2))}) are removed from the printer.',
+                              action: 'Delete',
+                              danger: true) ||
+                          !context.mounted) {
+                        return;
+                      }
+                      await run(context, () async {
+                        for (final v in old) {
+                          await widget.client.deleteTimelapse(v.$1);
+                        }
+                      }, done: 'Deleted ${old.length}');
+                      if (mounted) setState(() => _list = widget.client.timelapses().catchError((_) => <(String, int, DateTime)>[]));
+                    },
+                    child: const Text('Delete older than 30 days'),
+                  ),
+              ]),
+              for (final (path, size, at) in vids.take(_all ? vids.length : 20))
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   title: Text(path.replaceAll(RegExp(r'_\d{14}\.mp4$'), ''),
@@ -339,6 +361,11 @@ class _TimelapsePanelState extends State<TimelapsePanel> {
                       onPressed: () => _delete(path),
                     ),
                   ]),
+                ),
+              if (vids.length > 20)
+                TextButton(
+                  onPressed: () => setState(() => _all = !_all),
+                  child: Text(_all ? 'Show fewer' : 'Show all ${vids.length}'),
                 ),
             ]),
           );
@@ -592,8 +619,10 @@ class _SpoolmanPanelState extends State<SpoolmanPanel> {
           ];
           if (_spoolSort == 'left') spools.sort((a, b) => (a.remaining ?? 1e9).compareTo(b.remaining ?? 1e9));
           if (_spoolSort == 'material') spools.sort((a, b) => a.material.compareTo(b.material));
+          final low = all.where((sp) => (sp.remaining ?? 1e9) < settings.number('shopLimit', 200)).length;
           return Panel(
-            title: 'Spools',
+            // How many are running low (Workshop's shopping-list limit).
+            title: low == 0 ? 'Spools' : 'Spools · $low low',
             icon: Icons.album_outlined,
             trailing: Row(mainAxisSize: MainAxisSize.min, children: [
               if (canScan)
@@ -834,6 +863,7 @@ class HealthPanel extends StatefulWidget {
 
 class _HealthPanelState extends State<HealthPanel> {
   late var _data = widget.client.health();
+  var _asked = DateTime.now(); // when the health was last read
   late var _updates = _loadUpdates();
   Future<List<(String, String, String)>> _loadUpdates() =>
       widget.client.updatesWaiting().catchError((_) => <(String, String, String)>[]);
@@ -881,6 +911,7 @@ class _HealthPanelState extends State<HealthPanel> {
                 icon: const Icon(Icons.refresh_rounded),
                 onPressed: () => setState(() {
                   _data = widget.client.health();
+                  _asked = DateTime.now();
                   _updates = _loadUpdates();
                 }),
               ),
@@ -900,6 +931,10 @@ class _HealthPanelState extends State<HealthPanel> {
                   padding: const EdgeInsets.only(bottom: 6),
                   child: Text('No problems found', style: TextStyle(color: C.muted)),
                 ),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text('Checked at ${fmtTime(_asked)}', style: T.caption.copyWith(color: C.muted)),
+              ),
               Wrap(spacing: 28, runSpacing: 12, children: [
                 for (final (k, v) in rows) StatTile(label: k, value: v),
               ]),
@@ -1008,7 +1043,7 @@ class _RulesPanelState extends State<RulesPanel> {
     return r;
   }
   // When each rule last ran, written by the home bridge.
-  late final Future<Map> _ran = widget.client.dbGet('rules_ran').then((v) => v is Map ? v : const {}).catchError((_) => const {});
+  late Future<Map> _ran = widget.client.dbGet('rules_ran').then((v) => v is Map ? v : const {}).catchError((_) => const {});
 
   List<(String, String)> _actions(PrinterStatus s) => [
         ('Send me a picture', '@picture'),
@@ -1274,6 +1309,15 @@ class _RulesPanelState extends State<RulesPanel> {
     if (mounted) setState(() => _rules = widget.client.rules());
   }
 
+  /// Changes what a G-code rule runs (other actions are picked from lists).
+  Future<void> _editGcode(List<Map<String, dynamic>> all, int i) async {
+    final g = await askText(context, 'G-code to run', initial: '${all[i]['do'] ?? ''}', action: 'Save');
+    if (g == null || g.trim().isEmpty || !mounted) return;
+    final list = [...all]..[i] = {...all[i], 'do': g.trim(), 'label': g.trim()};
+    await run(context, () => widget.client.setRules(list), done: 'Rule changed');
+    if (mounted) setState(() => _rules = widget.client.rules());
+  }
+
   Future<void> _remove(List<Map<String, dynamic>> all, int i) async {
     final removed = all[i];
     final list = [...all]..removeAt(i);
@@ -1341,6 +1385,14 @@ class _RulesPanelState extends State<RulesPanel> {
                   const PopupMenuItem(value: 'paste', child: Text('Paste rules…')),
                 ],
               ),
+              IconButton(
+                tooltip: 'Refresh rules and when they last ran',
+                icon: const Icon(Icons.refresh_rounded),
+                onPressed: () => setState(() {
+                  _rules = widget.client.rules();
+                  _ran = widget.client.dbGet('rules_ran').then((v) => v is Map ? v : const {}).catchError((_) => const {});
+                }),
+              ),
               IconButton(tooltip: 'Add rule', icon: const Icon(Icons.add_rounded), onPressed: _add),
             ]),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -1387,6 +1439,12 @@ class _RulesPanelState extends State<RulesPanel> {
                       },
                     ),
                     if (MediaQuery.sizeOf(context).width >= 600) ...[
+                      if (!'${r['do'] ?? ''}'.startsWith('@'))
+                        IconButton(
+                          tooltip: 'Edit the G-code',
+                          icon: const Icon(Icons.edit_outlined),
+                          onPressed: () => _editGcode(rules, i),
+                        ),
                       IconButton(
                         tooltip: 'Copy to all printers',
                         icon: const Icon(Icons.copy_all_rounded),
@@ -1402,7 +1460,9 @@ class _RulesPanelState extends State<RulesPanel> {
                       PopupMenuButton<String>(
                         tooltip: 'More for this rule',
                         onSelected: (v) async {
-                          if (v == 'dup') {
+                          if (v == 'edit') {
+                            _editGcode(rules, i);
+                          } else if (v == 'dup') {
                             await run(context, () => widget.client.setRules([...rules, Map<String, dynamic>.from(r)..remove('off')]),
                                 done: 'Rule duplicated');
                             if (mounted) setState(() => _rules = widget.client.rules());
@@ -1412,10 +1472,11 @@ class _RulesPanelState extends State<RulesPanel> {
                             _remove(rules, i);
                           }
                         },
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(value: 'dup', child: Text('Duplicate')),
-                          PopupMenuItem(value: 'copy', child: Text('Copy to all printers')),
-                          PopupMenuItem(value: 'remove', child: Text('Remove')),
+                        itemBuilder: (_) => [
+                          if (!'${r['do'] ?? ''}'.startsWith('@')) const PopupMenuItem(value: 'edit', child: Text('Edit the G-code')),
+                          const PopupMenuItem(value: 'dup', child: Text('Duplicate')),
+                          const PopupMenuItem(value: 'copy', child: Text('Copy to all printers')),
+                          const PopupMenuItem(value: 'remove', child: Text('Remove')),
                         ],
                       ),
                   ]),

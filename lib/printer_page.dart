@@ -856,6 +856,36 @@ class _JobPanel extends StatelessWidget {
                     },
                   ),
                   _AwakeChip(),
+                  // One-off: an alert when the print reaches a percentage.
+                  StatefulBuilder(builder: (context, set) {
+                    final key = '${client.host}:${client.port}';
+                    final at = ProgressAlerts.at(key);
+                    if (at != null) {
+                      return InputChip(
+                        avatar: const Icon(Icons.notifications_active_outlined, size: 16),
+                        label: Text('Alert at $at%'),
+                        onDeleted: () => set(() => ProgressAlerts.cancel(key)),
+                        deleteButtonTooltipMessage: 'Cancel the alert',
+                      );
+                    }
+                    return ActionChip(
+                      avatar: const Icon(Icons.percent_rounded, size: 16),
+                      label: const Text('Tell me at…'),
+                      tooltip: 'An alert when the print reaches a percentage',
+                      onPressed: () async {
+                        final now = (client.status.progress * 100).floor();
+                        final p = await askNumber(context, 'Tell me when it reaches',
+                            presets: [for (final x in const [50, 75, 90, 95]) if (x > now) x], unit: '%', min: now + 1, max: 99);
+                        if (p == null || !context.mounted) return;
+                        ProgressAlerts.set(key, client, p, (st, ended) {
+                          notify(ended ? '$name: print ended before $p%' : '$name: $p% done',
+                              ended ? 'It ${st.state == 'complete' ? 'finished' : 'stopped'}.' : (st.filename ?? '').split('/').last,
+                              printerKey: key);
+                        });
+                        set(() {});
+                      },
+                    );
+                  }),
                   StatefulBuilder(builder: (context, set) {
                     final key = '${client.host}:${client.port}';
                     final at = Reminders.at(key);

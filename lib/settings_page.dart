@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'insights.dart' show inWindow;
 import 'main.dart' show orcaLink;
 import 'models_page.dart' show CrealitySource;
 import 'moonraker.dart';
@@ -50,6 +51,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   final _scroll = ScrollController();
   final _keys = <String, GlobalKey>{};
+  int _resets = 0; // number fields rebuild after "back to default"
 
   @override
   void dispose() {
@@ -149,6 +151,8 @@ class _SettingsPageState extends State<SettingsPage> {
       Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: TextFormField(
+          // Rebuilt after a reset so it shows the default again.
+          key: ValueKey('$key.$_resets'),
           initialValue: optional && !settings.has(key) ? '' : _trim(settings.number(key, fallback)),
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
           autovalidateMode: AutovalidateMode.onUserInteraction,
@@ -157,6 +161,17 @@ class _SettingsPageState extends State<SettingsPage> {
             suffixText: suffix,
             prefixText: prefix,
             hintText: optional ? _trim(fallback) : null,
+            // Back to the default (shown when changed).
+            suffixIcon: !optional && settings.has(key) && settings.number(key, fallback) != fallback
+                ? IconButton(
+                    tooltip: 'Back to ${_trim(fallback)}',
+                    icon: const Icon(Icons.undo_rounded, size: 18),
+                    onPressed: () => setState(() {
+                      settings.remove(key);
+                      _resets++;
+                    }),
+                  )
+                : null,
           ),
           validator: (v) => rangeError(v ?? '', min: min, max: max, optional: optional),
           onChanged: (v) {
@@ -186,7 +201,39 @@ class _SettingsPageState extends State<SettingsPage> {
       );
 
   Future<void> _export() async {
-    final code = exportPrinters(widget.printers);
+    // With several printers, choose which to share.
+    var chosen = widget.printers;
+    if (widget.printers.length > 1) {
+      final keep = {for (final p in widget.printers) p.key};
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, set) => AlertDialog(
+            title: const Text('Share which printers?'),
+            content: SizedBox(
+              width: 320,
+              child: ListView(shrinkWrap: true, children: [
+                for (final p in widget.printers)
+                  CheckboxListTile(
+                    dense: true,
+                    title: Text(p.name),
+                    subtitle: Text(p.host),
+                    value: keep.contains(p.key),
+                    onChanged: (v) => set(() => v == true ? keep.add(p.key) : keep.remove(p.key)),
+                  ),
+              ]),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+              FilledButton(onPressed: keep.isEmpty ? null : () => Navigator.pop(ctx, true), child: Text('Share ${keep.length}')),
+            ],
+          ),
+        ),
+      );
+      if (ok != true || !mounted) return;
+      chosen = [for (final p in widget.printers) if (keep.contains(p.key)) p];
+    }
+    final code = exportPrinters(chosen);
     await showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -198,7 +245,13 @@ class _SettingsPageState extends State<SettingsPage> {
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
                   color: Colors.white, borderRadius: BorderRadius.circular(12)),
-              child: QrImageView(data: code, size: 220),
+              // A QR code holds about 2,900 characters; past that, copy the code instead.
+              child: code.length > 2800
+                  ? const SizedBox(
+                      width: 220,
+                      height: 220,
+                      child: Center(child: Text('Too much for one QR code. Share fewer printers, or use Copy code.', textAlign: TextAlign.center, style: TextStyle(color: Colors.black))))
+                  : QrImageView(data: code, size: 220),
             ),
             const SizedBox(height: 12),
             Text(
@@ -535,6 +588,11 @@ class _SettingsPageState extends State<SettingsPage> {
                       },
                       child: Text(settings.text(k).isEmpty ? (k == 'quietFrom' ? 'From…' : 'To…') : settings.text(k)),
                     ),
+                  // Whether it's quiet right now, and until when.
+                  if (settings.text('quietFrom').isNotEmpty &&
+                      settings.text('quietTo').isNotEmpty &&
+                      inWindow(DateTime.now(), from: settings.text('quietFrom'), to: settings.text('quietTo')))
+                    Text('Quiet now, until ${settings.text('quietTo')}', style: T.caption.copyWith(color: C.ink(C.accent))),
                   if (settings.text('quietFrom').isEmpty != settings.text('quietTo').isEmpty)
                     Text('Set both times to turn quiet hours on', style: T.caption.copyWith(color: C.ink(C.warn))),
                   if (settings.text('quietFrom').isNotEmpty || settings.text('quietTo').isNotEmpty)

@@ -187,3 +187,36 @@ void forgetFileMeta(String scope, Set<String> paths) {
   final fav = settings.favourites(scope);
   if (fav.intersection(paths).isNotEmpty) settings.setStrings('fav.$scope', fav.difference(paths).toList());
 }
+
+/// Whether a "tell me at [percent]" alert fires now: null = not yet,
+/// false = reached it, true = the print ended before reaching it.
+bool? progressAlertDue(String state, double progress, int percent) {
+  final reached = progress * 100 >= percent;
+  if (state == 'printing' && reached) return false;
+  if (const {'complete', 'cancelled', 'error'}.contains(state)) return !reached;
+  return null;
+}
+
+/// One-off "tell me when it reaches N%" alerts, one per printer, kept while
+/// the app runs.
+class ProgressAlerts {
+  static final _all = <String, (int, StreamSubscription<PrinterStatus>)>{};
+
+  static int? at(String key) => _all[key]?.$1;
+
+  /// Calls [fire] once when [c]'s print reaches [percent] (or ends first).
+  static void set(String key, MoonrakerClient c, int percent, void Function(PrinterStatus s, bool ended) fire) {
+    cancel(key);
+    late final StreamSubscription<PrinterStatus> sub;
+    sub = c.stream.listen((s) {
+      if (progressAlertDue(s.state, s.progress, percent) case final early?) {
+        _all.remove(key);
+        sub.cancel();
+        fire(s, early);
+      }
+    });
+    _all[key] = (percent, sub);
+  }
+
+  static void cancel(String key) => _all.remove(key)?.$2.cancel();
+}

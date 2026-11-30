@@ -202,6 +202,14 @@ void main() {
     a.dispose();
     b.dispose();
   });
+
+  test('"tell me at" alerts fire on reaching the percentage or on an early end', () {
+    expect(progressAlertDue('printing', 0.49, 50), isNull);
+    expect(progressAlertDue('printing', 0.50, 50), isFalse);
+    expect(progressAlertDue('paused', 0.80, 50), isNull, reason: 'paused: wait');
+    expect(progressAlertDue('cancelled', 0.30, 50), isTrue);
+    expect(progressAlertDue('complete', 1.0, 90), isFalse);
+  });
 }
 
 extension<T> on List<T> {
