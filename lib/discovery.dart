@@ -7,7 +7,8 @@ import 'package:http/http.dart' as http;
 
 class FoundPrinter {
   final String host, name;
-  FoundPrinter(this.host, this.name);
+  final String? klippy, version; // Klipper's state and Moonraker's version, when it said
+  FoundPrinter(this.host, this.name, {this.klippy, this.version});
 }
 
 /// Private IPv4 /24 prefixes ("192.168.68") this device is on.
@@ -27,11 +28,11 @@ List<String> lanPrefixes(Iterable<String> addresses) {
 /// Scans the local networks for Moonraker on port 7125.
 /// ponytail: plain /24 sweep, 48 probes at a time. mDNS would be quicker
 /// but most Klipper images don't advertise Moonraker over it.
-Stream<FoundPrinter> discoverPrinters({void Function(double)? onProgress}) async* {
+Stream<FoundPrinter> discoverPrinters({void Function(double)? onProgress, Iterable<String> extra = const []}) async* {
   final ifaces = await NetworkInterface.list(type: InternetAddressType.IPv4);
   final own = {for (final i in ifaces) for (final a in i.addresses) a.address};
   final hosts = [
-    for (final pre in lanPrefixes(own))
+    for (final pre in {...lanPrefixes(own), ...extra})
       for (var n = 1; n < 255; n++)
         if (!own.contains('$pre.$n')) '$pre.$n',
   ];
@@ -58,6 +59,12 @@ Future<FoundPrinter?> _probe(http.Client c, String host) async {
         .get(Uri.parse('http://$host:7125/server/info'))
         .timeout(const Duration(milliseconds: 900));
     if (r.statusCode != 200 || !r.body.contains('klippy')) return null;
+    String? klippy, version;
+    try {
+      final res = jsonDecode(r.body)['result'];
+      klippy = res?['klippy_state']?.toString();
+      version = res?['moonraker_version']?.toString().split('-').first;
+    } catch (_) {}
     var name = host;
     try {
       final info = await c
@@ -65,7 +72,7 @@ Future<FoundPrinter?> _probe(http.Client c, String host) async {
           .timeout(const Duration(seconds: 2));
       name = '${jsonDecode(info.body)['result']?['hostname'] ?? host}';
     } catch (_) {}
-    return FoundPrinter(host, name);
+    return FoundPrinter(host, name, klippy: klippy, version: version);
   } catch (_) {
     return null;
   }

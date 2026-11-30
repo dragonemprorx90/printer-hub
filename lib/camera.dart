@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io' show Platform;
 import 'dart:ui' as ui;
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -624,7 +625,8 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
       ),
       _Mode.error => _msg(
         Icons.error_outline_rounded,
-        'Camera unavailable',
+        // While it retries on its own, say which attempt this is.
+        _reconnects > 0 ? 'Reconnecting… (attempt $_reconnects)' : 'Camera unavailable',
         detail: _error,
         retry: true,
       ),
@@ -761,6 +763,23 @@ class _CameraFullscreenState extends State<CameraFullscreen> {
 
   bool _onTop = false;
   Offset _tapAt = Offset.zero;
+  final _view = GlobalKey<PrinterCameraState>();
+
+  /// Saves the picture on screen to a file.
+  Future<void> _snapshot() async {
+    final cam = _view.currentState;
+    final bytes = await cam?.snapshot();
+    if (!mounted) return;
+    if (bytes == null || cam == null) return toast(context, 'No picture yet', error: true);
+    try {
+      final saved = await FilePicker.saveFile(
+          fileName: '${widget.title}-${fmtDate(DateTime.now())}-${fmtClock(DateTime.now()).replaceAll(':', '')}.${cam.snapshotExtension}',
+          bytes: bytes);
+      if (saved != null && mounted) toast(context, 'Snapshot saved');
+    } catch (e) {
+      if (mounted) toast(context, 'Could not save: $e', error: true);
+    }
+  }
 
   /// Zooms by [f] around the middle of the view, between 1× and 6×.
   void _zoomBy(double f) {
@@ -803,6 +822,11 @@ class _CameraFullscreenState extends State<CameraFullscreen> {
             },
           ),
         IconButton(
+          tooltip: 'Save a snapshot (S)',
+          icon: const Icon(Icons.photo_camera_outlined),
+          onPressed: _snapshot,
+        ),
+        IconButton(
           tooltip: 'Reset zoom (0)',
           icon: const Icon(Icons.zoom_out_map_rounded),
           onPressed: () => _t.value = Matrix4.identity(),
@@ -819,6 +843,7 @@ class _CameraFullscreenState extends State<CameraFullscreen> {
         const SingleActivator(LogicalKeyboardKey.minus): () => _zoomBy(0.8),
         const SingleActivator(LogicalKeyboardKey.numpadSubtract): () => _zoomBy(0.8),
         const SingleActivator(LogicalKeyboardKey.digit0): () => _t.value = Matrix4.identity(),
+        const SingleActivator(LogicalKeyboardKey.keyS): _snapshot,
       },
       child: Focus(
         autofocus: true,
@@ -836,6 +861,7 @@ class _CameraFullscreenState extends State<CameraFullscreen> {
         maxScale: 6,
         child: Center(
           child: PrinterCamera(
+            key: _view,
             client: widget.client,
             cameraUrl: widget.cameraUrl,
             fit: BoxFit.contain,

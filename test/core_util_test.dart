@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:printer_hub/camera.dart' show cameraBackoff, savedZoom;
 import 'package:printer_hub/core_util.dart';
+import 'package:printer_hub/main.dart' show fleetResult, eachPrinter;
 import 'package:printer_hub/update.dart' show isNewer;
 import 'package:printer_hub/wall_page.dart' show wallTileAspect;
 import 'package:printer_hub/screen_page.dart' show pngSize;
@@ -188,6 +189,18 @@ void main() {
     expect(settings.has('tags.s.gone.gcode'), isFalse);
     expect(settings.favourites('s'), {'a.gcode'});
     expect(settings.text('tags.s.a.gcode'), 'x');
+  });
+
+  test('fleet actions carry on past a failing printer and say which', () async {
+    final a = MoonrakerClient(host: '10.0.0.1', port: 7125), b = MoonrakerClient(host: '10.0.0.2', port: 7125);
+    final failed = await eachPrinter([a, b], (c) async {
+      if (c == a) throw Exception('offline');
+    });
+    expect(failed, [a]);
+    expect(fleetResult('Paused', 2, failed), 'Paused 1 of 2; failed: 10.0.0.1');
+    expect(fleetResult('Lights off', 1, []), 'Lights off (1 printer)');
+    a.dispose();
+    b.dispose();
   });
 }
 

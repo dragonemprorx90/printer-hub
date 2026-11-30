@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import 'moonraker.dart';
+import 'settings.dart';
 import 'ui.dart';
 
 /// Width and height from a PNG header, or null.
@@ -54,8 +55,13 @@ class _ScreenPageState extends State<ScreenPage> with WidgetsBindingObserver {
       _background = state == AppLifecycleState.paused || state == AppLifecycleState.hidden;
 
   Future<void> _loop() async {
-    final gap = Duration(milliseconds: widget.client.viaRelay ? 400 : 150);
     while (_alive) {
+      // Refresh speed: Fast / Normal / Saver (relay is always gentler).
+      final gap = Duration(milliseconds: (widget.client.viaRelay ? 400 : 150) * switch (settings.text('screenRate')) {
+            'fast' => 1,
+            'saver' => 6,
+            _ => 2,
+          });
       if (_paused || _background) {
         await Future.delayed(const Duration(milliseconds: 300));
         continue;
@@ -110,6 +116,22 @@ class _ScreenPageState extends State<ScreenPage> with WidgetsBindingObserver {
           icon: Icon(_paused ? Icons.play_arrow_rounded : Icons.pause_rounded),
           onPressed: () => setState(() => _paused = !_paused),
         ),
+        PopupMenuButton<String>(
+          tooltip: 'Refresh speed',
+          icon: const Icon(Icons.speed_rounded),
+          initialValue: settings.text('screenRate', 'normal'),
+          onSelected: (v) => setState(() => settings.setText('screenRate', v)),
+          itemBuilder: (_) => const [
+            PopupMenuItem(value: 'fast', child: Text('Fast (more data)')),
+            PopupMenuItem(value: 'normal', child: Text('Normal')),
+            PopupMenuItem(value: 'saver', child: Text('Data saver')),
+          ],
+        ),
+        IconButton(
+          tooltip: 'Turn the picture',
+          icon: const Icon(Icons.rotate_90_degrees_cw_outlined),
+          onPressed: () => setState(() => settings.setNumber('screenTurns', (settings.number('screenTurns', 0) + 1) % 4)),
+        ),
         IconButton(
           tooltip: 'Save a screenshot',
           icon: const Icon(Icons.photo_camera_outlined),
@@ -131,7 +153,10 @@ class _ScreenPageState extends State<ScreenPage> with WidgetsBindingObserver {
             ? (_error == null
                 ? const CircularProgressIndicator()
                 : StateView.error(_error!, onRetry: () => setState(() => _error = null)))
-            : AspectRatio(
+            // Turned with the button; touches still land in the right place.
+            : RotatedBox(
+                quarterTurns: settings.number('screenTurns', 0).round() % 4,
+                child: AspectRatio(
                 aspectRatio: _size.$1 / _size.$2,
                 child: LayoutBuilder(builder: (_, c) {
                   final box = c.biggest;
@@ -169,6 +194,7 @@ class _ScreenPageState extends State<ScreenPage> with WidgetsBindingObserver {
                     ]),
                   );
                 }),
+              ),
               ),
       ),
     );

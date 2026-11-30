@@ -40,7 +40,7 @@ class _WallPageState extends State<WallPage> {
     // One big printer at a time, next every 15 s (for a TV or a spare tablet).
     // Ticks every second; moves on once the chosen interval has passed.
     _cycleTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!_cycle || !mounted || _held) return;
+      if (!_cycle || !mounted || _held || _hover) return;
       if (++_since >= _every) {
         _since = 0;
         setState(() => _at++);
@@ -74,6 +74,7 @@ class _WallPageState extends State<WallPage> {
       : 15;
   int _since = 0; // seconds since the cycle last moved on
   bool _held = false; // Space pauses the cycle
+  bool _hover = false; // the pointer is over the shown printer
 
   void _step(int by) => setState(() {
         _since = 0;
@@ -220,7 +221,12 @@ class _WallPageState extends State<WallPage> {
             child: Center(
               child: Column(mainAxisSize: MainAxisSize.min, children: [
                 Flexible(
-                  child: AspectRatio(aspectRatio: 16 / 12.5, child: _WallTile(key: ValueKey('cycle ${p.key}'), printer: p)),
+                  // The pointer over the tile holds the cycle (desktop).
+                  child: MouseRegion(
+                    onEnter: (_) => setState(() => _hover = true),
+                    onExit: (_) => setState(() => _hover = false),
+                    child: AspectRatio(aspectRatio: 16 / 12.5, child: _WallTile(key: ValueKey('cycle ${p.key}'), printer: p)),
+                  ),
                 ),
                 const SizedBox(height: 8),
                 Text(where, style: T.caption.copyWith(color: C.muted)),
@@ -264,7 +270,34 @@ class _WallTile extends StatelessWidget {
       child: Panel(
       padding: const EdgeInsets.all(8),
       child: Column(children: [
-        PrinterCamera(client: client, cameraUrl: printer.cameraUrl),
+        // A tile's camera can be turned off (saves data on a busy network).
+        if (settings.flag('wallCamOff.${printer.key}', false))
+          AspectRatio(
+            aspectRatio: 16 / 9,
+            child: Container(
+              color: C.surfaceHi,
+              alignment: Alignment.center,
+              child: TextButton.icon(
+                onPressed: () => settings.setFlag('wallCamOff.${printer.key}', false),
+                icon: const Icon(Icons.videocam_outlined),
+                label: const Text('Show camera'),
+              ),
+            ),
+          )
+        else
+          Stack(children: [
+            PrinterCamera(client: client, cameraUrl: printer.cameraUrl),
+            Positioned(
+              top: 4,
+              right: 4,
+              child: IconButton(
+                tooltip: 'Hide this camera on the wall',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.videocam_off_outlined, size: 18, color: Colors.white70),
+                onPressed: () => settings.setFlag('wallCamOff.${printer.key}', true),
+              ),
+            ),
+          ]),
         const SizedBox(height: 8),
         StreamBuilder<PrinterStatus>(
           stream: client.stream,
@@ -290,9 +323,10 @@ class _WallTile extends StatelessWidget {
                 const SizedBox(height: 6),
                 Row(children: [
                   Icon(Icons.local_fire_department_rounded, size: 15, color: C.hot),
-                  Text(' ${Units.deg(s.hotend)}  '),
+                  // Target after the slash while heating.
+                  Text(' ${Units.deg(s.hotend)}${s.hotendTarget > 0 ? '/${Units.deg(s.hotendTarget)}' : ''}  '),
                   Icon(Icons.grid_view_rounded, size: 15, color: C.bed),
-                  Text(' ${Units.deg(s.bed)}'),
+                  Text(' ${Units.deg(s.bed)}${s.bedTarget > 0 ? '/${Units.deg(s.bedTarget)}' : ''}'),
                   if (s.led != null)
                     IconButton(
                       tooltip: s.led! ? 'Light off' : 'Light on',

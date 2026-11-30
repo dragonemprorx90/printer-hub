@@ -268,8 +268,29 @@ void showAllNotes(BuildContext context) => Navigator.push(
       MaterialPageRoute(
         builder: (_) => Scaffold(
           appBar: AppBar(title: const Text("What's new")),
-          body: ListView(padding: const EdgeInsets.all(16), children: [
-            for (final (v, items) in kWhatsNew) ...[
+          body: StatefulBuilder(builder: (context, set) => _notesBody(context, set)),
+        ),
+      ),
+    );
+
+String _notesQuery = '';
+
+/// Every version's notes, searchable.
+Widget _notesBody(BuildContext context, StateSetter set) {
+  final q = _notesQuery.trim().toLowerCase();
+  final shown = [
+    for (final (v, items) in kWhatsNew)
+      if ([for (final i in items) if (q.isEmpty || i.toLowerCase().contains(q) || v.contains(q)) i] case final hits when hits.isNotEmpty)
+        (v, hits),
+  ];
+  return ListView(padding: const EdgeInsets.all(16), children: [
+            TextField(
+              decoration: const InputDecoration(isDense: true, hintText: 'Search the changes', prefixIcon: Icon(Icons.search_rounded)),
+              onChanged: (v) => set(() => _notesQuery = v),
+            ),
+            if (shown.isEmpty)
+              Padding(padding: const EdgeInsets.all(24), child: Text('No change mentions "$q"', textAlign: TextAlign.center)),
+            for (final (v, items) in shown) ...[
               Padding(
                 padding: const EdgeInsets.only(top: 12, bottom: 4),
                 child: Text(v, style: T.title),
@@ -283,10 +304,8 @@ void showAllNotes(BuildContext context) => Navigator.push(
                   ]),
                 ),
             ],
-          ]),
-        ),
-      ),
-    );
+          ]);
+}
 
 /// The welcome tour again.
 Future<void> showWelcome(BuildContext context) => _welcome(context);

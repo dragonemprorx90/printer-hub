@@ -647,11 +647,10 @@ class _PrinterListPageState extends State<PrinterListPage> {
                 if (v == 'wall') return _openWall();
                 if (v == 'find') return _findFile();
                 if (v == 'lights') {
-                  await run(context, () async {
-                    for (final c in cs.where((c) => c.status.online && c.status.led == true)) {
-                      await c.setLed(false);
-                    }
-                  }, done: 'Lights off');
+                  final lit = cs.where((c) => c.status.online && c.status.led == true).toList();
+                  if (lit.isEmpty) return toast(context, 'No lights are on');
+                  final failed = await eachPrinter(lit, (c) => c.setLed(false));
+                  if (mounted) toast(context, fleetResult('Lights off', lit.length, failed), error: failed.isNotEmpty);
                 } else if (v == 'pause') {
                   final busy = cs.where((c) => c.status.online && c.status.state == 'printing').toList();
                   if (busy.isEmpty) return toast(context, 'Nothing is printing');
@@ -660,11 +659,9 @@ class _PrinterListPageState extends State<PrinterListPage> {
                       !mounted) {
                     return;
                   }
-                  await run(context, () async {
-                    for (final c in busy) {
-                      await c.pause();
-                    }
-                  }, done: 'Paused');
+                  // One printer failing doesn't stop the others; the message says which.
+                  final failed = await eachPrinter(busy, (c) => c.pause());
+                  if (mounted) toast(context, fleetResult('Paused', busy.length, failed), error: failed.isNotEmpty);
                 }
               },
               itemBuilder: (_) => [
@@ -1234,6 +1231,7 @@ class _DiscoverySheetState extends State<_DiscoverySheet> {
   }
 
   StreamSubscription<FoundPrinter>? _sub;
+  final _extra = <String>{}; // networks typed in by hand
 
   @override
   void dispose() {
@@ -1257,7 +1255,7 @@ class _DiscoverySheetState extends State<_DiscoverySheet> {
 
   void _start() {
     _sub?.cancel(); // never two sweeps at once
-    _sub = discoverPrinters(onProgress: (p) {
+    _sub = discoverPrinters(extra: _extra, onProgress: (p) {
       if (mounted) setState(() => _progress = p);
     }).listen(
       (f) => mounted ? setState(() => _found.add(f)) : null,
@@ -1273,8 +1271,23 @@ class _DiscoverySheetState extends State<_DiscoverySheet> {
         child: Padding(
           padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            const Text('Find printers',
-                style: T.title),
+            Row(children: [
+              const Expanded(child: Text('Find printers', style: T.title)),
+              // Printers on another network (a VLAN, a second router).
+              TextButton(
+                onPressed: () async {
+                  final n = await askText(context, 'Scan another network', hint: 'First three numbers, e.g. 192.168.2', action: 'Scan');
+                  final pre = (n ?? '').trim().replaceAll(RegExp(r'\.$'), '');
+                  if (n == null || !context.mounted) return;
+                  if (!RegExp(r'^\d{1,3}\.\d{1,3}\.\d{1,3}$').hasMatch(pre)) {
+                    return toast(context, 'Type the first three numbers, like 192.168.2', error: true);
+                  }
+                  _extra.add(pre);
+                  _scan();
+                },
+                child: const Text('Other network…'),
+              ),
+            ]),
             const SizedBox(height: 4),
             Text(
               _done
@@ -1305,7 +1318,8 @@ class _DiscoverySheetState extends State<_DiscoverySheet> {
                     contentPadding: EdgeInsets.zero,
                     leading: Icon(Icons.print_rounded, color: C.accent),
                     title: Text(f.name, style: const TextStyle(fontWeight: FontWeight.w700)),
-                    subtitle: Text(f.host),
+                    // What answered: Klipper's state and Moonraker's version.
+                    subtitle: Text([f.host, if (f.klippy != null) 'Klipper ${f.klippy}', ?f.version].join(' · ')),
                     trailing: widget.known.contains(f.host)
                         ? Text('Added', style: TextStyle(color: C.muted))
                         : FilledButton(onPressed: () => widget.onAdd(f), child: const Text('Add')),
@@ -1545,3 +1559,22 @@ class StreamGroupLite {
   }
 }
 
+
+/// Runs [action] on every client, carrying on after failures; returns the
+/// ones that failed.
+Future<List<MoonrakerClient>> eachPrinter(List<MoonrakerClient> cs, Future<void> Function(MoonrakerClient) action) async {
+  final failed = <MoonrakerClient>[];
+  for (final c in cs) {
+    try {
+      await action(c);
+    } catch (_) {
+      failed.add(c);
+    }
+  }
+  return failed;
+}
+
+/// "Paused 3 printers" or "Paused 2 of 3; failed: 10.0.0.5".
+String fleetResult(String done, int total, List<MoonrakerClient> failed) => failed.isEmpty
+    ? '$done ($total printer${total == 1 ? '' : 's'})'
+    : '$done ${total - failed.length} of $total; failed: ${failed.map((c) => c.host).join(', ')}';

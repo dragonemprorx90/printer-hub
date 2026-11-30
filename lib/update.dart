@@ -87,6 +87,10 @@ Future<UpdateInfo?> checkForUpdate() async {
     throw UpdateError('Could not reach GitHub. Check your internet connection.');
   }
   if (r.statusCode == 404) throw UpdateError('No releases published for $repo yet');
+  // GitHub allows about 60 checks an hour without signing in.
+  if ((r.statusCode == 403 || r.statusCode == 429) && r.headers['x-ratelimit-remaining'] == '0') {
+    throw UpdateError('GitHub says too many checks from this network. Try again in an hour.');
+  }
   if (r.statusCode >= 300) throw UpdateError('GitHub returned ${r.statusCode}');
   settings.setNumber(
       'updateCheckedAt', DateTime.now().millisecondsSinceEpoch.toDouble());
