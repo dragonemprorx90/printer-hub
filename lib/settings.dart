@@ -51,7 +51,7 @@ class AppSettings extends ChangeNotifier {
   static const notifyKeys = [
     'notifyDone', 'notifyError', 'notifyPause', 'notifyFailure', 'notifyFirstLayer', 'notifyAlmost', 'notifyHumidity',
     'notifyMaintenance', 'notifyDrift', 'notifyStart', 'notifyBedCool', 'notifySilent', 'clearOnOpen', 'notifyQuarters',
-    'feedback', 'quietFrom', 'quietTo', 'humidityLimit',
+    'feedback', 'quietFrom', 'quietTo', 'humidityLimit', 'notifyDry', 'bedCool',
   ];
 
   /// Alerts back to how a new install starts (which ones, quiet hours,
@@ -127,6 +127,9 @@ class AppSettings extends ChangeNotifier {
     }
     notifyListeners();
   }
+
+  /// Stored keys that start with [prefix].
+  List<String> keysWithPrefix(String prefix) => [for (final k in _p.getKeys()) if (k.startsWith(prefix)) k];
 
   /// Forgets a stored value, so its default applies again.
   void remove(String key) => _write(() => _p.remove(key));

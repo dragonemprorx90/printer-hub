@@ -94,7 +94,7 @@ class _PrinterPageState extends State<PrinterPage> {
     if (_plotter) return PlotterPage(printer: widget.printer, client: _client);
     final tabs = [
       OverviewTab(
-          printer: widget.printer, client: _client, onBrowseFiles: () => _go(2)),
+          printer: widget.printer, client: _client, onBrowseFiles: () => _go(2), onHistory: () => _go(4)),
       ControlTab(client: _client, printer: widget.printer),
       FilesTab(client: _client, printer: widget.printer),
       ToolsTab(client: _client, printer: widget.printer),
@@ -162,7 +162,14 @@ class _PrinterPageState extends State<PrinterPage> {
                 Text(
                     busy
                         ? '${(st.progress * 100).round()}%${st.eta == null ? '' : ' · done ${fmtTime(DateTime.now().add(Duration(seconds: st.eta!.round())))}'}'
-                        : widget.printer.host,
+                        : !st.online
+                            ? '${widget.printer.host} · offline'
+                            // Idle: how long since the last print ended.
+                            : switch (lastPrintEnd(_client.lastHistory?.$1 ?? const [])) {
+                                final t? when DateTime.now().difference(t).inMinutes >= 5 =>
+                                  '${widget.printer.host} · idle ${fmtDuration(DateTime.now().difference(t).inSeconds)}',
+                                _ => widget.printer.host,
+                              },
                     style: T.caption.copyWith(color: C.muted, fontWeight: FontWeight.w400)),
               ]));
             },
@@ -323,8 +330,10 @@ class OverviewTab extends StatefulWidget {
   final Printer printer;
   final MoonrakerClient client;
   final VoidCallback onBrowseFiles;
+  final VoidCallback? onHistory;
   const OverviewTab({
     super.key,
+    this.onHistory,
     required this.printer,
     required this.client,
     required this.onBrowseFiles,
@@ -432,7 +441,7 @@ class _OverviewTabState extends State<OverviewTab> {
         final s = snap.data!;
         final job = _JobPanel(
             name: widget.printer.name,
-            s: s, client: c, onBrowseFiles: widget.onBrowseFiles);
+            s: s, client: c, onBrowseFiles: widget.onBrowseFiles, onHistory: widget.onHistory);
         final temps = _Temps(s: s, client: c);
         final cfs = Column(children: [
           _CfsPanel(boxes: s.cfs, client: c),
@@ -446,7 +455,18 @@ class _OverviewTabState extends State<OverviewTab> {
             ? const SizedBox.shrink()
             : Padding(
                 padding: const EdgeInsets.only(bottom: 12),
-                child: Hint('📌 $pin'),
+                // Tap to change the note, long-press to copy it.
+                child: InkWell(
+                  onTap: () async {
+                    final t = await askText(context, 'Pinned note', initial: pin, hint: 'Empty removes it', action: 'Save');
+                    if (t != null && mounted) setState(() => settings.setText('pinNote.${widget.printer.key}', t));
+                  },
+                  onLongPress: () {
+                    Clipboard.setData(ClipboardData(text: pin));
+                    toast(context, 'Note copied');
+                  },
+                  child: Hint('📌 $pin'),
+                ),
               );
         return LayoutBuilder(builder: (context, box) {
           if (box.maxWidth >= 860) {
@@ -594,9 +614,10 @@ class _JobPanel extends StatelessWidget {
   final PrinterStatus s;
   final MoonrakerClient client;
   final VoidCallback onBrowseFiles;
+  final VoidCallback? onHistory;
   final String name;
   const _JobPanel(
-      {required this.s, required this.client, required this.onBrowseFiles, required this.name});
+      {required this.s, required this.client, required this.onBrowseFiles, required this.name, this.onHistory});
 
   /// Filament (at this job's material price) plus electricity.
   double _cost(double grams, double secs) =>
@@ -684,12 +705,16 @@ class _JobPanel extends StatelessWidget {
                   ),
                 if (s.online)
                   if (client.lastHistory?.$1 case final jobs? when jobs.isNotEmpty)
-                    Text(
-                      'Last print: ${jobs.first.filename.split('/').last} · ${jobs.first.status}'
-                      '${lastPrintEnd(jobs) == null ? '' : ' · idle for ${fmtDuration(DateTime.now().difference(lastPrintEnd(jobs)!).inSeconds)}'}',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: T.caption.copyWith(color: C.muted),
+                    // Tap for the History tab.
+                    InkWell(
+                      onTap: onHistory,
+                      child: Text(
+                        'Last print: ${jobs.first.filename.split('/').last} · ${jobs.first.status}'
+                        '${lastPrintEnd(jobs) == null ? '' : ' · idle for ${fmtDuration(DateTime.now().difference(lastPrintEnd(jobs)!).inSeconds)}'}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: T.caption.copyWith(color: C.muted, decoration: onHistory == null ? null : TextDecoration.underline),
+                      ),
                     ),
               ]),
             ),
@@ -755,6 +780,8 @@ class _JobPanel extends StatelessWidget {
                       : fmtTime(DateTime.now().add(Duration(seconds: eta.round()))),
                 ),
                 StatTile(label: 'Layer', value: layers),
+                if (active && s.currentLayer != null && (s.totalLayers ?? 0) > 0)
+                  StatTile(label: 'Layers done', value: '${(s.currentLayer! * 100 / s.totalLayers!).clamp(0, 100).round()}%'),
                 if (active && s.currentLayer != null && (s.totalLayers ?? 0) > s.currentLayer!)
                   StatTile(label: 'Layers left', value: '${s.totalLayers! - s.currentLayer!}'),
                 // What the file still needs, from the slicer's total.
@@ -958,6 +985,8 @@ class _ObjectsSheet extends StatelessWidget {
   const _ObjectsSheet({required this.client});
 
   Future<void> _skip(BuildContext context, PrintObject o) async {
+    // Already skipped (e.g. tapped on the map): nothing to ask.
+    if (client.status.excludedObjects.contains(o.name)) return toast(context, '${o.name} is already skipped');
     if (await confirm(context, 'Skip ${o.name}?',
             message:
                 'The printer stops printing this object for the rest of the job. This cannot be undone.',
@@ -984,6 +1013,12 @@ class _ObjectsSheet extends StatelessWidget {
                 const SizedBox(height: 4),
                 Text('Tap an object to stop printing it (for example a part that came loose).',
                     style: TextStyle(color: C.muted)),
+                const SizedBox(height: 4),
+                Text(
+                    '${s.objects.length - s.excludedObjects.length} printing'
+                    '${s.excludedObjects.isEmpty ? '' : ' · ${s.excludedObjects.length} skipped'}'
+                    '${s.currentObject == null ? '' : ' · now: ${s.currentObject}'}',
+                    style: T.caption.copyWith(color: C.muted)),
                 const SizedBox(height: 16),
                 ConstrainedBox(
                   constraints: const BoxConstraints(maxHeight: 360),
@@ -1009,6 +1044,7 @@ class _ObjectsSheet extends StatelessWidget {
                       color: s.excludedObjects.contains(o.name) ? C.muted : C.accent,
                     ),
                     title: Text(o.name, overflow: TextOverflow.ellipsis),
+                    subtitle: o.name == s.currentObject ? Text('Printing now', style: T.caption.copyWith(color: C.ink(C.accent))) : null,
                     trailing: s.excludedObjects.contains(o.name)
                         ? Text('Skipped', style: TextStyle(color: C.muted))
                         : TextButton(

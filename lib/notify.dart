@@ -256,7 +256,7 @@ void watchPrinter(Printer p, MoonrakerClient c) {
     }
 
     final dry = s.dragon?['mode'] as String?;
-    if (lastDry == 'drying' && dry != null && dry != 'drying' && s.dragon?['fault'] != true) {
+    if (lastDry == 'drying' && dry != null && dry != 'drying' && s.dragon?['fault'] != true && settings.flag('notifyDry')) {
       _say(p.key, '${p.name}: filament is dry', 'The DragonBreath finished drying.');
     }
     if (dry != null) lastDry = dry;

@@ -261,8 +261,11 @@ class _SettingsPageState extends State<SettingsPage> {
     try {
       final m = jsonDecode(utf8.decode(bytes));
       if (m is! Map<String, dynamic> || !m.containsKey('printers')) throw 'Not a Printer Hub backup';
+      // Say what's in it before replacing anything.
+      final printers = (m['printers'] is List) ? (m['printers'] as List).length : 0;
       if (!await confirm(context, 'Restore this backup?',
-              message: 'It replaces your printers and settings. Close and reopen the app afterwards.',
+              message: 'It has $printers printer${printers == 1 ? '' : 's'} and ${m.length} settings. '
+                  'It replaces your printers and settings.',
               action: 'Restore', danger: true) ||
           !mounted) {
         return;
@@ -457,6 +460,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   ('notifyDrift', 'Nozzle temperature far off its target'),
                   ('notifyStart', 'Print started'),
                   ('notifyBedCool', 'Bed has cooled after a print'),
+                  ('notifyDry', 'Filament dryer finished'),
                   ('notifySilent', 'Silent alerts (no sound)'),
                   ('clearOnOpen', 'Clear alerts when I open the app'),
                   ('notifyQuarters', 'At 25%, 50% and 75%'),
@@ -471,6 +475,8 @@ class _SettingsPageState extends State<SettingsPage> {
                       _refresh();
                     },
                   ),
+                if (settings.flag('notifyBedCool', false))
+                  _numberField('bedCool', 'Bed counts as cool below', 35, suffix: '°C', min: 20, max: 60),
                 Row(children: [
                   const Expanded(child: Text('Humidity limit')),
                   Text('${settings.number('humidityLimit', 45).round()}% RH',

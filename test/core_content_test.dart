@@ -103,6 +103,9 @@ void main() {
       expect(h.forward(), 'M105');
       expect(h.forward(), 'SET_VEL', reason: 'the draft comes back');
       expect(h.forward(), isNull);
+      expect(h.search('m1'), ['M105']);
+      h.remove('M105');
+      expect(h.items, ['G28']);
       h.clear();
       expect(h.back(), isNull);
     });

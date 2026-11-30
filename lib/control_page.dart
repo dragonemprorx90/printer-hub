@@ -17,9 +17,7 @@ class ControlTab extends StatefulWidget {
 
 class _ControlTabState extends State<ControlTab> {
   // Small by default (a slip near the bed is a crash); remembered per printer.
-  late double _step = const [0.1, 1.0, 10.0, 50.0].contains(settings.number('jogStep.${widget.printer.key}', 1))
-      ? settings.number('jogStep.${widget.printer.key}', 1)
-      : 1;
+  late double _step = settings.number('jogStep.${widget.printer.key}', 1).clamp(0.01, 100).toDouble();
   late int _extrude = const [1, 5, 10, 25, 50].contains(settings.number('extrudeLen.${widget.printer.key}', 10).round())
       ? settings.number('extrudeLen.${widget.printer.key}', 10).round()
       : 10;
@@ -171,14 +169,31 @@ class _ControlTabState extends State<ControlTab> {
               ButtonSegment(
                   value: v, label: Text(v < 1 ? '$v' : v.toStringAsFixed(0))),
           ],
-          selected: {_step},
+          // A custom step selects none of the presets.
+          emptySelectionAllowed: true,
+          selected: const [0.1, 1.0, 10.0, 50.0].contains(_step) ? {_step} : <double>{},
           onSelectionChanged: (v) {
+            if (v.isEmpty) return;
             settings.setNumber('jogStep.${widget.printer.key}', v.first);
             setState(() => _step = v.first);
           },
         ),
         const SizedBox(height: 6),
-        Text('Step (mm)', style: TextStyle(color: C.muted, fontSize: 12)),
+        Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+          Text(const [0.1, 1.0, 10.0, 50.0].contains(_step) ? 'Step (mm)' : 'Step: $_step mm',
+              style: TextStyle(color: C.muted, fontSize: 12)),
+          TextButton(
+            onPressed: () async {
+              final t = await askText(context, 'Jog step (mm)', initial: '$_step', hint: '0.01 to 100', action: 'Set');
+              final v = double.tryParse((t ?? '').trim().replaceAll(',', '.'));
+              if (t == null || !mounted) return;
+              if (v == null || v < 0.01 || v > 100) return toast(context, 'The step must be 0.01–100 mm', error: true);
+              settings.setNumber('jogStep.${widget.printer.key}', v);
+              setState(() => _step = v);
+            },
+            child: const Text('Other…'),
+          ),
+        ]),
         const SizedBox(height: 10),
         Wrap(alignment: WrapAlignment.center, spacing: 8, runSpacing: 8, children: [
           OutlinedButton.icon(
@@ -344,6 +359,13 @@ class _ControlTabState extends State<ControlTab> {
         const SizedBox(height: 4),
         Text('Nudge the nozzle while the first layer goes down. Resets on restart.',
             style: TextStyle(color: C.muted, fontSize: 12)),
+        // A big live offset usually means the saved Z offset needs calibrating.
+        if (z.abs() >= 0.3)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Hint('That\'s a large offset (${z.toStringAsFixed(2)} mm). Consider recalibrating the Z offset (Help, Guides).',
+                color: C.ink(C.warn)),
+          ),
         const SizedBox(height: 10),
         Wrap(spacing: 8, runSpacing: 8, children: [
           step('Closer 0.05', -0.05, Icons.keyboard_double_arrow_down_rounded),
@@ -530,6 +552,21 @@ class _ControlTabState extends State<ControlTab> {
     run(context, () => c.gcode(script), done: '$m finished');
   }
 
+  Future<void> _rerunEdited(String r, bool busy) async {
+                  final edited = await askText(context, 'Run again with', initial: r, action: 'Run');
+                  if (edited == null || edited.trim().isEmpty || !mounted) return;
+                  if (!await confirm(context, 'Run ${edited.trim()}?',
+                          message: busy ? 'A print is running. Macros can move the printer or change temperatures.' : null,
+                          action: 'Run') ||
+                      !mounted) {
+                    return;
+                  }
+                  final recent = settings.strings('macros.recent.${widget.printer.key}').where((x) => x != edited.trim()).toList()
+                    ..insert(0, edited.trim());
+                  settings.setStrings('macros.recent.${widget.printer.key}', recent.take(6).toList());
+                  run(context, () => c.gcode(edited.trim()), done: '${edited.trim().split(' ').first} finished');
+                }
+
   Future<void> _macroMenu(String m, bool busy) async {
     final fav = settings.isFavourite(_favScope, m);
     final choice = await showModalBottomSheet<String>(
@@ -604,7 +641,10 @@ class _ControlTabState extends State<ControlTab> {
           const SizedBox(height: 6),
           Wrap(spacing: 8, runSpacing: 8, children: [
             for (final r in recent)
-              ActionChip(
+              // Long-press: change the parameters before running it again.
+              GestureDetector(
+                onLongPress: () => _rerunEdited(r, busy),
+                child: ActionChip(
                 avatar: Icon(Icons.history_rounded, size: 16, color: C.muted),
                 label: Text(r, style: mono.copyWith(fontSize: 12)),
                 onPressed: () async {
@@ -616,7 +656,7 @@ class _ControlTabState extends State<ControlTab> {
                   }
                   run(context, () => c.gcode(r), done: '${r.split(' ').first} finished');
                 },
-              ),
+              )),
             ActionChip(
               avatar: Icon(Icons.clear_all_rounded, size: 16, color: C.muted),
               label: const Text('Clear'),

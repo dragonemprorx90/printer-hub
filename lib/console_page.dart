@@ -35,6 +35,15 @@ class CommandHistory {
     _at = 0;
   }
 
+  void remove(String cmd) {
+    items.remove(cmd);
+    _at = items.length;
+  }
+
+  /// Commands containing [q] (any case), newest first.
+  List<String> search(String q) =>
+      [for (final c in items.reversed) if (c.toLowerCase().contains(q.trim().toLowerCase())) c];
+
   /// The next older command. [typing] is the field's text, kept as the
   /// draft when the walk starts.
   String? back([String typing = '']) {
@@ -168,6 +177,56 @@ class _ConsoleTabState extends State<ConsoleTab> {
     if (lines.isEmpty) return toast(context, 'Nothing to copy');
     Clipboard.setData(ClipboardData(text: lines.map((l) => l.text).join('\n')));
     toast(context, 'Copied ${lines.length} line${lines.length == 1 ? '' : 's'}');
+  }
+
+  /// Search the recent commands; tap one to use it, × to forget it.
+  Future<void> _findInHistory() async {
+    final pick = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => StatefulBuilder(builder: (ctx, set) {
+        var q = '';
+        return StatefulBuilder(builder: (ctx, set2) {
+          final hits = _history.search(q);
+          return Padding(
+            padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + MediaQuery.viewInsetsOf(ctx).bottom),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              TextField(
+                autofocus: true,
+                decoration: const InputDecoration(isDense: true, hintText: 'Search recent commands', prefixIcon: Icon(Icons.search_rounded)),
+                onChanged: (v) => set2(() => q = v),
+              ),
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.5),
+                child: ListView(shrinkWrap: true, children: [
+                  for (final c in hits)
+                    ListTile(
+                      dense: true,
+                      title: Text(c, style: mono, overflow: TextOverflow.ellipsis),
+                      onTap: () => Navigator.pop(ctx, c),
+                      trailing: IconButton(
+                        tooltip: 'Forget this command',
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                        onPressed: () {
+                          set2(() => _history.remove(c));
+                          settings.setStrings('console.history', _history.items);
+                        },
+                      ),
+                    ),
+                  if (hits.isEmpty) const ListTile(title: Text('No recent command matches')),
+                ]),
+              ),
+            ]),
+          );
+        });
+      }),
+    );
+    if (mounted) setState(() {});
+    if (pick != null && mounted) {
+      _setField(pick);
+      _focus.requestFocus();
+    }
   }
 
   Future<void> _reference() async {
@@ -427,6 +486,10 @@ class _ConsoleTabState extends State<ConsoleTab> {
                             child: PopupMenuButton<String>(
                               tooltip: 'Recent commands',
                               onSelected: (c) {
+                                if (c == '\u0000find') {
+                                  _findInHistory();
+                                  return;
+                                }
                                 if (c == '\u0000clear') {
                                   setState(_history.clear);
                                   settings.setStrings('console.history', const []);
@@ -439,6 +502,7 @@ class _ConsoleTabState extends State<ConsoleTab> {
                                 for (final c in _history.items.reversed)
                                   PopupMenuItem(value: c, child: Text(c, style: mono, overflow: TextOverflow.ellipsis)),
                                 const PopupMenuDivider(),
+                                const PopupMenuItem(value: '\u0000find', child: Text('Search recent commands…')),
                                 const PopupMenuItem(value: '\u0000clear', child: Text('Clear recent commands')),
                               ],
                               child: Chip(

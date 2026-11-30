@@ -170,3 +170,20 @@ void carryOverFileMeta(String scope, String from, String to) {
   if (port == null || port < 1 || port > 65535) return (host: a, port: 7125, error: 'The port must be a number from 1 to 65535');
   return (host: a, port: port, error: null);
 }
+
+/// Paths with tags or a star in [scope] that aren't among [existing] files.
+Set<String> orphanFileMeta(String scope, Set<String> existing) => {
+      for (final k in settings.keysWithPrefix('tags.$scope.'))
+        if (settings.text(k).isNotEmpty && !existing.contains(k.substring('tags.$scope.'.length))) k.substring('tags.$scope.'.length),
+      for (final p in settings.favourites(scope))
+        if (!existing.contains(p)) p,
+    };
+
+/// Drops the tags and star of [paths] in [scope].
+void forgetFileMeta(String scope, Set<String> paths) {
+  for (final p in paths) {
+    settings.remove('tags.$scope.$p');
+  }
+  final fav = settings.favourites(scope);
+  if (fav.intersection(paths).isNotEmpty) settings.setStrings('fav.$scope', fav.difference(paths).toList());
+}

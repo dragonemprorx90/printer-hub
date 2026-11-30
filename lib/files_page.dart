@@ -268,6 +268,19 @@ class _FilesTabState extends State<FilesTab> {
             child: Text('${g.first.name}: ${g.map((f) => f.dir.isEmpty ? '/' : f.dir).join(', ')}',
                 style: T.caption.copyWith(color: C.muted), overflow: TextOverflow.ellipsis),
           ),
+        // Tags and stars left behind by files deleted elsewhere (web page, slicer).
+        if (orphanFileMeta(_favScope, {for (final f in all) f.path}) case final orphans when orphans.isNotEmpty)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.cleaning_services_outlined),
+            title: Text('Forget tags and stars of ${orphans.length} deleted file${orphans.length == 1 ? '' : 's'}'),
+            subtitle: const Text('Files that are no longer on the printer'),
+            onTap: () {
+              forgetFileMeta(_favScope, orphans);
+              Navigator.pop(ctx);
+              toast(context, 'Forgot ${orphans.length} deleted file${orphans.length == 1 ? '' : 's'}');
+            },
+          ),
         const SizedBox(height: 8),
         Row(children: [
           const Text('Old means older than'),
@@ -706,8 +719,26 @@ class _FilesTabState extends State<FilesTab> {
       ]),
     );
 
+    // What's narrowing the list, each with × to drop it.
+    final active = <(String, VoidCallback)>[
+      if (_query.isNotEmpty) ('"$_query"', () => setState(() {
+            _searchCtl.clear();
+            _query = '';
+          })),
+      if (_favOnly) ('Favourites', () => setState(() => _favOnly = false)),
+      if (_recentOnly) ('Printed in 30 days', () => setState(() => _recentOnly = false)),
+      if (_newOnly) ('Added in 24 hours', () => setState(() => _newOnly = false)),
+    ];
     final breadcrumb = !browsing
-        ? const SizedBox.shrink()
+        ? Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+            child: Wrap(spacing: 6, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+              for (final (label, off) in active)
+                InputChip(label: Text(label), onDeleted: off, deleteButtonTooltipMessage: 'Remove this filter', visualDensity: VisualDensity.compact),
+              Text('${files.length} file${files.length == 1 ? '' : 's'} · ${fmtBytes(totalSize(files))}',
+                  style: T.caption.copyWith(color: C.muted)),
+            ]),
+          )
         : SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -826,7 +857,18 @@ class _FilesTabState extends State<FilesTab> {
                         child: Text('${i + 1}.', style: TextStyle(color: C.muted))),
                     Padding(
                       padding: const EdgeInsets.only(right: 8),
-                      child: SizedBox(width: 32, height: 32, child: FittedBox(child: _Thumb(client: c, path: j.filename))),
+                      // Tap for a bigger picture.
+                      child: InkWell(
+                        onTap: () => showDialog<void>(
+                          context: context,
+                          builder: (ctx) => AlertDialog(
+                            title: Text(j.filename.split('/').last, overflow: TextOverflow.ellipsis),
+                            content: SizedBox(width: 300, height: 300, child: FittedBox(child: _Thumb(client: c, path: j.filename))),
+                            actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
+                          ),
+                        ),
+                        child: SizedBox(width: 32, height: 32, child: FittedBox(child: _Thumb(client: c, path: j.filename))),
+                      ),
                     ),
                     Expanded(
                         child: Text(j.filename.split('/').last,
@@ -976,6 +1018,17 @@ class _FilesTabState extends State<FilesTab> {
                       child: ListTile(
                         leading: Icon(Icons.folder_rounded, color: C.warn, size: 32),
                         title: Text(d, style: const TextStyle(fontWeight: FontWeight.w600)),
+                        // Known once the folder has been opened.
+                        subtitle: switch (c.lastDir[_path.isEmpty ? d : '$_path/$d']) {
+                          (final sub, final fs) => Text(
+                              [
+                                if (sub.isNotEmpty) '${sub.length} folder${sub.length == 1 ? '' : 's'}',
+                                '${fs.length} file${fs.length == 1 ? '' : 's'}',
+                                if (fs.isNotEmpty) fmtBytes(totalSize(fs)),
+                              ].join(' · '),
+                              style: T.caption.copyWith(color: C.muted)),
+                          null => null,
+                        },
                         trailing: IconButton(
                           tooltip: 'Folder options',
                           icon: const Icon(Icons.more_horiz_rounded),
@@ -1229,6 +1282,9 @@ class _FileSheetState extends State<_FileSheet> {
               title: Text('${p.name}${i == 0 && _idle(p) ? '  ·  suggested' : ''}'),
               subtitle: Text([
                 clientFor(p).status.online ? clientFor(p).status.state : 'offline',
+                // Busy: when it will be free.
+                if (clientFor(p).status case final st when st.online && st.state == 'printing' && st.eta != null)
+                  'free about ${fmtTime(DateTime.now().add(Duration(seconds: st.eta!.round())))}',
                 if (clientFor(p).status.buildVolume case final v?) '${v[0].round()}×${v[1].round()}×${v[2].round()} mm',
                 if ((c.status.buildVolume, clientFor(p).status.buildVolume) case (final mine?, final theirs?)
                     when !fits(mine, theirs))

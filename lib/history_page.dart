@@ -613,6 +613,30 @@ class _JobTile extends StatelessWidget {
           width: 520,
           child: SingleChildScrollView(
             child: Column(mainAxisSize: MainAxisSize.min, children: [
+              // The print at a glance.
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Wrap(spacing: 24, runSpacing: 12, children: [
+                  StatTile(label: 'Status', value: switch (job.status) {
+                    'completed' => 'Finished',
+                    'cancelled' => 'Cancelled',
+                    'in_progress' => 'Printing',
+                    final s => s.replaceAll('_', ' '),
+                  }),
+                  StatTile(label: 'Started', value: '${fmtDate(job.start)} ${fmtTime(job.start)}'),
+                  if (job.status != 'in_progress' && job.duration > 0)
+                    StatTile(label: 'Ended about', value: fmtTime(job.start.add(Duration(seconds: job.duration.round())))),
+                  StatTile(label: 'Print time', value: fmtDuration(job.duration)),
+                  if ((job.estimate ?? 0) > 0) StatTile(label: 'Slicer said', value: fmtDuration(job.estimate)),
+                  StatTile(label: 'Filament', value: fmtFilament(job.filament)),
+                  StatTile(label: 'Cost', value: money(jobCost(job))),
+                  if (job.material != null) StatTile(label: 'Material', value: job.material!),
+                  // This file's record on this printer.
+                  if (fileRecord(client.lastHistory?.$1 ?? const [], job.filename) case (final n, final ok, _) when n > 1)
+                    StatTile(label: 'This file', value: '$n prints, $ok finished'),
+                ]),
+              ),
+              const SizedBox(height: 16),
               StatefulBuilder(builder: (ctx, set) {
                 // How it came out, 1–5 (Workshop averages them).
                 final k = 'rating.${client.host}:${client.port}.${jobKey(job)}';
@@ -805,6 +829,9 @@ class _JobTile extends StatelessWidget {
             style: const TextStyle(fontWeight: FontWeight.w600)),
         subtitle: Text(
           [
+            // The print running now: live progress.
+            if (job.status == 'in_progress' && client.status.filename == job.filename && client.status.state == 'printing')
+              'printing now ${(client.status.progress * 100).round()}%',
             // "3d ago, 14:20": when in the day, too.
             DateTime.now().difference(job.start).inHours < 1 ? fmtAgo(job.start) : '${fmtAgo(job.start)}, ${fmtTime(job.start)}',
             fmtDuration(job.duration),
@@ -899,6 +926,8 @@ class _SlideshowState extends State<_Slideshow> {
   final _pics = <int, Uint8List>{};
   int _i = 0, _failed = 0;
   bool _paused = false;
+  int _speed = 1; // 0 slow, 1 normal, 2 fast
+  int _tick = 0;
   Timer? _t;
 
   /// Loaded pictures in order; one that failed is skipped, not waited for.
@@ -916,7 +945,10 @@ class _SlideshowState extends State<_Slideshow> {
       });
     }
     _t = Timer.periodic(const Duration(milliseconds: 700), (_) {
-      if (mounted && _done && !_paused && _ready.isNotEmpty) setState(() => _i = (_i + 1) % _ready.length);
+      // 700 ms ticks: slow shows each picture for 3 ticks, normal 1, fast steps 2 at a time.
+      if (!mounted || !_done || _paused || _ready.isEmpty) return;
+      if (_speed == 0 && ++_tick % 3 != 0) return;
+      setState(() => _i = (_i + (_speed == 2 ? 2 : 1)) % _ready.length);
     });
   }
 
@@ -935,6 +967,18 @@ class _SlideshowState extends State<_Slideshow> {
           title: Text('${widget.title} · ${_ready.isEmpty ? 0 : _i % _ready.length + 1}/${_ready.length}'
               '${_failed > 0 ? ' ($_failed couldn\'t load)' : ''}'),
           actions: [
+            if (_done && _ready.length > 1)
+              PopupMenuButton<int>(
+                tooltip: 'Speed',
+                icon: const Icon(Icons.speed_rounded),
+                initialValue: _speed,
+                onSelected: (v) => setState(() => _speed = v),
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 0, child: Text('Slow')),
+                  PopupMenuItem(value: 1, child: Text('Normal')),
+                  PopupMenuItem(value: 2, child: Text('Fast')),
+                ],
+              ),
             if (_done && _ready.length > 1)
               IconButton(
                 tooltip: _paused ? 'Play' : 'Pause',

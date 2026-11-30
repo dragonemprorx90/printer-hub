@@ -178,6 +178,17 @@ void main() {
     expect(busiestDay([on(1), on(2)]), isNull);
     expect(busiestDay([on(1), on(2), on(9), on(16), on(3)]), 'Tuesday');
   });
+
+  test('tags and stars of deleted files are found and forgotten', () async {
+    SharedPreferences.setMockInitialValues({'tags.s.a.gcode': 'x', 'tags.s.gone.gcode': 'y', 'tags.s.empty.gcode': '', 'fav.s': ['a.gcode', 'old.gcode']});
+    await settings.load();
+    final o = orphanFileMeta('s', {'a.gcode'});
+    expect(o, {'gone.gcode', 'old.gcode'});
+    forgetFileMeta('s', o);
+    expect(settings.has('tags.s.gone.gcode'), isFalse);
+    expect(settings.favourites('s'), {'a.gcode'});
+    expect(settings.text('tags.s.a.gcode'), 'x');
+  });
 }
 
 extension<T> on List<T> {
