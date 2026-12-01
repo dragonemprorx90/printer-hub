@@ -14,6 +14,7 @@ import 'gcode.dart';
 import 'mesh.dart';
 import 'moonraker.dart';
 import 'orca_link.dart' show orcaModel;
+import 'settings.dart';
 import 'twin_raster.dart';
 import 'ui.dart';
 
@@ -672,6 +673,16 @@ class _PrinterTwinState extends State<PrinterTwin> {
 
   String? _modelId; // the model shown ('k2plus', 'u1'), null for the plain plate
 
+  // A finished print stays on the bed until you say you've taken it off (or the
+  // next job starts). Remembered per printer, by file name.
+  String get _clearKey => 'twinBedCleared:${c.host}:${c.port}';
+  bool get _bedCleared => _file != null && settings.text(_clearKey) == _file;
+
+  void _markRemoved(bool removed) {
+    settings.setText(_clearKey, removed ? _file ?? '' : '');
+    setState(() {});
+  }
+
   Future<void> _load() async {
     final id = TwinModel.idFor(c);
     _modelId = id;
@@ -801,7 +812,12 @@ class _PrinterTwinState extends State<PrinterTwin> {
     // A finished job keeps its whole part on the bed until the next one starts.
     final done = s.state == 'complete' && _file != null && s.filename == _file;
     final g = busy || done ? _g : null;
-    final printed = done ? _printedFor(g, double.infinity, null, m.size) : _printedFor(g, z, s.fileProgress, m.size);
+    final cleared = done && _bedCleared;
+    final printed = cleared
+        ? TwinPainter._none
+        : done
+        ? _printedFor(g, double.infinity, null, m.size)
+        : _printedFor(g, z, s.fileProgress, m.size);
     final layerZ = g == null || done ? -1.0 : g.z.lastWhere((v) => v <= z + 1e-3, orElse: () => -1);
     final pose = TwinPose.of(m, pos);
     if (_follow) {
@@ -988,7 +1004,7 @@ class _PrinterTwinState extends State<PrinterTwin> {
           ),
           Positioned(
             left: 10,
-            right: 10,
+            right: done && g != null ? (cleared ? 110 : 190) : 10, // room for the bed button
             bottom: 10,
             child: Align(
               alignment: Alignment.bottomLeft,
@@ -1006,7 +1022,7 @@ class _PrinterTwinState extends State<PrinterTwin> {
                     if (s.state == 'paused') 'Paused',
                     if (penDown(s) case final down?) down ? 'Pen down' : 'Pen up',
                     if (s.state == 'error') 'Error${s.message != null ? ': ${s.message}' : ''}',
-                    if (done) 'Finished',
+                    if (done) cleared ? 'Finished · removed from the bed' : 'Finished',
                     if (busy && _g == null && _note == null) 'Loading the part…',
                     ?_note,
                   ].join('  ·  '),
@@ -1021,6 +1037,21 @@ class _PrinterTwinState extends State<PrinterTwin> {
               ),
             ),
           ),
+          if (done && g != null)
+            Positioned(
+              right: 10,
+              bottom: 10,
+              child: Container(
+                decoration: glass(),
+                // Once pressed, the same spot offers Undo (no snackbar: in the side-by-side
+                // layout every snackbar shows twice, once per pane).
+                child: TextButton.icon(
+                  onPressed: () => _markRemoved(!cleared),
+                  icon: Icon(cleared ? Icons.undo_rounded : Icons.back_hand_outlined, size: 18),
+                  label: Text(cleared ? 'Undo' : 'Removed from bed'),
+                ),
+              ),
+            ),
         ],
       ),
     );

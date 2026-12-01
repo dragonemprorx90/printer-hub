@@ -99,3 +99,5 @@ Dev only (nothing released). Each item is real, working and checked: `flutter an
 45p. The part and the next moves are hidden where a solid part is in front of them, but still show through glass.
 45q. The nozzle drop line isn't drawn over these printers any more (it showed through the covers); the toolhead shows where it is.
 45r. The camera frames the whole printer body, and a view opened before the printer reported its type switches to the right model once it does.
+45s. U1: only one toolhead on the carriage (the original model had a fixed toolhead where the carriage starts, so a second one showed in the middle); the other three stay parked at the back.
+45t. "Removed from bed": after a print finishes, one tap clears the part off the 3D bed (remembered per printer until the next job), and the same button turns into Undo.
