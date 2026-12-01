@@ -4,7 +4,6 @@ import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'camera.dart';
 import 'charts.dart';
@@ -12,6 +11,10 @@ import 'console_page.dart';
 import 'control_page.dart';
 import 'files_page.dart';
 import 'history_page.dart';
+import 'core_errors.dart';
+import 'core_help_page.dart';
+import 'core_materials.dart';
+import 'core_util.dart';
 import 'moonraker.dart';
 import 'notify.dart';
 import 'plotter_page.dart';
@@ -39,6 +42,10 @@ class PrinterPage extends StatefulWidget {
 bool plotterNow(PrinterStatus s, {required bool was}) => s.online && s.klippy == 'ready' ? s.plotter : was;
 
 class _PrinterPageState extends State<PrinterPage> {
+  /// The printer page on screen (for the keep-awake chip), and whether its
+  /// chip was switched off by hand this visit.
+  static String? open;
+  static bool awakeOff = false;
   // Opens on the tab you last used for this printer (Settings → "Open printers on").
   late int _tab = widget.tab ??
       (settings.text('openTab', 'last') == 'last'
@@ -51,10 +58,26 @@ class _PrinterPageState extends State<PrinterPage> {
   late bool _plotter = _client.status.plotter || settings.flag('plotter.${widget.printer.key}', false);
   StreamSubscription<PrinterStatus>? _kind;
 
+  // On top (not under Settings, the console or a fullscreen camera): alerts
+  // for this printer needn't pop up.
+  bool _shown() => mounted && (ModalRoute.of(context)?.isCurrent ?? true);
+
   @override
   void initState() {
     super.initState();
+    open = widget.printer.key;
+    (printerPages[widget.printer.key] ??= []).add(_shown);
+    awakeOff = false;
+    if (_tab == 4) _markHistorySeen(); // opened straight on History
     _kind = _client.stream.listen((s) {
+      // A new print in the history (e.g. one just failed): redraw the tab dot.
+      final last = _client.lastHistory?.$1.firstOrNull;
+      final key = last == null ? null : jobKey(last);
+      if (key != _lastJob) {
+        _lastJob = key;
+        if (_tab == 4) _markHistorySeen();
+        if (mounted) setState(() {});
+      }
       final now = plotterNow(s, was: _plotter);
       if (now == _plotter) return;
       settings.setFlag('plotter.${widget.printer.key}', now);
@@ -65,6 +88,9 @@ class _PrinterPageState extends State<PrinterPage> {
   @override
   void dispose() {
     _kind?.cancel();
+    Awake.release('printer.${widget.printer.key}');
+    if (open == widget.printer.key) open = null;
+    printerPages[widget.printer.key]?.remove(_shown);
     super.dispose();
   }
 
@@ -76,7 +102,27 @@ class _PrinterPageState extends State<PrinterPage> {
     (Icons.history, Icons.history, 'History'),
   ];
 
+  /// A dot on History after a print failed, until History is opened.
+  Widget _badge(int tab, Widget icon) {
+    if (tab != 4) return icon;
+    final last = _client.lastHistory?.$1.firstOrNull;
+    final unseen = last != null && endedBadly(last) && settings.text('failSeen.${widget.printer.key}') != jobKey(last);
+    return Badge(isLabelVisible: unseen, smallSize: 8, backgroundColor: C.dangerFill, child: icon);
+  }
+
+  String? _lastJob;
+
+  // Tools mounts on first visit: its panels rebuild on every status update.
+  late final _visited = <int>{_tab};
+
+  void _markHistorySeen() {
+    final last = _client.lastHistory?.$1.firstOrNull;
+    if (last != null) settings.setText('failSeen.${widget.printer.key}', jobKey(last));
+  }
+
   void _go(int i) {
+    _visited.add(i);
+    if (i == 4) _markHistorySeen();
     settings.setNumber('lastTab.${widget.printer.key}', i.toDouble());
     setState(() => _tab = i);
   }
@@ -86,7 +132,7 @@ class _PrinterPageState extends State<PrinterPage> {
     if (_plotter) return PlotterPage(printer: widget.printer, client: _client);
     final tabs = [
       OverviewTab(
-          printer: widget.printer, client: _client, onBrowseFiles: () => _go(2)),
+          printer: widget.printer, client: _client, onBrowseFiles: () => _go(2), onHistory: () => _go(4), onControl: () => _go(1)),
       ControlTab(client: _client, printer: widget.printer),
       FilesTab(client: _client, printer: widget.printer),
       ToolsTab(client: _client, printer: widget.printer),
@@ -95,14 +141,27 @@ class _PrinterPageState extends State<PrinterPage> {
     // All tabs stay mounted (they load in the background); the shown one
     // fades in and replays its content stagger.
     final body = IndexedStack(index: _tab, children: [
-      for (final (i, t) in tabs.indexed) _TabPane(active: i == _tab, child: t),
+      for (final (i, t) in tabs.indexed) _TabPane(active: i == _tab, child: i == 3 && !_visited.contains(3) ? const SizedBox.shrink() : t),
     ]);
-    // Keyboard: Ctrl+Tab / Ctrl+Shift+Tab switch tabs, Esc goes back.
+    // Keyboard: Ctrl+Tab / Ctrl+Shift+Tab switch tabs, Ctrl+1…5 jump, Esc goes back.
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.tab, control: true): () => _go((_tab + 1) % 5),
         const SingleActivator(LogicalKeyboardKey.tab, control: true, shift: true): () => _go((_tab + 4) % 5),
         const SingleActivator(LogicalKeyboardKey.escape): () => Navigator.maybePop(context),
+        const SingleActivator(LogicalKeyboardKey.slash, control: true): () => showShortcuts(context, mac: Theme.of(context).platform == TargetPlatform.macOS),
+        const SingleActivator(LogicalKeyboardKey.slash, meta: true): () => showShortcuts(context, mac: Theme.of(context).platform == TargetPlatform.macOS),
+        // Ctrl+1…5 (Cmd on a Mac) jump straight to a tab.
+        for (final (i, k) in const [
+          LogicalKeyboardKey.digit1,
+          LogicalKeyboardKey.digit2,
+          LogicalKeyboardKey.digit3,
+          LogicalKeyboardKey.digit4,
+          LogicalKeyboardKey.digit5,
+        ].indexed) ...{
+          SingleActivator(k, control: true): () => _go(i),
+          SingleActivator(k, meta: true): () => _go(i),
+        },
       },
       child: Focus(autofocus: true, child: _layout(body)),
     );
@@ -119,7 +178,17 @@ class _PrinterPageState extends State<PrinterPage> {
             builder: (_, snap) {
               final st = snap.data!;
               final busy = st.online && (st.state == 'printing' || st.state == 'paused');
-              return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              // Long-press the title to copy the printer's address.
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onLongPress: () {
+                  Clipboard.setData(ClipboardData(text: '${widget.printer.host}:${widget.printer.port}'));
+                  toast(context, 'Address copied');
+                },
+                // At least 48 px tall to press.
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Row(children: [
                   // The colour you gave this printer, so you know which one you're on.
                   Container(
@@ -137,9 +206,16 @@ class _PrinterPageState extends State<PrinterPage> {
                 Text(
                     busy
                         ? '${(st.progress * 100).round()}%${st.eta == null ? '' : ' · done ${fmtTime(DateTime.now().add(Duration(seconds: st.eta!.round())))}'}'
-                        : widget.printer.host,
+                        : !st.online
+                            ? '${widget.printer.host} · offline'
+                            // Idle: how long since the last print ended.
+                            : switch (lastPrintEnd(_client.lastHistory?.$1 ?? const [])) {
+                                final t? when DateTime.now().difference(t).inMinutes >= 5 =>
+                                  '${widget.printer.host} · idle ${fmtDuration(DateTime.now().difference(t).inSeconds)}',
+                                _ => widget.printer.host,
+                              },
                     style: T.caption.copyWith(color: C.muted, fontWeight: FontWeight.w400)),
-              ]);
+              ])));
             },
           ),
           actions: [
@@ -185,6 +261,13 @@ class _PrinterPageState extends State<PrinterPage> {
                 MaterialPageRoute(builder: (_) => ConsolePage(client: _client)),
               ),
             ),
+            // Phones: no room in the title bar (Help is also in Settings → About).
+            if (MediaQuery.sizeOf(context).width >= 600)
+              IconButton(
+                tooltip: 'Help',
+                icon: const Icon(Icons.help_outline_rounded),
+                onPressed: () => HelpPage.open(context, client: _client),
+              ),
             const SizedBox(width: 4),
             StreamBuilder<PrinterStatus>(
               stream: _client.stream,
@@ -205,10 +288,10 @@ class _PrinterPageState extends State<PrinterPage> {
                         '${_client.relayDelay == null ? '' : ' · ${_client.relayDelay!.inMilliseconds} ms'}',
                     child: Padding(
                       padding: const EdgeInsets.only(right: 8),
-                      child: Icon(Icons.public_rounded, color: C.accent, size: 20),
+                      child: Icon(Icons.public_rounded, color: C.ink(C.accent), size: 20),
                     ),
                   ),
-                StatusPill(state: s.data!.state, online: s.data!.online),
+                StatusPill(state: s.data!.state, online: s.data!.online, gaveUp: _client.connectionFailures >= 3, klippy: _client.klippy?.$1),
               ]),
             ),
             const SizedBox(width: 16),
@@ -221,9 +304,9 @@ class _PrinterPageState extends State<PrinterPage> {
                   onDestinationSelected: _go,
                   labelType: NavigationRailLabelType.all,
                   destinations: [
-                    for (final d in _dest)
+                    for (final (i, d) in _dest.indexed)
                       NavigationRailDestination(
-                        icon: Icon(d.$1),
+                        icon: _badge(i, Icon(d.$1)),
                         selectedIcon: Icon(d.$2),
                         label: Text(d.$3),
                       ),
@@ -239,9 +322,9 @@ class _PrinterPageState extends State<PrinterPage> {
                 selectedIndex: _tab,
                 onDestinationSelected: _go,
                 destinations: [
-                  for (final d in _dest)
+                  for (final (i, d) in _dest.indexed)
                     NavigationDestination(
-                      icon: Icon(d.$1),
+                      icon: _badge(i, Icon(d.$1)),
                       selectedIcon: Icon(d.$2),
                       label: d.$3,
                     ),
@@ -281,7 +364,11 @@ class _TabPaneState extends State<_TabPane> with SingleTickerProviderStateMixin 
   }
 
   @override
-  Widget build(BuildContext context) => RevealScope(
+  // A hidden tab stops its animations and skips status updates
+  // (StatusBuilder), so only the tab on screen rebuilds as the printer reports.
+  Widget build(BuildContext context) => TickerMode(
+        enabled: widget.active,
+        child: RevealScope(
         epoch: _epoch,
         child: AnimatedBuilder(
           animation: _a,
@@ -291,6 +378,7 @@ class _TabPaneState extends State<_TabPane> with SingleTickerProviderStateMixin 
           ),
           child: widget.child,
         ),
+        ),
       );
 }
 
@@ -298,8 +386,11 @@ class OverviewTab extends StatefulWidget {
   final Printer printer;
   final MoonrakerClient client;
   final VoidCallback onBrowseFiles;
+  final VoidCallback? onHistory, onControl;
   const OverviewTab({
     super.key,
+    this.onHistory,
+    this.onControl,
     required this.printer,
     required this.client,
     required this.onBrowseFiles,
@@ -348,7 +439,7 @@ class _OverviewTabState extends State<OverviewTab> {
     }
     final now = DateTime.now();
     final safe = widget.printer.name.replaceAll(RegExp(r'[^\w-]+'), '_');
-    final stamp = fmtClock(now).replaceAll(':', '');
+    final stamp = now.toIso8601String().substring(11, 19).replaceAll(':', ''); // file names: always 24 h
     var out = bytes, ext = cam.snapshotExtension;
     if (settings.flag('cam.stamp', true)) {
       final s = c.status;
@@ -376,8 +467,9 @@ class _OverviewTabState extends State<OverviewTab> {
 
   @override
   Widget build(BuildContext context) {
-    // Built outside the status stream so the video never restarts.
-    final camera = Stack(children: [
+    // Built outside the status stream so the video never restarts; its own
+    // layer, so a new frame doesn't repaint the panels around it.
+    final camera = RepaintBoundary(child: Stack(children: [
       GestureDetector(
         onDoubleTap: _fullscreen, // double-tap the picture for fullscreen
         child: PrinterCamera(key: _cam, client: c, cameraUrl: widget.printer.cameraUrl, missing: _camMissing),
@@ -385,11 +477,10 @@ class _OverviewTabState extends State<OverviewTab> {
       Positioned.fill(
         child: ValueListenableBuilder(
           valueListenable: _camMissing,
-          builder: (context, missing, _) => missing ? const SizedBox.shrink() : StreamBuilder<PrinterStatus>(
-          stream: c.stream,
-          initialData: c.status,
-          builder: (context, snap) => _CameraOverlay(
-            s: snap.data!,
+          builder: (context, missing, _) => missing ? const SizedBox.shrink() : StatusBuilder(
+          client: c,
+          builder: (context, s) => _CameraOverlay(
+            s: s,
             onFullscreen: _fullscreen,
             onSnapshot: _snapshot,
             onLight: (on) => run(context, () => c.setLed(on)),
@@ -398,24 +489,31 @@ class _OverviewTabState extends State<OverviewTab> {
           ),
         ),
       ),
-    ]);
+    ]));
     final view = _CameraOr3d(camera: camera, client: c, prefKey: 'live3d.${widget.printer.key}');
-    // Ticks every second: its own layer, so the rest of the page doesn't repaint with it.
+    // Redraws every second: on its own layer too.
     final chart = RepaintBoundary(child: _TempHistory(client: c));
-    return StreamBuilder<PrinterStatus>(
-      stream: c.stream,
-      initialData: c.status,
-      builder: (context, snap) {
-        final s = snap.data!;
+    return StatusBuilder(
+      client: c,
+      builder: (context, s) {
         final job = _JobPanel(
             name: widget.printer.name,
-            s: s, client: c, onBrowseFiles: widget.onBrowseFiles);
+            s: s, client: c, onBrowseFiles: widget.onBrowseFiles, onHistory: widget.onHistory, onControl: widget.onControl);
         final temps = _Temps(s: s, client: c);
         final cfs = Column(children: [
           _CfsPanel(boxes: s.cfs, client: c),
           if (s.dragon != null) HeaterPanel(s: s, client: c),
         ]);
-        final actions = _Actions(s: s, client: c, printer: widget.printer);
+        // The buttons change only with these; their taps read the live status.
+        final actions = _Memo(
+          (
+            s.state, s.online, s.led, s.homedAxes.isNotEmpty, s.filename, s.jobMeta['layer_height'] != null,
+            s.hotendTarget > 0 || s.bedTarget > 0 || (s.chamberHeatable && s.chamberTarget > 0),
+            c.canPauseAtLayer, settings.favourites('macros.${widget.printer.key}').join('|'),
+            C.dark, C.accent, // its colours come from the theme
+          ),
+          (_) => _Actions(s: s, client: c, printer: widget.printer),
+        );
         const gap = SizedBox(height: 16, width: 16);
         // A note you pinned to this printer (Workshop → Notes), e.g. "0.6 mm nozzle fitted".
         final pin = settings.text('pinNote.${widget.printer.key}');
@@ -423,13 +521,28 @@ class _OverviewTabState extends State<OverviewTab> {
             ? const SizedBox.shrink()
             : Padding(
                 padding: const EdgeInsets.only(bottom: 12),
-                child: Hint('📌 $pin'),
+                // Tap to change the note, long-press to copy it.
+                child: InkWell(
+                  onTap: () async {
+                    final t = await askText(context, 'Pinned note', initial: pin, hint: 'Empty removes it', action: 'Save');
+                    if (t != null && mounted) setState(() => settings.setText('pinNote.${widget.printer.key}', t));
+                  },
+                  onLongPress: () {
+                    Clipboard.setData(ClipboardData(text: pin));
+                    toast(context, 'Note copied');
+                  },
+                  child: Hint('📌 $pin'),
+                ),
               );
         return LayoutBuilder(builder: (context, box) {
           if (box.maxWidth >= 860) {
+            // Capped on very wide windows, so the camera doesn't push the job panel off screen.
             return SingleChildScrollView(
               padding: const EdgeInsets.all(16),
-              child: Row(
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 1400),
+                  child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Expanded(
@@ -443,6 +556,8 @@ class _OverviewTabState extends State<OverviewTab> {
                   ),
                 ],
               ),
+              ),
+            ),
             );
           }
           return ListView(padding: const EdgeInsets.all(16), children: staggered([
@@ -513,9 +628,32 @@ class _CameraOr3dState extends State<_CameraOr3d> {
           ),
         )
       else
-        // Its own layer: the video and its overlay repaint without the rest of the page.
-        RepaintBoundary(child: widget.camera),
+        widget.camera, // already on its own layer
     ]);
+  }
+}
+
+/// Builds its child again only when [value] changes (records compare by
+/// their fields); otherwise reuses the last one.
+class _Memo extends StatefulWidget {
+  final Object? value;
+  final WidgetBuilder builder;
+  const _Memo(this.value, this.builder);
+  @override
+  State<_Memo> createState() => _MemoState();
+}
+
+class _MemoState extends State<_Memo> {
+  Object? _value;
+  Widget? _child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (_child == null || _value != widget.value) {
+      _value = widget.value;
+      _child = widget.builder(context);
+    }
+    return _child!;
   }
 }
 
@@ -626,9 +764,10 @@ class _JobPanel extends StatelessWidget {
   final PrinterStatus s;
   final MoonrakerClient client;
   final VoidCallback onBrowseFiles;
+  final VoidCallback? onHistory, onControl;
   final String name;
   const _JobPanel(
-      {required this.s, required this.client, required this.onBrowseFiles, required this.name});
+      {required this.s, required this.client, required this.onBrowseFiles, required this.name, this.onHistory, this.onControl});
 
   /// Filament (at this job's material price) plus electricity.
   double _cost(double grams, double secs) =>
@@ -692,27 +831,53 @@ class _JobPanel extends StatelessWidget {
             const SizedBox(width: 14),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(s.online ? 'Ready to print' : 'Connecting to printer…',
+                Text(s.online ? 'Ready to print' : client.klippy != null ? klippyLabel(client.klippy!.$1) : 'Connecting to printer…',
                     style: const TextStyle(
                         fontSize: 16, fontWeight: FontWeight.w700)),
                 Text(
                   s.online
                       ? (s.message ?? 'Pick a file to start a print')
-                      : (client.linkError ??
-                          'Check the printer is on and on the same network'),
+                      : '${client.lastSeen == null ? '' : 'Last seen ${fmtAgo(client.lastSeen!)}. '}'
+                          '${client.offlineReason ?? (client.relay == null && client.connectionFailures >= 3 ? 'Check the printer is on and on the same network. Away from home? Edit the printer on the home screen and add its remote access code.' : 'Check the printer is on and on the same network')}',
                   style: TextStyle(color: C.muted, fontSize: 13),
                 ),
+                // A Klipper error or a failed connection: say what it means and what to do.
+                if ((s.online ? (s.message ?? '') : (client.offlineReason ?? '')) case final raw
+                    when explainError(raw) != null)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      style: TextButton.styleFrom(padding: EdgeInsets.zero, visualDensity: VisualDensity.compact),
+                      onPressed: () => showKlipperHint(context, explainError(raw)!, raw),
+                      icon: const Icon(Icons.lightbulb_outline_rounded, size: 16),
+                      label: const Text('What does this mean?'),
+                    ),
+                  ),
                 if (s.online)
                   if (client.lastHistory?.$1 case final jobs? when jobs.isNotEmpty)
-                    Text(
-                      'Last print: ${jobs.first.filename.split('/').last} · ${jobs.first.status}'
-                      '${lastPrintEnd(jobs) == null ? '' : ' · idle for ${fmtDuration(DateTime.now().difference(lastPrintEnd(jobs)!).inSeconds)}'}',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: T.caption.copyWith(color: C.muted),
+                    // Tap for the History tab.
+                    InkWell(
+                      onTap: onHistory,
+                      child: Text(
+                        'Last print: ${jobs.first.filename.split('/').last} · ${jobs.first.status}'
+                        '${lastPrintEnd(jobs) == null ? '' : ' · idle for ${fmtDuration(DateTime.now().difference(lastPrintEnd(jobs)!).inSeconds)}'}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: T.caption.copyWith(color: C.muted, decoration: onHistory == null ? null : TextDecoration.underline),
+                      ),
                     ),
               ]),
             ),
+            // Offline: try now instead of waiting for the next automatic attempt.
+            if (!s.online)
+              FilledButton.tonalIcon(
+                onPressed: () {
+                  client.reconnect();
+                  toast(context, 'Trying to reach the printer…');
+                },
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text('Retry now'),
+              ),
             if (s.online)
               FilledButton.tonalIcon(
                 onPressed: onBrowseFiles,
@@ -751,8 +916,15 @@ class _JobPanel extends StatelessWidget {
           );
           final head = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             // Let long names wrap at _ - . rather than mid-word.
-            Text(s.filename!.replaceAllMapped(RegExp(r'[_.\-]'), (m) => '${m[0]}\u200B'),
-                maxLines: 2, overflow: TextOverflow.ellipsis, style: T.title.copyWith(fontSize: 16)),
+            // Long-press to copy the file name.
+            GestureDetector(
+              onLongPress: () {
+                Clipboard.setData(ClipboardData(text: s.filename!.split('/').last));
+                toast(context, 'File name copied');
+              },
+              child: Text(s.filename!.replaceAllMapped(RegExp(r'[_.\-]'), (m) => '${m[0]}\u200B'),
+                  maxLines: 2, overflow: TextOverflow.ellipsis, style: T.title.copyWith(fontSize: 16)),
+            ),
             if (active && eta != null) ...[
               const SizedBox(height: 4),
               Text('${fmtDuration(eta)} left · done ${fmtTime(DateTime.now().add(Duration(seconds: eta.round())))}',
@@ -775,27 +947,38 @@ class _JobPanel extends StatelessWidget {
                       : fmtTime(DateTime.now().add(Duration(seconds: eta.round()))),
                 ),
                 StatTile(label: 'Layer', value: layers),
-                StatTile(label: 'Filament', value: '${fmtFilament(s.filamentUsed)} · ${gramsFromMm(s.filamentUsed).round()} g'),
+                if (active && s.currentLayer != null && (s.totalLayers ?? 0) > 0)
+                  StatTile(label: 'Layers done', value: '${(s.currentLayer! * 100 / s.totalLayers!).clamp(0, 100).round()}%'),
+                if (active && s.currentLayer != null && (s.totalLayers ?? 0) > s.currentLayer!)
+                  StatTile(label: 'Layers left', value: '${s.totalLayers! - s.currentLayer!}'),
+                // What the file still needs, from the slicer's total.
+                if (active && s.jobMeta['filament_total'] is num && (s.jobMeta['filament_total'] as num) > s.filamentUsed)
+                  StatTile(label: 'Filament to go', value: fmtFilament((s.jobMeta['filament_total'] as num) - s.filamentUsed)),
+                StatTile(label: 'Filament', value: '${fmtFilament(s.filamentUsed)} · ${gramsUsed(s.filamentUsed).round()} g'),
                 if (paceVsSlicer(s.printDuration, s.fileProgress, (s.jobMeta['estimated_time'] as num?)?.toDouble())
                     case final p? when active)
                   StatTile(label: 'Vs slicer', value: paceText(p)),
                 if (active)
                   StatTile(
                       label: 'Cost so far',
-                      value: '${settings.text('currency', r'$')}${_cost(gramsFromMm(s.filamentUsed), s.printDuration).toStringAsFixed(2)}'
-                          '${s.jobMeta['filament_weight_total'] is num && s.jobMeta['estimated_time'] is num ? ' of ${_cost((s.jobMeta['filament_weight_total'] as num).toDouble(), (s.jobMeta['estimated_time'] as num).toDouble()).toStringAsFixed(2)}' : ''}'),
+                      value: '${settings.text('currency', r'$')}${_cost(gramsUsed(s.filamentUsed), s.printDuration).toStringAsFixed(2)}'
+                          '${s.jobMeta['filament_weight_total'] is num && s.jobMeta['estimated_time'] is num ? ' of ${settings.text('currency', r'$')}${_cost((s.jobMeta['filament_weight_total'] as num).toDouble(), (s.jobMeta['estimated_time'] as num).toDouble()).toStringAsFixed(2)}' : ''}'),
                 if (s.fans.where((f) => f.label.startsWith('Part')).firstOrNull case final f? when active)
                   StatTile(label: 'Part fan', value: '${(f.value * 100).round()}%'),
                 if (active && s.liveSpeed != null)
                   StatTile(label: 'Speed now', value: '${s.liveSpeed!.round()} mm/s'),
-                if (active && (s.liveFlow ?? 0) > 0.1)
-                  StatTile(label: 'Flow now', value: '${s.liveFlow!.toStringAsFixed(1)} mm³/s'),
+                if (s.flowFor(settings.number('filamentDiameter', 1.75)) case final flow? when active && flow > 0.1)
+                  StatTile(label: 'Flow now', value: '${flow.toStringAsFixed(1)} mm³/s'),
                 if (active && s.position.length > 2)
                   StatTile(label: 'Height', value: '${s.position[2].toStringAsFixed(2)} mm'),
                 if (active && (s.currentLayer ?? 0) > 1)
                   StatTile(label: 'Per layer', value: fmtDuration(s.printDuration / s.currentLayer!)),
                 if (active && ((s.speedFactor - 1).abs() > 0.01 || (s.flowFactor - 1).abs() > 0.01))
-                  StatTile(label: 'Speed / flow', value: '${(s.speedFactor * 100).round()}% / ${(s.flowFactor * 100).round()}%'),
+                  // Tap to change them on the Control tab.
+                  InkWell(
+                    onTap: onControl,
+                    child: StatTile(label: 'Speed / flow', value: '${(s.speedFactor * 100).round()}% / ${(s.flowFactor * 100).round()}%'),
+                  ),
               ]),
               if (active && (s.etaFactor - 1).abs() > 0.03 && (s.jobMeta['estimated_time'] as num? ?? 0) > 0)
                 Padding(
@@ -824,11 +1007,15 @@ class _JobPanel extends StatelessWidget {
                     label: const Text('Note'),
                     onPressed: () async {
                       // Saved on this print's History entry (Workshop → Notes).
-                      final job = client.lastHistory?.$1.where((j) => j.status == 'in_progress').firstOrNull;
-                      if (job == null) return toast(context, 'Open History once so the app knows this print', error: true);
+                      final job = await currentJob(client);
+                      if (!context.mounted) return;
+                      if (job == null) return toast(context, 'This print isn\'t in the printer\'s history yet. Try again in a moment.', error: true);
                       final key = 'jobNote.${client.host}:${client.port}.${jobKey(job)}';
                       final t = await askText(context, 'Note on this print', initial: settings.text(key), action: 'Save');
-                      if (t != null) settings.setText(key, t);
+                      if (t != null) {
+                        settings.setText(key, t);
+                        if (context.mounted) toast(context, t.isEmpty ? 'Note removed' : 'Note saved');
+                      }
                     },
                   ),
                   ActionChip(
@@ -840,20 +1027,66 @@ class _JobPanel extends StatelessWidget {
                     },
                   ),
                   _AwakeChip(),
-                  ActionChip(
-                    avatar: const Icon(Icons.alarm_add_rounded, size: 16),
-                    label: const Text('Remind me'),
-                    onPressed: () async {
-                      final m = await askNumber(context, 'Remind me to check it in', presets: const [10, 30, 60, 120], unit: ' min');
-                      if (m == null || m <= 0 || !context.mounted) return;
-                      // While the app is open or in the background.
-                      Timer(Duration(minutes: m), () {
-                        final st = client.status;
-                        notify('$name: time to check', '${(st.progress * 100).round()}% done · ${st.state}', printerKey: '${client.host}:${client.port}');
-                      });
-                      toast(context, 'Reminder in $m min');
-                    },
-                  ),
+                  // One-off: an alert when the print reaches a percentage.
+                  if (s.progress < 0.99)
+                  StatefulBuilder(builder: (context, set) {
+                    final key = '${client.host}:${client.port}';
+                    final at = ProgressAlerts.at(key);
+                    if (at != null) {
+                      return InputChip(
+                        avatar: const Icon(Icons.notifications_active_outlined, size: 16),
+                        label: Text('Alert at $at%'),
+                        onDeleted: () => set(() => ProgressAlerts.cancel(key)),
+                        deleteButtonTooltipMessage: 'Cancel the alert',
+                      );
+                    }
+                    return ActionChip(
+                      avatar: const Icon(Icons.percent_rounded, size: 16),
+                      label: const Text('Tell me at…'),
+                      tooltip: 'An alert when the print reaches a percentage',
+                      onPressed: () async {
+                        final now = (client.status.progress * 100).floor();
+                        final p = await askNumber(context, 'Tell me when it reaches',
+                            presets: [for (final x in const [50, 75, 90, 95]) if (x > now) x], unit: '%', min: now + 1, max: 99);
+                        if (p == null || !context.mounted) return;
+                        ProgressAlerts.set(key, client, p, (st, ended) {
+                          notify(ended ? '$name: print ended before $p%' : '$name: $p% done',
+                              ended ? 'It ${st.state == 'complete' ? 'finished' : 'stopped'}.' : (st.filename ?? '').split('/').last,
+                              printerKey: key);
+                        });
+                        set(() {});
+                      },
+                    );
+                  }),
+                  StatefulBuilder(builder: (context, set) {
+                    final key = '${client.host}:${client.port}';
+                    final at = Reminders.at(key);
+                    if (at != null) {
+                      return InputChip(
+                        avatar: const Icon(Icons.alarm_on_rounded, size: 16),
+                        label: Text('Reminder ${fmtTime(at)}'),
+                        tooltip: 'Tap × to cancel the reminder',
+                        onDeleted: () => set(() => Reminders.cancel(key)),
+                        deleteButtonTooltipMessage: 'Cancel the reminder',
+                      );
+                    }
+                    return ActionChip(
+                      avatar: const Icon(Icons.alarm_add_rounded, size: 16),
+                      label: const Text('Remind me'),
+                      onPressed: () async {
+                        final m = await askNumber(context, 'Remind me to check it in',
+                            presets: const [10, 30, 60, 120], unit: ' min', min: 1, max: 24 * 60);
+                        if (m == null || m <= 0 || !context.mounted) return;
+                        // While the app is open or in the background; one per printer.
+                        Reminders.set(key, Duration(minutes: m), () {
+                          final st = client.status;
+                          notify('$name: time to check', '${(st.progress * 100).round()}% done · ${st.state}', printerKey: key);
+                        });
+                        set(() {});
+                        toast(context, 'Reminder at ${fmtTime(Reminders.at(key)!)}');
+                      },
+                    );
+                  }),
                 ]),
               ],
           ];
@@ -868,11 +1101,17 @@ class _JobPanel extends StatelessWidget {
                   ...rest,
                 ]);
         }),
+        // The first layer decides most prints: a nudge to look now.
+        if (s.state == 'printing' && s.currentLayer == 1)
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: Hint('First layer: check the lines touch without being scraped. Control → Fine tuning babysteps the height.'),
+          ),
         if (active && s.failureWatch != null) _FailureWatch(watch: s.failureWatch!, client: client),
         _QueueHint(client: client, printing: active),
         // Just finished: rate it here (also in History).
         if (s.state == 'complete')
-          if (client.lastHistory?.$1.firstOrNull case final j? when j.filename == s.filename)
+          if (matchFinished(client.lastHistory?.$1 ?? const [], s.filename, printStartedAround(s)) case final j?)
             StatefulBuilder(builder: (context, set) {
               final k = 'rating.${client.host}:${client.port}.${jobKey(j)}';
               final r = settings.number(k, 0).round();
@@ -939,8 +1178,9 @@ class _FailureWatchState extends State<_FailureWatch> {
               ? null
               : (v) async {
                   setState(() => _pause = v);
-                  await run(context, () => widget.client.dbSet('failure', {'pause': v}),
+                  final ok = await run(context, () => widget.client.dbSet('failure', {'pause': v}),
                       done: v ? 'Will pause on a failure' : 'Alert only');
+                  if (!ok && mounted) setState(() => _pause = !v); // show what the printer really has
                 },
         ),
       ]),
@@ -953,6 +1193,8 @@ class _ObjectsSheet extends StatelessWidget {
   const _ObjectsSheet({required this.client});
 
   Future<void> _skip(BuildContext context, PrintObject o) async {
+    // Already skipped (e.g. tapped on the map): nothing to ask.
+    if (client.status.excludedObjects.contains(o.name)) return toast(context, '${o.name} is already skipped');
     if (await confirm(context, 'Skip ${o.name}?',
             message:
                 'The printer stops printing this object for the rest of the job. This cannot be undone.',
@@ -979,6 +1221,12 @@ class _ObjectsSheet extends StatelessWidget {
                 const SizedBox(height: 4),
                 Text('Tap an object to stop printing it (for example a part that came loose).',
                     style: TextStyle(color: C.muted)),
+                const SizedBox(height: 4),
+                Text(
+                    '${s.objects.length - s.excludedObjects.length} printing'
+                    '${s.excludedObjects.isEmpty ? '' : ' · ${s.excludedObjects.length} skipped'}'
+                    '${s.currentObject == null ? '' : ' · now: ${s.currentObject}'}',
+                    style: T.caption.copyWith(color: C.muted)),
                 const SizedBox(height: 16),
                 ConstrainedBox(
                   constraints: const BoxConstraints(maxHeight: 360),
@@ -1004,6 +1252,7 @@ class _ObjectsSheet extends StatelessWidget {
                       color: s.excludedObjects.contains(o.name) ? C.muted : C.accent,
                     ),
                     title: Text(o.name, overflow: TextOverflow.ellipsis),
+                    subtitle: o.name == s.currentObject ? Text('Printing now', style: T.caption.copyWith(color: C.ink(C.accent))) : null,
                     trailing: s.excludedObjects.contains(o.name)
                         ? Text('Skipped', style: TextStyle(color: C.muted))
                         : TextButton(
@@ -1025,7 +1274,7 @@ class _Temps extends StatelessWidget {
   Future<void> _set(BuildContext context, String label, String presetKey,
       Future<void> Function(int) setter) async {
     final v = await askNumber(context, 'Set $label temperature',
-        presets: settings.presets(presetKey));
+        presets: settings.presets(presetKey), max: AppSettings.presetMax(presetKey));
     if (v != null && context.mounted) await run(context, () => setter(v));
   }
 
@@ -1086,6 +1335,35 @@ class _Temps extends StatelessWidget {
         Wrap(spacing: gap, runSpacing: gap, children: [
           for (final g in gauges) SizedBox(width: w, child: g),
         ]),
+        // Read-only: other temperature sensors and filament run-out sensors.
+        if (s.otherTemps.isNotEmpty || s.filamentSensors.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Wrap(spacing: 14, runSpacing: 6, children: [
+              for (final (name, t, target) in s.otherTemps)
+                Text('$name ${Units.deg(t, unit: true)}${target != null && target > 0 ? ' → ${Units.deg(target, unit: true)}' : ''}',
+                    style: T.small.copyWith(color: C.muted)),
+              for (final (name, has, on) in s.filamentSensors)
+                Row(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(!on ? Icons.sensors_off_rounded : has ? Icons.check_circle_outline_rounded : Icons.warning_amber_rounded,
+                      size: 14, color: !on ? C.muted : has ? C.ink(C.accent) : C.ink(C.warn)),
+                  const SizedBox(width: 4),
+                  Text('${name.replaceAll('_', ' ')}: ${!on ? 'sensor off' : has ? 'filament in' : 'no filament'}',
+                      style: T.small.copyWith(color: !on || has ? C.muted : C.ink(C.warn))),
+                ]),
+            ]),
+          ),
+        // Printing: the nozzle far outside the material guide's range for the file's filament.
+        if (busy && s.hotendTarget > 0)
+          if (materialFor('${s.jobMeta['filament_type'] ?? ''}'.split(';').first) case final m?
+              when s.hotendTarget < m.nozzleMin - 10 || s.hotendTarget > m.nozzleMax + 10)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Hint(
+                  'The nozzle is set to ${Units.deg(s.hotendTarget, unit: true)}; ${m.name} usually prints at '
+                  '${Units.deg(m.nozzleMin)}–${Units.deg(m.nozzleMax, unit: true)}.',
+                  color: C.ink(C.warn)),
+            ),
         if (!busy && s.online) ...[
           const SizedBox(height: 10),
           Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
@@ -1093,7 +1371,7 @@ class _Temps extends StatelessWidget {
             for (final (m, n, b, ch) in preheatPresets)
               ActionChip(
                 label: Text(m),
-                tooltip: 'Nozzle $n°, bed $b°${ch > 0 && s.chamberHeatable ? ', chamber $ch°' : ''}',
+                tooltip: 'Nozzle ${Units.deg(n, unit: true)}, bed ${Units.deg(b, unit: true)}${ch > 0 && s.chamberHeatable ? ', chamber ${Units.deg(ch, unit: true)}' : ''}',
                 onPressed: () async {
                   if (!await confirm(context, 'Preheat for $m?',
                           message: 'Nozzle ${Units.deg(n, unit: true)}, bed ${Units.deg(b, unit: true)}'
@@ -1183,16 +1461,32 @@ class _TempHistoryState extends State<_TempHistory> {
       _add(_chamberKey, s.chamber);
       _add('$_chamberKey#target', s.chamberTarget);
     }
-    if (mounted) setState(() {});
+    // Samples keep coming in, but only a visible chart repaints (the page's
+    // other tabs stay mounted behind this one).
+    if (mounted && TickerMode.getValuesNotifier(context).value.enabled) setState(() {});
   }
 
   @override
   Widget build(BuildContext context) {
+    // How much to show: the last 2, 5 or 10 minutes (samples are kept for 10).
+    final mins = const [2, 5, 10].contains(settings.number('chartMins', 10).round()) ? settings.number('chartMins', 10).round() : 10;
+    List<double>? tail(List<double>? l) => l == null || l.length <= mins * 60 ? l : l.sublist(l.length - mins * 60);
     Series series(String label, Color color, String key) =>
-        Series(label, color, _data[key] ?? const [], _data['$key#target']);
+        Series(label, color, tail(_data[key]) ?? const [], tail(_data['$key#target']));
     return Panel(
-      title: 'Temperatures · last 10 min',
+      title: 'Temperatures · last $mins min',
       icon: Icons.show_chart_rounded,
+      trailing: PopupMenuButton<int>(
+        tooltip: 'How much to show',
+        icon: const Icon(Icons.schedule_rounded, size: 20),
+        initialValue: mins,
+        onSelected: (v) => setState(() => settings.setNumber('chartMins', v.toDouble())),
+        itemBuilder: (_) => const [
+          PopupMenuItem(value: 2, child: Text('Last 2 minutes')),
+          PopupMenuItem(value: 5, child: Text('Last 5 minutes')),
+          PopupMenuItem(value: 10, child: Text('Last 10 minutes')),
+        ],
+      ),
       child: !_loaded
           ? const SizedBox(
               height: 170, child: Center(child: CircularProgressIndicator()))
@@ -1226,7 +1520,7 @@ class _CfsPanel extends StatelessWidget {
               case final left when left.isNotEmpty)
             Align(
               alignment: Alignment.centerLeft,
-              child: Text('Loaded: ${left.length} spools, ${left.fold(0.0, (a, b) => a + b).round()} left in all',
+              child: Text('Loaded: ${left.length} spool${left.length == 1 ? '' : 's'}, ${left.fold(0.0, (a, b) => a + b).round()} left in all',
                   style: T.caption.copyWith(color: C.muted)),
             ),
           for (final b in boxes)
@@ -1252,7 +1546,7 @@ class _CfsPanel extends StatelessWidget {
                 const Spacer(),
                 Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
                   if (b.temperature != null)
-                    Text('${b.temperature!.toStringAsFixed(0)}°C',
+                    Text(Units.deg(b.temperature!, unit: true),
                         style: TextStyle(fontSize: 12, color: C.muted)),
                   if (b.humidity != null) ...[
                     Builder(builder: (_) {
@@ -1388,8 +1682,9 @@ class _Actions extends StatelessWidget {
               onPressed: () async {
                 final now = s.currentLayer ?? 0;
                 final l = await askNumber(context, 'Pause at layer',
-                    presets: [0, now + 1, now + 5, now + 10], unit: '');
+                    presets: [0, now + 1, now + 5, now + 10], unit: '', hint: 'Now on layer $now${(s.totalLayers ?? 0) > 0 ? ' of ${s.totalLayers}' : ''}. 0 turns it off.');
                 if (l == null || !context.mounted) return;
+                if (pauseLayerError(l, now, s.totalLayers) case final e?) return toast(context, e, error: true);
                 await run(context, () => client.pauseAtLayer(l == 0 ? null : l),
                     done: l == 0 ? 'Layer pause off' : 'Pauses at layer $l');
               },
@@ -1404,6 +1699,9 @@ class _Actions extends StatelessWidget {
                 final l = layerForHeight(mm.toDouble(),
                     layer: (s.jobMeta['layer_height'] as num).toDouble(),
                     first: (s.jobMeta['first_layer_height'] as num?)?.toDouble());
+                if (pauseLayerError(l, s.currentLayer ?? 0, s.totalLayers) case final e?) {
+                  return toast(context, '$mm mm: $e', error: true);
+                }
                 await run(context, () => client.pauseAtLayer(l), done: 'Pauses at $mm mm (layer $l)');
               },
               icon: const Icon(Icons.height_rounded),
@@ -1413,11 +1711,7 @@ class _Actions extends StatelessWidget {
             FilledButton.tonalIcon(
               onPressed: () async {
                 final f = s.filename!;
-                if (await confirm(context, 'Print ${f.split('/').last} again?',
-                        message: 'Make sure the plate is clear first.', action: 'Print') &&
-                    context.mounted &&
-                    await preflight(context) &&
-                    context.mounted) {
+                if (await confirmPrint(context, client, f, title: 'Print ${f.split('/').last} again?') && context.mounted) {
                   run(context, () => client.startPrint(f), done: 'Print started');
                 }
               },
@@ -1442,15 +1736,16 @@ class _Actions extends StatelessWidget {
               onPressed: () async {
                 if (await confirm(context, 'Cancel this print?',
                         message: 'This cannot be undone. ${fmtDuration(s.printDuration)} of printing and '
-                            '${gramsFromMm(s.filamentUsed).round()} g of filament so far will be lost.',
+                            '${gramsUsed(s.filamentUsed).round()} g of filament so far will be lost.',
                         action: 'Cancel print',
                         danger: true) &&
                     context.mounted &&
                     await confirmAway(context, client.viaRelay, 'cancel the print') &&
                     context.mounted) {
-                  final job = client.lastHistory?.$1.where((j) => j.status == 'in_progress').firstOrNull;
-                  await run(context, client.cancel);
-                  if (job == null || !context.mounted) return;
+                  final job = await currentJob(client);
+                  if (!context.mounted) return;
+                  final ok = await run(context, client.cancel);
+                  if (!ok || job == null || !context.mounted) return;
                   // Optional: why, for Workshop → Why prints failed.
                   final why = await showModalBottomSheet<String>(
                     context: context,
@@ -1469,6 +1764,25 @@ class _Actions extends StatelessWidget {
               },
               icon: const Icon(Icons.stop_rounded),
               label: const Text('Cancel'),
+            ),
+          if (s.led != null)
+            OutlinedButton.icon(
+              onPressed: () => run(context, () => client.setLed(!s.led!)),
+              icon: Icon(s.led! ? Icons.lightbulb_rounded : Icons.lightbulb_outline_rounded),
+              label: Text(s.led! ? 'Light off' : 'Light on'),
+            ),
+          // Idle with the motors holding: let the axes move by hand.
+          if (!busy && s.online && s.homedAxes.isNotEmpty)
+            OutlinedButton.icon(
+              onPressed: () async {
+                if (await confirm(context, 'Turn the motors off?',
+                        message: 'The axes can then be moved by hand, and need homing before the next move.', action: 'Motors off') &&
+                    context.mounted) {
+                  run(context, client.motorsOff, done: 'Motors off');
+                }
+              },
+              icon: const Icon(Icons.power_off_outlined),
+              label: const Text('Motors off'),
             ),
           if (!busy && (s.hotendTarget > 0 || s.bedTarget > 0 || (s.chamberHeatable && s.chamberTarget > 0)))
             OutlinedButton.icon(
@@ -1543,29 +1857,26 @@ class _AwakeChip extends StatefulWidget {
 }
 
 class _AwakeChipState extends State<_AwakeChip> {
-  // Settings → Appearance can turn it on for every print you open.
-  bool _on = settings.flag('awakePrinting', false);
+  // Held under the printer page's name, so rotating the screen (which
+  // rebuilds this chip elsewhere) keeps it on; the page lets go on close.
+  String get _who => 'printer.${_PrinterPageState.open ?? ''}';
 
   @override
   void initState() {
     super.initState();
-    if (_on) WakelockPlus.enable();
-  }
-
-  @override
-  void dispose() {
-    if (_on) WakelockPlus.disable();
-    super.dispose();
+    // Settings → Appearance can turn it on for every print you open.
+    if (settings.flag('awakePrinting', false) && !_PrinterPageState.awakeOff) Awake.hold(_who);
   }
 
   @override
   Widget build(BuildContext context) => FilterChip(
-        avatar: Icon(_on ? Icons.light_mode_rounded : Icons.light_mode_outlined, size: 16),
+        avatar: Icon(Awake.holds(_who) ? Icons.light_mode_rounded : Icons.light_mode_outlined, size: 16),
         label: const Text('Keep screen on'),
-        selected: _on,
+        tooltip: 'Stop the screen dimming while this printer is open',
+        selected: Awake.holds(_who),
         onSelected: (v) {
-          setState(() => _on = v);
-          v ? WakelockPlus.enable() : WakelockPlus.disable();
+          _PrinterPageState.awakeOff = !v;
+          setState(() => Awake.set(_who, v));
         },
       );
 }
@@ -1608,7 +1919,7 @@ class _QueueHintState extends State<_QueueHint> {
                       return;
                     }
                     await run(context, widget.client.startQueue, done: 'Queue started');
-                    setState(() => _q = widget.client.queue().catchError((_) => (<QueuedJob>[], '')));
+                    if (mounted) setState(() => _q = widget.client.queue().catchError((_) => (<QueuedJob>[], '')));
                   },
                   child: const Text('Start'),
                 ),

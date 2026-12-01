@@ -4,11 +4,17 @@ import 'dart:math' as math;
 
 import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/material.dart';
+
+import 'moonraker.dart' show hideSecrets;
 import 'package:flutter/services.dart';
 
 class Palette {
   final Color bg, surface, surfaceHi, border, text, muted;
+
+  /// Dark palettes (kept through [Contrast.contrast], which builds a new one).
+  final bool isDark;
   const Palette({
+    this.isDark = false,
     required this.bg,
     required this.surface,
     required this.surfaceHi,
@@ -18,6 +24,7 @@ class Palette {
   });
 
   static const dark = Palette(
+    isDark: true,
     bg: Color(0xFF0B0D11),
     surface: Color(0xFF13161C),
     surfaceHi: Color(0xFF1C2129),
@@ -38,6 +45,7 @@ class Palette {
 extension Contrast on Palette {
   /// Higher-contrast variant: brighter secondary text and borders.
   Palette contrast() => Palette(
+        isDark: isDark,
         bg: bg,
         surface: surface,
         surfaceHi: surfaceHi,
@@ -55,12 +63,13 @@ void keepOnTop(bool on) {
 
 /// Display units, set from Settings at the app root.
 class Units {
-  static bool fahrenheit = false, twelveHour = false, grams = false;
+  static bool fahrenheit = false, twelveHour = false, grams = false, tenths = false;
 
   /// "215°" or "419°" (Fahrenheit when set); [unit] adds the C/F letter.
   static String deg(num c, {bool unit = false}) {
     final v = fahrenheit ? c * 9 / 5 + 32 : c;
-    return '${v.toStringAsFixed(0)}°${unit ? (fahrenheit ? 'F' : 'C') : ''}';
+    // Settings → Appearance → "Tenths of a degree".
+    return '${v.toStringAsFixed(tenths ? 1 : 0)}°${unit ? (fahrenheit ? 'F' : 'C') : ''}';
   }
 }
 
@@ -79,7 +88,7 @@ class C {
   static Palette _p = Palette.dark;
   static Color _accent = accents['Mint']!;
 
-  static bool get dark => identical(_p, Palette.dark);
+  static bool get dark => _p.isDark;
   static Color get bg => _p.bg;
   static Color get surface => _p.surface;
   static Color get surfaceHi => _p.surfaceHi;
@@ -168,9 +177,16 @@ class _RevealState extends State<Reveal> with SingleTickerProviderStateMixin {
     super.didChangeDependencies();
     final e = RevealScope.of(context);
     if (e == _epoch) return;
+    final first = _epoch == null;
     _epoch = e;
     _t?.cancel();
-    if (M.reduced(context)) {
+    // Rows built because the list was scrolled show at once: only what's on
+    // screen when it opens comes in one after another.
+    // (Vertical lists only, and only a row's first build: switching back to
+    // a tab replays its entrance even when it's scrolled.)
+    final pos = Scrollable.maybeOf(context)?.position;
+    final scrolled = first && pos != null && pos.axis == Axis.vertical && pos.hasPixels && pos.pixels > 0;
+    if (M.reduced(context) || scrolled) {
       _c.value = 1;
       return;
     }
@@ -395,8 +411,9 @@ class Panel extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (title != null) ...[
-            SizedBox(
-              height: 32,
+            // At least 32 tall; a header button keeps a full 48 px tap target.
+            ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 32),
               child: Row(children: [
                 if (icon != null) ...[
                   Icon(icon, size: 16, color: C.muted),
@@ -410,8 +427,9 @@ class Panel extends StatelessWidget {
                   ),
                 ),
                 if (trailing != null)
+                  // Full-size tap target (48 px), so the header grows to fit it.
                   Theme(
-                    data: Theme.of(context).copyWith(visualDensity: VisualDensity.compact),
+                    data: Theme.of(context).copyWith(materialTapTargetSize: MaterialTapTargetSize.padded),
                     child: trailing!,
                   ),
               ]),
@@ -443,7 +461,10 @@ class _TileState extends State<Tile> {
   bool _down = false;
 
   @override
-  Widget build(BuildContext context) => AnimatedScale(
+  // Selected shows as a tint; screen readers hear it too.
+  Widget build(BuildContext context) => Semantics(
+        selected: widget.selected,
+        child: AnimatedScale(
         scale: _down && !M.reduced(context) ? 0.98 : 1,
         duration: M.fast,
         curve: M.curve,
@@ -462,11 +483,14 @@ class _TileState extends State<Tile> {
             child: InkWell(
               onTap: widget.onTap,
               onLongPress: widget.onLongPress,
+              // Desktop: right-click does what a long-press does.
+              onSecondaryTap: widget.onLongPress,
               onHighlightChanged: (v) => setState(() => _down = v),
               child: widget.child,
             ),
           ),
         ),
+      ),
       );
 }
 
@@ -646,8 +670,20 @@ class ProgressRing extends StatelessWidget {
       ));
 }
 
-(Color, String) statusStyle(String state, bool online) {
-  if (!online) return (C.muted, 'Connecting');
+/// [gaveUp]: several connection attempts failed, so say "Offline" rather
+/// than "Connecting" forever.
+(Color, String) statusStyle(String state, bool online, {bool gaveUp = false, String? klippy}) {
+  // Moonraker answers but Klipper doesn't: not a network problem.
+  if (!online && klippy != null) {
+    return switch (klippy) {
+      'shutdown' => (C.ink(C.danger), 'Shut down'),
+      'error' => (C.ink(C.danger), 'Klipper error'),
+      'startup' => (C.ink(C.warn), 'Starting'),
+      'disconnected' => (C.ink(C.warn), 'Klipper off'),
+      _ => (C.ink(C.warn), 'Not ready'),
+    };
+  }
+  if (!online) return (C.muted, gaveUp ? 'Offline' : 'Connecting');
   return switch (state) {
     'printing' => (C.ink(C.accent), 'Printing'),
     'paused' => (C.ink(C.warn), 'Paused'),
@@ -664,11 +700,17 @@ class StatusPill extends StatelessWidget {
 
   /// Dot and coloured label only, for use inside a line of text.
   final bool dense;
-  const StatusPill({super.key, required this.state, required this.online, this.dense = false});
+
+  /// Shows "Offline" instead of "Connecting" (several attempts failed).
+  final bool gaveUp;
+
+  /// Klipper's state when Moonraker answers but Klipper isn't ready.
+  final String? klippy;
+  const StatusPill({super.key, required this.state, required this.online, this.dense = false, this.gaveUp = false, this.klippy});
 
   @override
   Widget build(BuildContext context) {
-    final (color, label) = statusStyle(state, online);
+    final (color, label) = statusStyle(state, online, gaveUp: gaveUp, klippy: klippy);
     final live = online && state == 'printing';
     return Semantics(
       label: 'Status: $label',
@@ -708,6 +750,9 @@ class _Breathe extends StatefulWidget {
 
 class _BreatheState extends State<_Breathe> with SingleTickerProviderStateMixin {
   late final _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 1400));
+  // Built once: a CurvedAnimation per build would add a listener to _c each time.
+  late final _curve = CurvedAnimation(parent: _c, curve: Curves.easeInOut);
+  late final _fade = Tween(begin: 0.4, end: 1.0).animate(_curve);
 
   void _sync() {
     if (widget.on && !M.reduced(context)) {
@@ -731,13 +776,14 @@ class _BreatheState extends State<_Breathe> with SingleTickerProviderStateMixin 
 
   @override
   void dispose() {
+    _curve.dispose();
     _c.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) => FadeTransition(
-        opacity: Tween(begin: 0.4, end: 1.0).animate(CurvedAnimation(parent: _c, curve: Curves.easeInOut)),
+        opacity: _fade,
         child: widget.child,
       );
 }
@@ -854,21 +900,24 @@ class StateView extends StatelessWidget {
 
 /// "Exception: x" and "ParallelWaitError(2 errors): x" read as just "x".
 String cleanError(String m) =>
-    m.replaceFirst(RegExp(r'^(\w*Exception: |\w+Error\(.*?\): )'), '');
+    hideSecrets(m).replaceFirst(RegExp(r'^(\w*Exception: |\w+Error\(.*?\): )'), '');
 
 String fmtDuration(num? secs) {
-  if (secs == null || secs <= 0) return '—';
+  if (secs == null || secs <= 0 || !secs.isFinite) return '—';
   final d = Duration(seconds: secs.round());
   final h = d.inHours, m = d.inMinutes % 60, s = d.inSeconds % 60;
+  if (h >= 48) return '${d.inDays}d ${h % 24}h';
   if (h > 0) return '${h}h ${m}m';
   if (m > 0) return '${m}m ${s}s';
   return '${s}s';
 }
 
 String fmtBytes(int b) {
+  if (b < 0) return '—';
   if (b < 1024) return '$b B';
   if (b < 1024 * 1024) return '${(b / 1024).toStringAsFixed(0)} KB';
-  return '${(b / (1024 * 1024)).toStringAsFixed(1)} MB';
+  if (b < 1024 * 1024 * 1024) return '${(b / (1024 * 1024)).toStringAsFixed(1)} MB';
+  return '${(b / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
 }
 
 String _two(int n) => n.toString().padLeft(2, '0');
@@ -876,6 +925,7 @@ const _days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 String fmtAgo(DateTime t) {
   final d = DateTime.now().difference(t);
+  if (d.isNegative) return d.inMinutes > -1 ? 'just now' : 'in ${fmtDuration(-d.inSeconds)}';
   if (d.inMinutes < 1) return 'just now';
   if (d.inHours < 1) return '${d.inMinutes}m ago';
   if (d.inDays < 1) return '${d.inHours}h ago';
@@ -885,18 +935,37 @@ String fmtAgo(DateTime t) {
 
 String fmtDate(DateTime t) => '${t.year}-${_two(t.month)}-${_two(t.day)}';
 
-String fmtClock(DateTime t) =>
-    '${_two(t.hour)}:${_two(t.minute)}:${_two(t.second)}';
+/// "18:42:07", or "6:42:07 PM" with the 12-hour setting.
+String fmtClock(DateTime t) => Units.twelveHour
+    ? '${t.hour % 12 == 0 ? 12 : t.hour % 12}:${_two(t.minute)}:${_two(t.second)} ${t.hour < 12 ? 'AM' : 'PM'}'
+    : '${_two(t.hour)}:${_two(t.minute)}:${_two(t.second)}';
+
+/// "18:42", or "6:42 PM" with the 12-hour setting; no date.
+String fmtHmOnly(DateTime t) => Units.twelveHour
+    ? '${t.hour % 12 == 0 ? 12 : t.hour % 12}:${_two(t.minute)} ${t.hour < 12 ? 'AM' : 'PM'}'
+    : '${_two(t.hour)}:${_two(t.minute)}';
+
+/// A stored "HH:mm" (quiet hours, rules) shown the way the clock setting
+/// says: "22:00" or "10:00 PM". Anything else is shown as it is.
+String fmtHmText(String hhmm) {
+  final m = RegExp(r'^(\d{1,2}):(\d{2})$').firstMatch(hhmm.trim());
+  if (m == null) return hhmm;
+  return fmtHmOnly(DateTime(2000, 1, 1, int.parse(m[1]!), int.parse(m[2]!)));
+}
+
+/// "2026-11-01 18:42": the date once, then the time.
+String fmtDateTime(DateTime t) => '${fmtDate(t)} ${fmtHmOnly(t)}';
 
 /// "18:42" today, "Tue 18:42" on another day.
 String fmtTime(DateTime t) {
   final now = DateTime.now();
-  final hm = Units.twelveHour
-      ? '${t.hour % 12 == 0 ? 12 : t.hour % 12}:${_two(t.minute)} ${t.hour < 12 ? 'AM' : 'PM'}'
-      : '${_two(t.hour)}:${_two(t.minute)}';
+  final hm = fmtHmOnly(t);
   final sameDay =
       t.year == now.year && t.month == now.month && t.day == now.day;
-  return sameDay ? hm : '${_days[t.weekday - 1]} $hm';
+  if (sameDay) return hm;
+  // A weekday alone is ambiguous more than six days away.
+  if (t.difference(now).inDays.abs() >= 6) return '${fmtDate(t)} $hm';
+  return '${_days[t.weekday - 1]} $hm';
 }
 
 String fmtFilament(num mm) {
@@ -907,25 +976,38 @@ String fmtFilament(num mm) {
   return '${mm.toStringAsFixed(0)} mm';
 }
 
-void toast(BuildContext context, String text, {bool error = false}) {
-  ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-    backgroundColor: error ? C.dangerFill : null,
-    content: Text(text, style: error ? const TextStyle(color: Colors.white) : null),
-  ));
+void toast(BuildContext context, String text, {bool error = false}) =>
+    _snack(ScaffoldMessenger.of(context), text, error: error);
+
+/// Replaces the snackbar on screen (they don't queue up behind each other).
+/// Errors are cleaned of "Exception:" and get a Copy button.
+void _snack(ScaffoldMessengerState m, String text, {bool error = false}) {
+  final t = error ? cleanError(text) : text;
+  m
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(
+      backgroundColor: error ? C.dangerFill : null,
+      duration: Duration(seconds: error ? 6 : 4),
+      action: error
+          ? SnackBarAction(
+              label: 'Copy', textColor: Colors.white, onPressed: () => Clipboard.setData(ClipboardData(text: t)))
+          : null,
+      content: Text(t, style: error ? const TextStyle(color: Colors.white) : null),
+    ));
 }
 
 /// Runs a printer action and reports failure (or success) in a snackbar.
-Future<void> run(BuildContext context, Future<void> Function() action,
+/// Returns whether it worked, so callers can skip follow-up steps.
+Future<bool> run(BuildContext context, Future<void> Function() action,
     {String? done}) async {
   final messenger = ScaffoldMessenger.of(context);
   try {
     await action();
-    if (done != null) messenger.showSnackBar(SnackBar(content: Text(done)));
+    if (done != null) _snack(messenger, done);
+    return true;
   } catch (e) {
-    messenger.showSnackBar(SnackBar(
-      backgroundColor: C.dangerFill,
-      content: Text('$e', style: const TextStyle(color: Colors.white)),
-    ));
+    _snack(messenger, '$e', error: true);
+    return false;
   }
 }
 
@@ -961,71 +1043,220 @@ Future<bool> confirmAway(BuildContext context, bool away, String what) async =>
     await confirm(context, 'You are away from the printer',
         message: 'Really $what? Nobody may be there to check it.', action: 'Yes, $what', danger: true);
 
-/// Number prompt with one-tap presets (0 shows as "Off").
+/// Number prompt with one-tap presets (0 shows as "Off"). Typed values
+/// outside [min]..[max] (or not a whole number) show an error instead of
+/// being sent; presets are trusted. [hint] is a line under the title.
 Future<int?> askNumber(BuildContext context, String title,
-    {List<int> presets = const [], String unit = '°C'}) {
-  final c = TextEditingController();
-  return showDialog<int>(
-    context: context,
-    builder: (ctx) => AlertDialog(
-      title: Text(title),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (presets.isNotEmpty)
-            Wrap(spacing: 8, runSpacing: 8, children: [
-              for (final p in presets)
-                ActionChip(
-                  label: Text(p == 0 ? 'Off' : '$p$unit'),
-                  onPressed: () => Navigator.pop(ctx, p),
-                ),
-            ]),
-          const SizedBox(height: 16),
-          TextField(
-            controller: c,
-            autofocus: true,
-            keyboardType: TextInputType.number,
-            decoration: InputDecoration(labelText: 'Custom', suffixText: unit),
-            onSubmitted: (v) => Navigator.pop(ctx, int.tryParse(v)),
-          ),
+    {List<int> presets = const [], String unit = '°C', int min = 0, int? max, String? hint, int? initial}) =>
+    showDialog<int>(
+      context: context,
+      builder: (_) => _NumberDialog(title: title, presets: presets, unit: unit, min: min, max: max, hint: hint, initial: initial),
+    );
+
+/// Why [text] isn't an acceptable whole number in [min]..[max], or null.
+String? numberError(String text, {int min = 0, int? max}) {
+  final t = text.trim();
+  if (t.isEmpty) return 'Type a number';
+  final v = int.tryParse(t) ?? double.tryParse(t.replaceAll(',', '.'))?.round();
+  if (v == null) return 'Not a number';
+  if (v < min) return 'At least $min';
+  if (max != null && v > max) return 'At most $max';
+  return null;
+}
+
+class _NumberDialog extends StatefulWidget {
+  final String title, unit;
+  final String? hint;
+  final List<int> presets;
+  final int min;
+  final int? max, initial;
+  const _NumberDialog(
+      {required this.title, required this.presets, required this.unit, required this.min, this.max, this.hint, this.initial});
+  @override
+  State<_NumberDialog> createState() => _NumberDialogState();
+}
+
+class _NumberDialogState extends State<_NumberDialog> {
+  late final _c = TextEditingController(text: widget.initial?.toString() ?? '');
+  String? _error;
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final e = numberError(_c.text, min: widget.min, max: widget.max);
+    if (e != null) return setState(() => _error = e);
+    final t = _c.text.trim();
+    Navigator.pop(context, int.tryParse(t) ?? double.parse(t.replaceAll(',', '.')).round());
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: Text(widget.title),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (widget.hint != null) ...[
+              Text(widget.hint!, style: T.small.copyWith(color: C.muted)),
+              const SizedBox(height: 12),
+            ],
+            if (widget.presets.isNotEmpty)
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                for (final p in widget.presets)
+                  ActionChip(
+                    label: Text(p == 0 ? 'Off' : '$p${widget.unit}'),
+                    onPressed: () => Navigator.pop(context, p),
+                  ),
+              ]),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _c,
+              autofocus: true,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: InputDecoration(
+                labelText: 'Custom',
+                suffixText: widget.unit.trim(),
+                errorText: _error,
+                helperText: widget.max == null ? null : '${widget.min}–${widget.max}${widget.unit}',
+              ),
+              onChanged: (_) => _error == null ? null : setState(() => _error = null),
+              onSubmitted: (_) => _submit(),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          FilledButton(onPressed: _submit, child: const Text('Set')),
         ],
-      ),
-      actions: [
-        TextButton(
-            onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-        FilledButton(
-            onPressed: () => Navigator.pop(ctx, int.tryParse(c.text)),
-            child: const Text('Set')),
-      ],
-    ),
-  );
+      );
 }
 
 /// Free-text prompt.
 Future<String?> askText(BuildContext context, String title,
-    {String initial = '', String? hint, String action = 'OK'}) {
-  final c = TextEditingController(text: initial);
-  return showDialog<String>(
-    context: context,
-    builder: (ctx) => AlertDialog(
-      title: Text(title),
-      content: SizedBox(
-        width: 420,
-        child: TextField(
-          controller: c,
-          autofocus: true,
-          decoration: InputDecoration(hintText: hint),
-          onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
-        ),
-      ),
-      actions: [
-        TextButton(
-            onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-        FilledButton(
-            onPressed: () => Navigator.pop(ctx, c.text.trim()),
-            child: Text(action)),
-      ],
-    ),
-  );
+        {String initial = '', String? hint, String action = 'OK', int? maxLength}) =>
+    showDialog<String>(
+      context: context,
+      builder: (_) => _TextDialog(title: title, initial: initial, hint: hint, action: action, maxLength: maxLength),
+    );
+
+class _TextDialog extends StatefulWidget {
+  final String title, initial, action;
+  final String? hint;
+  final int? maxLength;
+  const _TextDialog({required this.title, required this.initial, required this.action, this.hint, this.maxLength});
+  @override
+  State<_TextDialog> createState() => _TextDialogState();
 }
+
+class _TextDialogState extends State<_TextDialog> {
+  late final _c = TextEditingController(text: widget.initial)
+    ..selection = TextSelection(baseOffset: 0, extentOffset: widget.initial.length);
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: Text(widget.title),
+        content: SizedBox(
+          width: 420,
+          child: TextField(
+            controller: _c,
+            autofocus: true,
+            maxLength: widget.maxLength,
+            decoration: InputDecoration(
+              hintText: widget.hint,
+              suffixIcon: IconButton(
+                tooltip: 'Clear',
+                icon: const Icon(Icons.close_rounded, size: 18),
+                onPressed: _c.clear,
+              ),
+            ),
+            onSubmitted: (v) => Navigator.pop(context, v.trim()),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, _c.text.trim()), child: Text(widget.action)),
+        ],
+      );
+}
+
+
+/// Every keyboard shortcut in the app, by screen (Help → Keyboard shortcuts,
+/// or ⌘/Ctrl / on the home or a printer's screen).
+List<(String, List<(String, String)>)> keyboardShortcuts({required bool mac}) {
+  final m = mac ? '⌘' : 'Ctrl';
+  return [
+    ('Printers (home)', [
+      ('$m 1–9', 'Open a printer, in the order shown'),
+      ('$m F', 'Find a file on every printer'),
+      ('$m N', 'Add a printer'),
+      ('$m L', 'Camera wall'),
+      ('$m ,', 'Settings'),
+      ('$m /', 'This list (on a printer too)'),
+    ]),
+    ('A printer', [
+      ('Ctrl Tab / Ctrl Shift Tab', 'Next / previous tab'),
+      ('$m 1–5', 'Overview, Control, Files, Tools, History'),
+      ('Esc', 'Back'),
+    ]),
+    ('Files', [
+      ('$m F', 'Search'),
+      ('$m R / F5', 'Refresh'),
+      ('$m A', 'Select all shown'),
+      ('Delete${mac ? ' / ⌘ ⌫' : ''}', 'Delete the selected files'),
+      ('Esc', 'Clear the selection'),
+    ]),
+    ('History', [
+      ('$m F', 'Search'),
+      ('$m R / F5', 'Refresh'),
+      ('Esc', 'Clear the search'),
+    ]),
+    ('Console', [
+      ('$m F', 'Find in the output'),
+      ('Ctrl L', 'Clear the view'),
+    ]),
+    ('Camera full screen', [
+      ('+ / −', 'Zoom in / out'),
+      ('0', 'Back to the whole picture'),
+      ('S', 'Save a snapshot'),
+    ]),
+    ('Camera wall', [
+      ('← / →', 'Previous / next printer when cycling'),
+      ('Space', 'Hold on this printer'),
+    ]),
+  ];
+}
+
+/// Shows [keyboardShortcuts] in a sheet.
+Future<void> showShortcuts(BuildContext context, {required bool mac}) => showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.85),
+        child: ListView(shrinkWrap: true, padding: const EdgeInsets.fromLTRB(16, 0, 16, 24), children: [
+          const Text('Keyboard shortcuts', style: T.title),
+          for (final (screen, keys) in keyboardShortcuts(mac: mac)) ...[
+            const SizedBox(height: 14),
+            Text(screen.toUpperCase(), style: T.label.copyWith(color: C.muted)),
+            for (final (k, what) in keys)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 3),
+                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  SizedBox(width: 170, child: Text(k, style: mono.copyWith(fontWeight: FontWeight.w700))),
+                  Expanded(child: Text(what)),
+                ]),
+              ),
+          ],
+        ]),
+      ),
+    );

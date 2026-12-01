@@ -9,9 +9,14 @@ import 'package:hub_link/hub_link.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'camera.dart';
+import 'console_page.dart' show ConsolePage;
+import 'core_help_page.dart';
+import 'core_tips.dart';
+import 'core_util.dart';
 import 'discovery.dart';
 import 'gcode.dart';
 import 'insights.dart';
+import 'files_page.dart' show confirmPrint;
 import 'moonraker.dart';
 import 'notify.dart';
 import 'orca_link.dart';
@@ -64,6 +69,26 @@ class _PrinterHubAppState extends State<PrinterHubApp> with WidgetsBindingObserv
     if (settings.theme == 'system') _changed();
   }
 
+  // Back from the background (or a laptop waking): links may have died
+  // quietly, and "Clear alerts when I open the app" applies again.
+  // (Desktop fires "resumed" on every window focus: act only after the app
+  // was really in the background for a while.)
+  DateTime? _away;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      _away ??= DateTime.now();
+      return;
+    }
+    if (state != AppLifecycleState.resumed || _away == null) return;
+    final gone = DateTime.now().difference(_away!);
+    _away = null;
+    if (gone < const Duration(seconds: 20)) return;
+    reconnectQuiet();
+    if (settings.flag('clearOnOpen', false)) clearAlerts();
+  }
+
   void _changed() => setState(() {});
 
   Palette get _palette {
@@ -94,9 +119,10 @@ class _PrinterHubAppState extends State<PrinterHubApp> with WidgetsBindingObserv
     Units.fahrenheit = settings.flag('fahrenheit', false);
     Units.twelveHour = settings.flag('twelveHour', false);
     Units.grams = settings.flag('filamentGramsUnit', false);
+    Units.tenths = settings.flag('tempTenths', false);
     final accent = accents[settings.accent] ?? accents['Mint']!;
     final look = '${palette.bg.toARGB32()}-${palette.muted.toARGB32()}-${settings.accent}-${Units.fahrenheit}-${Units.twelveHour}'
-        '-${settings.flag('bigButtons', false)}-${settings.flag('boldText', false)}-${Units.grams}';
+        '-${settings.flag('bigButtons', false)}-${settings.flag('boldText', false)}-${Units.grams}-${Units.tenths}';
     var theme = buildTheme(palette, accent);
     if (settings.flag('bigButtons', false)) {
       // Bigger touch targets everywhere.
@@ -140,9 +166,22 @@ class PrinterListPage extends StatefulWidget {
 OrcaLink? orcaLink;
 
 class _PrinterListPageState extends State<PrinterListPage> {
-  late List<Printer> _printers = [
-    for (final s in settings.strings('printers')) Printer.fromJson(jsonDecode(s)),
-  ];
+  late List<Printer> _printers = loadPrinters();
+
+  /// After a settings backup is restored: read the printer list again and
+  /// watch the restored printers.
+  void _reloadPrinters() {
+    _fleetStream = null; // new clients: listen to those, not the dropped ones
+    _listStream = null;
+    for (final p in _printers) {
+      dropClient(p);
+      unwatchPrinter(p.key);
+    }
+    setState(() => _printers = loadPrinters());
+    for (final p in _printers) {
+      watchPrinter(p, clientFor(p));
+    }
+  }
 
   static const _launch = MethodChannel('printerhub/launch');
 
@@ -163,7 +202,7 @@ class _PrinterListPageState extends State<PrinterListPage> {
       } else if (u.host == 'fleet') {
         Navigator.of(context).push(MaterialPageRoute(builder: (_) => FleetPage(printers: _printers)));
       } else if (u.host == 'settings') {
-        Navigator.of(context).push(MaterialPageRoute(builder: (_) => SettingsPage(printers: _printers, onImport: _import)));
+        Navigator.of(context).push(MaterialPageRoute(builder: (_) => SettingsPage(printers: _printers, onImport: _import, onRestore: _reloadPrinters)));
       } else if (u.host == 'printer' && u.pathSegments.isNotEmpty) {
         final name = u.pathSegments.first.toLowerCase();
         // printerhub://printer/NAME/files (or overview, control, tools, history, workshop)
@@ -241,22 +280,39 @@ class _PrinterListPageState extends State<PrinterListPage> {
     _watchBusy = true;
     try {
       final since = settings.number('watch.since', DateTime.now().millisecondsSinceEpoch.toDouble());
+      // Asynchronous file calls: a network or USB folder mustn't stall the screen.
       final d = Directory(dir);
-      if (!d.existsSync()) return;
-      final fresh = [
-        for (final f in d.listSync().whereType<File>())
-          if (f.path.toLowerCase().endsWith('.gcode') && f.lastModifiedSync().millisecondsSinceEpoch > since) f,
-      ];
+      if (!await d.exists()) return;
+      final fresh = <File>[];
+      await for (final f in d.list().where((e) => e is File).cast<File>()) {
+        if (!f.path.toLowerCase().endsWith('.gcode')) continue;
+        final t = (await f.lastModified()).millisecondsSinceEpoch;
+        if (t > since) fresh.add(f);
+      }
       if (fresh.isEmpty) {
         if (settings.number('watch.since', -1) < 0) settings.setNumber('watch.since', since);
         return;
       }
-      settings.setNumber('watch.since', DateTime.now().millisecondsSinceEpoch.toDouble());
-      // Give a slicer a moment to finish writing.
-      await Future.delayed(const Duration(seconds: 2));
+      // Wait until each file stops growing (a big file can take a while to
+      // write), checking every 2 s for up to a minute.
+      for (var i = 0; i < 30; i++) {
+        final sizes = [for (final f in fresh) await f.length()];
+        await Future.delayed(const Duration(seconds: 2));
+        if (!mounted) return;
+        if ([for (final f in fresh) await f.length()].join() == sizes.join()) break;
+      }
+      // Next time, look past the newest file handled (not "now", which would
+      // skip a file written while these were being listed).
+      settings.setNumber('watch.since',
+          // (Read again now they've finished writing: a growing file's time moves on.)
+          [for (final f in fresh) (await f.lastModified()).millisecondsSinceEpoch].reduce((a, b) => a > b ? a : b).toDouble());
       for (final f in fresh) {
         if (!mounted) return;
-        await _fromOrca((name: f.uri.pathSegments.last, bytes: await f.readAsBytes(), print: true, printer: printerSlug(target.name)));
+        final bytes = await f.readAsBytes();
+        // Still being written after the wait: not now (a half file would print).
+        // Its newer time brings it back next round, whole.
+        if (await f.length() != bytes.length) continue;
+        await _fromOrca((name: f.uri.pathSegments.last, bytes: bytes, print: true, printer: printerSlug(target.name)));
       }
     } catch (e) {
       debugPrint('Watch folder: $e');
@@ -265,15 +321,24 @@ class _PrinterListPageState extends State<PrinterListPage> {
     }
   }
 
+  int _inboxRound = 0;
+
   Future<void> _checkInbox() async {
     if (_inboxBusy) return;
     _inboxBusy = true;
+    _inboxRound++;
     try {
       for (final p in [..._printers]) {
         final c = clientFor(p);
         if (!c.status.online) continue;
-        for (final name in await takeInbox(c)) {
-          if (mounted) toast(context, 'Opened $name from your phone in OrcaSlicer');
+        // Through the home bridge every request counts: once a minute, not every 20 s.
+        if (c.viaRelay && _inboxRound % 3 != 0) continue;
+        try {
+          for (final name in await takeInbox(c)) {
+            if (mounted) toast(context, 'Opened $name from your phone in OrcaSlicer');
+          }
+        } catch (e) {
+          debugPrint('Inbox on ${p.name}: $e'); // one printer failing doesn't stop the others
         }
       }
     } finally {
@@ -334,7 +399,7 @@ class _PrinterListPageState extends State<PrinterListPage> {
     if (c.isSnapmaker) {
       final meta = await c.metadataWhenReady(name);
       if (mounted) await snapmakerPrintSetup(context, c, name, meta);
-    } else if (await confirm(context, 'Print $name on ${to.name}?', action: 'Print') && mounted && await preflight(context) && mounted) {
+    } else if (await confirmPrint(context, c, name, title: 'Print $name on ${to.name}?') && mounted) {
       await run(context, () => c.startPrint(name), done: 'Printing on ${to.name}');
     }
   }
@@ -347,10 +412,17 @@ class _PrinterListPageState extends State<PrinterListPage> {
       context: context,
       builder: (_) => PrinterDialog(initial: existing ?? prefill, editing: existing != null),
     );
-    if (p == null) return;
-    if (existing == null && _printers.any((x) => x.key == p.key)) {
-      if (mounted) toast(context, '${p.host}:${p.port} is already in your list', error: true);
+    if (p == null || !mounted) return;
+    // Adding, or editing one printer onto another's address: two cards
+    // would share one key (and one connection).
+    if (_printers.any((x) => x.key == p.key && !identical(x, existing))) {
+      toast(context, '${p.host}:${p.port} is already in your list', error: true);
       return;
+    }
+    if (existing != null && existing.key != p.key) {
+      // New address: keep its colour, group, notes and camera settings.
+      settings.movePrinterSettings(existing.key, p.key, oldHost: existing.host, newHost: p.host);
+      unwatchPrinter(existing.key);
     }
     setState(() {
       if (existing == null) {
@@ -365,12 +437,49 @@ class _PrinterListPageState extends State<PrinterListPage> {
   }
 
   Future<void> _delete(Printer p) async {
-    if (!await confirm(context, 'Remove ${p.name}?', action: 'Remove', danger: true)) {
+    if (!await confirm(context, 'Remove ${p.name}?', action: 'Remove', danger: true) || !mounted) {
       return;
     }
     dropClient(p);
+    unwatchPrinter(p.key);
+    final at = _printers.indexOf(p);
     setState(() => _printers.remove(p));
     _save();
+    // Its settings (colour, notes, rules) are still stored, so Undo brings it all back.
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text('Removed ${p.name}'),
+        action: SnackBarAction(
+          label: 'Undo',
+          onPressed: () {
+            if (!mounted || _printers.any((x) => x.key == p.key)) return;
+            setState(() => _printers.insert(at.clamp(0, _printers.length), p));
+            watchPrinter(p, clientFor(p));
+            _save();
+          },
+        ),
+      )).closed.then((why) {
+        // Not undone: forget its mute and this device's state, so adding it
+        // again later doesn't bring it back silently muted. Notes and rules stay.
+        if (why == SnackBarClosedReason.action || _printers.any((x) => x.key == p.key)) return;
+        for (final k in ['mute.', 'muteAlways.', 'lastSeen.', 'lastWas.', 'failSeen.', 'lastTab.']) {
+          settings.remove('$k${p.key}');
+        }
+      });
+  }
+
+  /// First run on a new device: paste the code from Settings on another one.
+  Future<void> _importCode() async {
+    final code = await askText(context, 'Import printers', hint: 'Paste a PH1:… code from Settings on another device', action: 'Import');
+    if (code == null || code.trim().isEmpty || !mounted) return;
+    try {
+      final list = importPrinters(code.trim());
+      _import(list);
+      toast(context, 'Imported ${list.length} printer${list.length == 1 ? '' : 's'}');
+    } catch (_) {
+      toast(context, 'That isn\'t a valid Printer Hub code', error: true);
+    }
   }
 
   void _import(List<Printer> list) {
@@ -389,28 +498,39 @@ class _PrinterListPageState extends State<PrinterListPage> {
           known: {for (final p in _printers) p.host},
           onAddAll: (list) {
             Navigator.pop(context);
-            _import([for (final f in list) Printer(name: f.name, host: f.host)]);
+            _import([for (final f in list) Printer(name: f.name, host: f.host, port: f.port)]);
             toast(context, 'Added ${list.length} printers. Edit each to add its camera or remote access code.');
           },
           onAdd: (f) {
             Navigator.pop(context);
-            _edit(prefill: Printer(name: f.name, host: f.host));
+            _edit(prefill: Printer(name: f.name, host: f.host, port: f.port));
+          },
+          onManual: () {
+            Navigator.pop(context);
+            _edit();
           },
         ),
       );
 
   @override
   Widget build(BuildContext context) {
-    // Keyboard: ⌘/Ctrl 1–9 open a printer, L the camera wall, comma Settings.
+    // Keyboard: ⌘/Ctrl 1–9 open a printer, L the camera wall, N add a printer, F find a file, comma Settings.
     final mod = Platform.isMacOS;
     return CallbackShortcuts(
       bindings: {
         for (var i = 0; i < _printers.length && i < 9; i++)
-          SingleActivator(LogicalKeyboardKey(LogicalKeyboardKey.digit1.keyId + i), meta: mod, control: !mod):
-              () => _open(_printers[i]),
+          // The order on screen (filtered by group, problems first), not the saved one.
+          SingleActivator(LogicalKeyboardKey(LogicalKeyboardKey.digit1.keyId + i), meta: mod, control: !mod): () {
+            // Before the list is first built, the saved order; after, only what it shows.
+            final order = _visible ?? _printers;
+            if (i < order.length) _open(order[i]);
+          },
         SingleActivator(LogicalKeyboardKey.keyL, meta: mod, control: !mod): () => _handleLaunch('printerhub://wall'),
+        SingleActivator(LogicalKeyboardKey.keyN, meta: mod, control: !mod): () => _edit(),
+        SingleActivator(LogicalKeyboardKey.keyF, meta: mod, control: !mod): _findFile,
+        SingleActivator(LogicalKeyboardKey.slash, meta: mod, control: !mod): () => showShortcuts(context, mac: mod),
         SingleActivator(LogicalKeyboardKey.comma, meta: mod, control: !mod): () => Navigator.push(
-            context, MaterialPageRoute(builder: (_) => SettingsPage(printers: _printers, onImport: _import))),
+            context, MaterialPageRoute(builder: (_) => SettingsPage(printers: _printers, onImport: _import, onRestore: _reloadPrinters))),
       },
       child: Focus(autofocus: true, child: _scaffold()),
     );
@@ -418,18 +538,26 @@ class _PrinterListPageState extends State<PrinterListPage> {
 
   /// "While you were away…", worked out a few seconds after opening.
   String _away = '';
+  bool _awayClosed = false;
+  int _tipShift = 0; // tapping the tip shows the next one
 
   Future<void> _whileAway() async {
     final since = DateTime.fromMillisecondsSinceEpoch(settings.number('lastOpen', 0).toInt());
     settings.setNumber('lastOpen', DateTime.now().millisecondsSinceEpoch.toDouble());
     if (since.millisecondsSinceEpoch == 0) return;
-    await Future.delayed(const Duration(seconds: 6)); // History loads when each printer connects
-    if (!mounted) return;
-    final text = awaySummary([
-      for (final p in _printers)
-        if (clientFor(p).lastHistory case final h?) (p.name, h.$1),
-    ], since);
-    if (text.isNotEmpty && mounted) setState(() => _away = text);
+    // History loads as each printer connects (slower from away): add each
+    // printer's news as it comes in, for up to 30 s.
+    for (var i = 0; i < 10; i++) {
+      await Future.delayed(const Duration(seconds: 3));
+      if (!mounted || _awayClosed) return;
+      final have = [
+        for (final p in _printers)
+          if (clientFor(p).lastHistory case final h?) (p.name, h.$1),
+      ];
+      final text = awaySummary(have, since);
+      if (text != _away) setState(() => _away = text);
+      if (have.length == _printers.length) return; // everyone's in
+    }
   }
 
   Stream<void>? _fleetStream;
@@ -440,9 +568,33 @@ class _PrinterListPageState extends State<PrinterListPage> {
     final keys = _printers.map((p) => p.key).join(',');
     if (_fleetStream == null || keys != _fleetKeys) {
       _fleetKeys = keys;
-      _fleetStream = StreamGroupLite.merge([for (final p in _printers) clientFor(p).stream]).asBroadcastStream();
+      _fleetStream = StreamGroupLite.merge([for (final p in _printers) clientFor(p).stream]);
     }
     return _fleetStream!;
+  }
+
+  // Status updates come several times a second per printer; each card
+  // follows its own. The list itself (order, groups, "next done") and the
+  // attention badge only rebuild when what they show changes.
+  Stream<void>? _listStream, _badgeStream;
+  String _derivedKeys = '';
+
+  void _derive() {
+    _fleet; // (re)made for the current printers
+    if (_listStream != null && _derivedKeys == _fleetKeys) return;
+    _derivedKeys = _fleetKeys;
+    _listStream = _fleet.map((_) => fleetListSignature([for (final p in _printers) clientFor(p).status])).distinct();
+    _badgeStream = _fleet.map((_) => _attention().join('\n')).distinct();
+  }
+
+  Stream<void> get _listChanges {
+    _derive();
+    return _listStream!;
+  }
+
+  Stream<void> get _badgeChanges {
+    _derive();
+    return _badgeStream!;
   }
 
   List<String> _attention() => attentionItems([
@@ -458,9 +610,13 @@ class _PrinterListPageState extends State<PrinterListPage> {
 
   /// Searches the files on every printer at once; tap one to open that printer's Files.
   Future<void> _findFile() async {
+    final failed = <String>[]; // offline printers: say so instead of "no file"
     final all = Future.wait([
       for (final p in _printers)
-        clientFor(p).listFiles().then((f) => (p, f)).catchError((_) => (p, <GcodeFile>[])),
+        clientFor(p).listFiles().then((f) => (p, f)).catchError((_) {
+          failed.add(p.name);
+          return (p, <GcodeFile>[]);
+        }),
     ]);
     await showModalBottomSheet<void>(
       context: context,
@@ -488,9 +644,20 @@ class _PrinterListPageState extends State<PrinterListPage> {
                         for (final f in files)
                           if (q.length >= 2 && f.path.toLowerCase().contains(q)) (p, f),
                     ];
-                    if (q.length < 2) return const Padding(padding: EdgeInsets.all(16), child: Text('Type at least two letters.'));
-                    if (hits.isEmpty) return const Padding(padding: EdgeInsets.all(16), child: Text('No file with that name.'));
+                    final skipped = failed.isEmpty
+                        ? null
+                        : Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                            child: Text('Couldn\'t search ${failed.join(', ')} (offline?)', style: T.caption.copyWith(color: C.ink(C.warn))),
+                          );
+                    if (q.length < 2) {
+                      return Column(mainAxisSize: MainAxisSize.min, children: [?skipped, const Padding(padding: EdgeInsets.all(16), child: Text('Type at least two letters.'))]);
+                    }
+                    if (hits.isEmpty) {
+                      return Column(mainAxisSize: MainAxisSize.min, children: [?skipped, const Padding(padding: EdgeInsets.all(16), child: Text('No file with that name.'))]);
+                    }
                     return ListView(shrinkWrap: true, children: [
+                      ?skipped,
                       for (final (p, f) in hits.take(100))
                         ListTile(
                           leading: const Icon(Icons.description_outlined),
@@ -511,6 +678,9 @@ class _PrinterListPageState extends State<PrinterListPage> {
       },
     );
   }
+
+  /// The printers as the list last showed them, for ⌘/Ctrl 1–9.
+  List<Printer>? _visible;
 
   /// Side by side on wide screens (iPad landscape, a big Mac window), when on.
   Printer? _side;
@@ -547,7 +717,7 @@ class _PrinterListPageState extends State<PrinterListPage> {
                 onPressed: _scan),
           if (_printers.isNotEmpty)
             StreamBuilder<void>(
-              stream: _fleet,
+              stream: _badgeChanges,
               builder: (context, _) {
                 final items = _attention();
                 return IconButton(
@@ -593,11 +763,10 @@ class _PrinterListPageState extends State<PrinterListPage> {
                 if (v == 'wall') return _openWall();
                 if (v == 'find') return _findFile();
                 if (v == 'lights') {
-                  await run(context, () async {
-                    for (final c in cs.where((c) => c.status.online && c.status.led == true)) {
-                      await c.setLed(false);
-                    }
-                  }, done: 'Lights off');
+                  final lit = cs.where((c) => c.status.online && c.status.led == true).toList();
+                  if (lit.isEmpty) return toast(context, 'No lights are on');
+                  final failed = await eachPrinter(lit, (c) => c.setLed(false));
+                  if (mounted) toast(context, fleetResult('Lights off', lit.length, failed), error: failed.isNotEmpty);
                 } else if (v == 'pause') {
                   final busy = cs.where((c) => c.status.online && c.status.state == 'printing').toList();
                   if (busy.isEmpty) return toast(context, 'Nothing is printing');
@@ -606,11 +775,9 @@ class _PrinterListPageState extends State<PrinterListPage> {
                       !mounted) {
                     return;
                   }
-                  await run(context, () async {
-                    for (final c in busy) {
-                      await c.pause();
-                    }
-                  }, done: 'Paused');
+                  // One printer failing doesn't stop the others; the message says which.
+                  final failed = await eachPrinter(busy, (c) => c.pause());
+                  if (mounted) toast(context, fleetResult('Paused', busy.length, failed), error: failed.isNotEmpty);
                 }
               },
               itemBuilder: (_) => [
@@ -633,7 +800,7 @@ class _PrinterListPageState extends State<PrinterListPage> {
             onPressed: () => Navigator.push(
               context,
               MaterialPageRoute(
-                builder: (_) => SettingsPage(printers: _printers, onImport: _import),
+                builder: (_) => SettingsPage(printers: _printers, onImport: _import, onRestore: _reloadPrinters),
               ),
             ),
           ),
@@ -648,13 +815,13 @@ class _PrinterListPageState extends State<PrinterListPage> {
               label: const Text('Add printer'),
             ),
       body: _printers.isEmpty
-          ? _EmptyState(onAdd: () => _edit(), onScan: _scan)
+          ? _EmptyState(onAdd: () => _edit(), onScan: _scan, onImport: _importCode)
           : Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 760),
                 child: StreamBuilder<void>(
-                  // Rebuild the summary line as printers change state.
-                  stream: _fleet,
+                  // Rebuild the order and summary line as printers change state.
+                  stream: _listChanges,
                   builder: (context, _) {
                     final hideOff = settings.flag('hideOffline', false);
                     final problemsFirst = settings.flag('listSort', false);
@@ -678,6 +845,7 @@ class _PrinterListPageState extends State<PrinterListPage> {
                         return r != 0 ? r : idx[a]!.compareTo(idx[b]!);
                       });
                     }
+                    _visible = shown;
                     final next = nextDone([for (final p in _printers) (p.name, clientFor(p).status)]);
                     return Column(children: [
                       if (groups.isNotEmpty)
@@ -695,6 +863,29 @@ class _PrinterListPageState extends State<PrinterListPage> {
                               ),
                           ]),
                         ),
+                      // Tip of the day: one a day, hidden for the day with ×, or always in Settings.
+                      if (!settings.flag('hideTips', false) && settings.text('tipHiddenOn') != fmtDate(DateTime.now()))
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                          child: Row(children: [
+                            Expanded(
+                              child: InkWell(
+                                onTap: () => setState(() => _tipShift++),
+                                child: Hint('Tip: ${tips[(tips.indexOf(tipOfTheDay()) + _tipShift) % tips.length]}'),
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'All tips',
+                              icon: const Icon(Icons.lightbulb_outline_rounded, size: 18),
+                              onPressed: () => HelpPage.open(context, tab: HelpTab.tips),
+                            ),
+                            IconButton(
+                              tooltip: 'Hide tips for today (tap the tip for another)',
+                              icon: const Icon(Icons.close_rounded, size: 18),
+                              onPressed: () => setState(() => settings.setText('tipHiddenOn', fmtDate(DateTime.now()))),
+                            ),
+                          ]),
+                        ),
                       if (_away.isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
@@ -703,7 +894,10 @@ class _PrinterListPageState extends State<PrinterListPage> {
                             IconButton(
                               tooltip: 'Dismiss',
                               icon: const Icon(Icons.close_rounded, size: 18),
-                              onPressed: () => setState(() => _away = ''),
+                              onPressed: () => setState(() {
+                                _away = '';
+                                _awayClosed = true; // later printers' news doesn't bring it back
+                              }),
                             ),
                           ]),
                         ),
@@ -722,13 +916,11 @@ class _PrinterListPageState extends State<PrinterListPage> {
                                 style: T.small.copyWith(color: C.muted)),
                           ),
                           IconButton(
-                            visualDensity: VisualDensity.compact,
                             tooltip: problemsFirst ? 'Sorted: problems first' : 'Your order',
                             icon: Icon(Icons.sort_rounded, size: 18, color: problemsFirst ? C.accent : C.muted),
                             onPressed: () => setState(() => settings.setFlag('listSort', !problemsFirst)),
                           ),
                           IconButton(
-                            visualDensity: VisualDensity.compact,
                             tooltip: hideOff ? 'Show offline printers' : 'Hide offline printers',
                             icon: Icon(hideOff ? Icons.visibility_off_outlined : Icons.visibility_outlined, size: 18, color: C.muted),
                             onPressed: () => setState(() => settings.setFlag('hideOffline', !hideOff)),
@@ -792,12 +984,14 @@ class _PrinterListPageState extends State<PrinterListPage> {
 
 class _EmptyState extends StatelessWidget {
   final VoidCallback onAdd, onScan;
-  const _EmptyState({required this.onAdd, required this.onScan});
+  final VoidCallback? onImport;
+  const _EmptyState({required this.onAdd, required this.onScan, this.onImport});
 
   @override
+  // Scrolls when it doesn't fit (a phone on its side, large text).
   Widget build(BuildContext context) => Center(
-        child: Padding(
-          padding: const EdgeInsets.all(32),
+        child: SingleChildScrollView(
+        padding: const EdgeInsets.all(32),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             Container(
               width: 96,
@@ -806,7 +1000,7 @@ class _EmptyState extends StatelessWidget {
                 color: C.accent.withValues(alpha: 0.12),
                 shape: BoxShape.circle,
               ),
-              child: Icon(Icons.print_rounded, size: 44, color: C.accent),
+              child: Icon(Icons.print_rounded, size: 44, color: C.ink(C.accent)),
             ),
             const SizedBox(height: 20),
             const Text('No printers yet',
@@ -831,6 +1025,14 @@ class _EmptyState extends StatelessWidget {
                 label: const Text('Add by IP'),
               ),
             ]),
+            if (onImport != null) ...[
+              const SizedBox(height: 12),
+              TextButton.icon(
+                onPressed: onImport,
+                icon: const Icon(Icons.download_rounded, size: 18),
+                label: const Text('Set up on another device? Import its printers'),
+              ),
+            ],
           ]),
         ),
       );
@@ -840,16 +1042,27 @@ const _printerColors = [
   0xFF339CFF, 0xFF5DC977, 0xFFF3883B, 0xFFE5484D, 0xFF8E4EC6, 0xFFE93D82, 0xFF12A594, 0xFFAD7F58,
 ];
 
+// Said by screen readers and shown on hover: a colour alone isn't a name.
+const _printerColorNames = ['Blue', 'Green', 'Orange', 'Red', 'Purple', 'Pink', 'Teal', 'Brown'];
+
 Future<int?> pickPrinterColor(BuildContext context) => showDialog<int>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Printer colour'),
         content: Wrap(spacing: 10, runSpacing: 10, children: [
-          for (final c in _printerColors)
-            InkWell(
-              customBorder: const CircleBorder(),
-              onTap: () => Navigator.pop(ctx, c),
-              child: CircleAvatar(radius: 20, backgroundColor: Color(c)),
+          for (final (i, c) in _printerColors.indexed)
+            Tooltip(
+              message: _printerColorNames[i],
+              child: Semantics(
+                button: true,
+                label: _printerColorNames[i],
+                child: InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: () => Navigator.pop(ctx, c),
+                  // 48 px to tap.
+                  child: Padding(padding: const EdgeInsets.all(4), child: CircleAvatar(radius: 20, backgroundColor: Color(c))),
+                ),
+              ),
             ),
         ]),
       ),
@@ -945,7 +1158,12 @@ class _PrinterCard extends StatelessWidget {
                   Text(printer.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: T.title),
                   const SizedBox(height: 4),
                   Row(children: [
-                    StatusPill(state: s.state, online: s.online, dense: true),
+                    if (client.viaRelay && s.online)
+                      Tooltip(
+                        message: 'Connected from away, through your home bridge',
+                        child: Padding(padding: const EdgeInsets.only(right: 6), child: Icon(Icons.public_rounded, size: 16, color: C.ink(C.accent))),
+                      ),
+                    StatusPill(state: s.state, online: s.online, dense: true, gaveUp: client.connectionFailures >= 3, klippy: client.klippy?.$1),
                     Expanded(
                       child: Text(
                         active
@@ -969,6 +1187,25 @@ class _PrinterCard extends StatelessWidget {
                     Padding(
                       padding: const EdgeInsets.only(top: 4),
                       child: Text(s.message!, maxLines: 2, overflow: TextOverflow.ellipsis, style: T.caption.copyWith(color: C.ink(C.warn))),
+                    ),
+                  // Klipper's error, or why the app can't connect.
+                  if (s.online && s.state == 'error' && (s.message ?? '').isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(cleanError(s.message!), maxLines: 2, overflow: TextOverflow.ellipsis, style: T.caption.copyWith(color: C.ink(C.danger))),
+                    ),
+                  if (!s.online && ((client.offlineReason ?? '').isNotEmpty || client.lastSeen != null))
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                          [
+                            if (client.lastSeen != null) 'Last seen ${fmtAgo(client.lastSeen!)}',
+                            if (settings.text('lastWas.${printer.key}') case final was when was.isNotEmpty) 'was $was',
+                            if ((client.offlineReason ?? '').isNotEmpty) cleanError(client.offlineReason!),
+                          ].join(' · '),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: T.caption.copyWith(color: C.muted)),
                     ),
                   if (settings.text('pinNote.${printer.key}') case final pin when pin.isNotEmpty)
                     Padding(
@@ -1003,6 +1240,7 @@ class _PrinterCard extends StatelessWidget {
                 ]),
               )),
               PopupMenuButton<String>(
+                tooltip: 'Actions for ${printer.name}',
                 icon: Icon(Icons.more_vert_rounded, color: C.muted),
                 onSelected: (v) async {
                   switch (v) {
@@ -1049,7 +1287,8 @@ class _PrinterCard extends StatelessWidget {
   void _quick(BuildContext context, MoonrakerClient client, PrinterStatus s) => showModalBottomSheet<void>(
         context: context,
         builder: (ctx) => SafeArea(
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
+          // Scrolls on a landscape phone instead of overflowing.
+          child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
             ListTile(title: Text(printer.name, style: T.title), subtitle: Text(fleetSummary([s]))),
             ListTile(
               leading: const Icon(Icons.videocam_outlined),
@@ -1093,10 +1332,7 @@ class _PrinterCard extends StatelessWidget {
                 title: Text('Print ${s.filename!.split('/').last} again'),
                 onTap: () async {
                   Navigator.pop(ctx);
-                  if (await confirm(context, 'Print it again?', message: 'Make sure the plate is clear first.', action: 'Print') &&
-                      context.mounted &&
-                      await preflight(context) &&
-                      context.mounted) {
+                  if (await confirmPrint(context, client, s.filename!, title: 'Print it again?') && context.mounted) {
                     run(context, () => client.startPrint(s.filename!), done: 'Print started');
                   }
                 },
@@ -1110,6 +1346,38 @@ class _PrinterCard extends StatelessWidget {
                   run(context, () => client.gcode('TURN_OFF_HEATERS'), done: 'Heaters off');
                 },
               ),
+            // Straight to a tab of the printer page.
+            for (final (icon, label, tab) in const [
+              (Icons.folder_outlined, 'Files', 2),
+              (Icons.history, 'History', 4),
+            ])
+              ListTile(
+                leading: Icon(icon),
+                title: Text(label),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => PrinterPage(printer: printer, tab: tab)));
+                },
+              ),
+            if (s.online)
+              ListTile(
+                leading: const Icon(Icons.terminal_rounded),
+                title: const Text('Console'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => ConsolePage(client: client)));
+                },
+              ),
+            if (s.online && (s.state == 'printing' || s.state == 'paused') && s.filename != null)
+              ListTile(
+                leading: const Icon(Icons.copy_rounded),
+                title: const Text('Copy status'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  Clipboard.setData(ClipboardData(text: statusShare(printer.name, s.filename!, s.progress, s.eta)));
+                  toast(context, 'Status copied');
+                },
+              ),
             ListTile(
               leading: const Icon(Icons.handyman_outlined),
               title: const Text('Workshop'),
@@ -1118,7 +1386,7 @@ class _PrinterCard extends StatelessWidget {
                 Navigator.push(context, MaterialPageRoute(builder: (_) => WorkshopPage(client: client, printer: printer)));
               },
             ),
-          ]),
+          ])),
         ),
       );
 
@@ -1134,11 +1402,28 @@ class _PrinterCard extends StatelessWidget {
       ]);
 }
 
+/// What the printer list's order and summary depend on: online, state, file
+/// and minutes left. The same signature means no rebuild is needed.
+String fleetListSignature(List<PrinterStatus> all) => [
+      for (final s in all) '${s.online}/${s.state}/${s.filename}/${s.eta == null ? '' : (s.eta! / 60).round()}',
+    ].join('|');
+
+/// What to say when a scan found nothing, given the networks it swept.
+String noPrintersFound(List<String>? nets) => switch (nets) {
+      null => 'No printers answered.',
+      [] => 'This device isn\'t on a home network (Wi-Fi or cable), so there was nothing to scan. '
+          '${Platform.isIOS ? 'On iPhone and iPad, also check Settings → Printer Hub → Local Network is on. ' : ''}'
+          'You can add a printer by its address.',
+      final n => 'No printers answered on ${n.map((p) => '$p.x').join(', ')}. Is the printer on, and on this network? '
+          'You can also add it by its address.',
+    };
+
 class _DiscoverySheet extends StatefulWidget {
   final Set<String> known;
   final ValueChanged<FoundPrinter> onAdd;
   final ValueChanged<List<FoundPrinter>> onAddAll;
-  const _DiscoverySheet({required this.known, required this.onAdd, required this.onAddAll});
+  final VoidCallback? onManual; // nothing found: type the address instead
+  const _DiscoverySheet({required this.known, required this.onAdd, required this.onAddAll, this.onManual});
   @override
   State<_DiscoverySheet> createState() => _DiscoverySheetState();
 }
@@ -1147,11 +1432,21 @@ class _DiscoverySheetState extends State<_DiscoverySheet> {
   final _found = <FoundPrinter>[];
   double _progress = 0;
   bool _done = false;
+  List<String>? _nets; // what this sweep covers, to say so when nothing answers
 
   @override
   void initState() {
     super.initState();
     _start();
+  }
+
+  StreamSubscription<FoundPrinter>? _sub;
+  final _extra = <String>{}; // networks typed in by hand
+
+  @override
+  void dispose() {
+    _sub?.cancel(); // closing the sheet stops probing the network
+    super.dispose();
   }
 
   void _scan() {
@@ -1163,8 +1458,15 @@ class _DiscoverySheetState extends State<_DiscoverySheet> {
     _start();
   }
 
+  void _stop() {
+    _sub?.cancel();
+    setState(() => _done = true);
+  }
+
   void _start() {
-    discoverPrinters(onProgress: (p) {
+    _sub?.cancel(); // never two sweeps at once
+    networksToScan(extra: _extra).then((n) => mounted ? setState(() => _nets = n) : null).ignore();
+    _sub = discoverPrinters(extra: _extra, onProgress: (p) {
       if (mounted) setState(() => _progress = p);
     }).listen(
       (f) => mounted ? setState(() => _found.add(f)) : null,
@@ -1180,38 +1482,70 @@ class _DiscoverySheetState extends State<_DiscoverySheet> {
         child: Padding(
           padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            const Text('Find printers',
-                style: T.title),
+            Row(children: [
+              const Expanded(child: Text('Find printers', style: T.title)),
+              // Printers on another network (a VLAN, a second router).
+              TextButton(
+                onPressed: () async {
+                  final n = await askText(context, 'Scan another network', hint: 'First three numbers, e.g. 192.168.2', action: 'Scan');
+                  final pre = (n ?? '').trim().replaceAll(RegExp(r'\.$'), '');
+                  if (n == null || !context.mounted) return;
+                  if (!RegExp(r'^\d{1,3}\.\d{1,3}\.\d{1,3}$').hasMatch(pre)) {
+                    return toast(context, 'Type the first three numbers, like 192.168.2', error: true);
+                  }
+                  _extra.add(pre);
+                  _scan();
+                },
+                child: const Text('Other network…'),
+              ),
+            ]),
             const SizedBox(height: 4),
             Text(
               _done
-                  ? 'Finished. ${_found.isEmpty ? 'No printers answered.' : 'Tap Add to set one up.'}'
+                  ? 'Finished. ${_found.isEmpty ? noPrintersFound(_nets) : _new.isEmpty ? 'Every printer found is already added.' : 'Tap Add to set one up.'}'
+                      '${_found.isNotEmpty && _new.length < _found.length && _new.isNotEmpty ? ' (${_found.length - _new.length} already added)' : ''}'
                   : 'Looking for Klipper printers (Moonraker, port 7125) on your network…',
               style: TextStyle(color: C.muted),
             ),
             const SizedBox(height: 12),
             if (!_done)
-              ClipRRect(
-                borderRadius: BorderRadius.circular(99),
-                child: LinearProgressIndicator(value: _progress, minHeight: 6),
-              ),
-            const SizedBox(height: 8),
-            for (final f in _found)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.print_rounded, color: C.accent),
-                title: Text(f.name, style: const TextStyle(fontWeight: FontWeight.w700)),
-                subtitle: Text(f.host),
-                trailing: widget.known.contains(f.host)
-                    ? Text('Added', style: TextStyle(color: C.muted))
-                    : FilledButton(onPressed: () => widget.onAdd(f), child: const Text('Add')),
-              ),
-            if (_done)
-              Wrap(spacing: 8, children: [
-                OutlinedButton.icon(onPressed: _scan, icon: const Icon(Icons.refresh_rounded), label: const Text('Scan again')),
-                if (_new.length > 1)
-                  FilledButton.tonal(onPressed: () => widget.onAddAll(_new), child: Text('Add all ${_new.length}')),
+              Row(children: [
+                Expanded(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(99),
+                    child: LinearProgressIndicator(value: _progress, minHeight: 6),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Text('${(_progress * 100).round()}%', style: T.caption.copyWith(color: C.muted)),
+                TextButton(onPressed: _stop, child: const Text('Stop')),
               ]),
+            const SizedBox(height: 8),
+            // Many printers found: the list scrolls inside the sheet.
+            Flexible(
+              child: ListView(shrinkWrap: true, children: [
+                // In name order, not the order they answered in.
+                for (final f in [..._found]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase())))
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.print_rounded, color: C.accent),
+                    title: Text(f.name, style: const TextStyle(fontWeight: FontWeight.w700)),
+                    // What answered: Klipper's state and Moonraker's version.
+                    subtitle: Text([f.port == 7125 ? f.host : '${f.host}:${f.port}', if (f.klippy != null) 'Klipper ${f.klippy}', ?f.version].join(' · ')),
+                    trailing: widget.known.contains(f.host)
+                        ? Text('Added', style: TextStyle(color: C.muted))
+                        : FilledButton(onPressed: () => widget.onAdd(f), child: const Text('Add')),
+                  ),
+              ]),
+            ),
+            Wrap(spacing: 8, children: [
+              if (_done) OutlinedButton.icon(onPressed: _scan, icon: const Icon(Icons.refresh_rounded), label: const Text('Scan again')),
+              if (_done && _found.isEmpty && widget.onManual != null)
+                FilledButton.tonalIcon(onPressed: widget.onManual, icon: const Icon(Icons.add_rounded), label: const Text('Add by address')),
+              // No need to wait for the sweep to end to add what's already found.
+              if (_new.length > 1)
+                FilledButton.tonal(onPressed: () => widget.onAddAll(_new), child: Text('Add all ${_new.length}')),
+            ]),
           ]),
         ),
       );
@@ -1232,20 +1566,62 @@ class _PrinterDialogState extends State<PrinterDialog> {
       port: int.tryParse(_port.text.trim()) ?? 7125,
       apiKey: _key.text.trim().isEmpty ? null : _key.text.trim());
 
+  /// API key, camera, connection and slicer: hidden until needed.
+  late bool _more = _key.text.isNotEmpty || _cam.text.isNotEmpty || _slicer.text.isNotEmpty || _connection != Connection.auto;
+
+  /// The last Test result, shown in the dialog (a toast hides behind it on phones).
+  (bool, String)? _tested;
+  bool _testing = false;
+
+  void _report(bool ok, String msg) {
+    if (mounted) setState(() => _tested = (ok, msg));
+  }
+
   /// Asks Moonraker who it is, so a typo shows before you save.
   Future<void> _test() async {
-    if (_host.text.trim().isEmpty) return toast(context, 'Type the printer\'s address first', error: true);
+    setState(() {
+      _testing = true;
+      _tested = null;
+    });
+    try {
+      await _testOnce();
+    } finally {
+      if (mounted) setState(() => _testing = false);
+    }
+  }
+
+  Future<void> _testOnce() async {
+    final a = parseAddress(_host.text, _port.text);
+    if (a.error != null) return _report(false, a.error!);
     try {
       final r = await http
-          .get(Uri.parse('http://${_host.text.trim()}:${int.tryParse(_port.text.trim()) ?? 7125}/server/info'),
+          .get(Uri.parse('http://${a.host}:${a.port}/server/info'),
               headers: {if (_key.text.trim().isNotEmpty) 'X-Api-Key': _key.text.trim()})
           .timeout(const Duration(seconds: 5));
-      final info = jsonDecode(r.body)['result'] as Map?;
       if (!mounted) return;
-      if (r.statusCode != 200 || info == null) return toast(context, 'It answered, but not like Moonraker (HTTP ${r.statusCode})', error: true);
-      toast(context, 'Found Moonraker ${info['moonraker_version'] ?? ''} · Klipper ${info['klippy_state'] ?? '?'}');
+      if (r.statusCode == 401 || r.statusCode == 403) {
+        return _report(false, 'Moonraker is there but wants an API key (or this device added to trusted_clients).');
+      }
+      if (r.body.trimLeft().startsWith('<')) {
+        return _report(false, 'That\'s a web page, not Moonraker. Moonraker is usually on port 7125 (4408 on some Creality printers).');
+      }
+      final Object? body = r.statusCode == 200 ? jsonDecode(r.body) : null;
+      final info = body is Map && body['result'] is Map ? body['result'] as Map : null;
+      if (info == null) return _report(false, 'It answered, but not like Moonraker (HTTP ${r.statusCode})');
+      _report(true, 'Found Moonraker ${info['moonraker_version'] ?? ''} · Klipper ${info['klippy_state'] ?? '?'}');
+      // No name typed yet: use the printer's own host name.
+      if (_name.text.trim().isEmpty) {
+        try {
+          final pi = await http
+              .get(Uri.parse('http://${a.host}:${a.port}/printer/info'),
+                  headers: {if (_key.text.trim().isNotEmpty) 'X-Api-Key': _key.text.trim()})
+              .timeout(const Duration(seconds: 5));
+          final hn = (jsonDecode(pi.body) as Map?)?['result']?['hostname'];
+          if (mounted && hn is String && hn.isNotEmpty && _name.text.trim().isEmpty) setState(() => _name.text = hn);
+        } catch (_) {}
+      }
     } catch (e) {
-      if (mounted) toast(context, 'No answer from ${_host.text.trim()}: $e', error: true);
+      if (mounted) _report(false, 'No answer from ${a.host}:${a.port}: ${cleanError('$e')}');
     }
   }
 
@@ -1263,7 +1639,12 @@ class _PrinterDialogState extends State<PrinterDialog> {
               for (final c in cams) SimpleDialogOption(onPressed: () => Navigator.pop(ctx, c), child: Text(c)),
             ]),
           );
-    if (pick != null && mounted) setState(() => _cam.text = pick);
+    if (pick != null && mounted) {
+      setState(() {
+        _cam.text = pick;
+        _more = true; // show the field it filled
+      });
+    }
   }
 
   late final _name = TextEditingController(text: widget.initial?.name ?? '');
@@ -1277,11 +1658,13 @@ class _PrinterDialogState extends State<PrinterDialog> {
   String? _error;
 
   void _save() {
-    final host = _host.text.trim();
-    if (host.isEmpty) {
-      setState(() => _error = 'Enter the printer\'s IP address');
+    // "http://192.168.1.5:7125/" pasted from a browser works too.
+    final a = parseAddress(_host.text, _port.text);
+    if (a.error != null) {
+      setState(() => _error = a.error);
       return;
     }
+    final host = a.host;
     final code = _relay.text.trim();
     if (code.isNotEmpty) {
       try {
@@ -1302,7 +1685,7 @@ class _PrinterDialogState extends State<PrinterDialog> {
       Printer(
         name: opt(_name) ?? host,
         host: host,
-        port: int.tryParse(_port.text) ?? 7125,
+        port: a.port,
         apiKey: opt(_key),
         cameraUrl: opt(_cam),
         relayCode: opt(_relay),
@@ -1321,13 +1704,18 @@ class _PrinterDialogState extends State<PrinterDialog> {
         child: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             _field(_name, 'Name', hint: 'K2 Plus'),
-            _field(_host, 'IP address', hint: '192.168.1.50'),
+            _field(_host, 'IP address or name', hint: '192.168.1.50 or k2.local'),
             _field(_port, 'Moonraker port', number: true),
-            _field(_key, 'API key (optional)'),
-            _field(_cam, 'Camera URL (optional)', hint: 'Leave empty to auto-detect'),
+            // A secret like the API key: hidden until asked.
             _field(_relay, 'Remote access code (optional)',
                 hint: 'PHB1:… from your home bridge, for use away from home',
+                obscure: !_showCode,
                 suffix: Row(mainAxisSize: MainAxisSize.min, children: [
+                  IconButton(
+                    tooltip: _showCode ? 'Hide the code' : 'Show the code',
+                    icon: Icon(_showCode ? Icons.visibility_off_outlined : Icons.visibility_outlined),
+                    onPressed: () => setState(() => _showCode = !_showCode),
+                  ),
                   IconButton(
                     tooltip: 'Paste',
                     icon: const Icon(Icons.content_paste_rounded),
@@ -1345,6 +1733,15 @@ class _PrinterDialogState extends State<PrinterDialog> {
                       onPressed: _scanRelay,
                     ),
                 ])),
+            if (_more) ...[
+            _field(_key, 'API key (optional)',
+                obscure: !_showKey,
+                suffix: IconButton(
+                  tooltip: _showKey ? 'Hide the key' : 'Show the key',
+                  icon: Icon(_showKey ? Icons.visibility_off_outlined : Icons.visibility_outlined),
+                  onPressed: () => setState(() => _showKey = !_showKey),
+                )),
+            _field(_cam, 'Camera URL (optional)', hint: 'Leave empty to auto-detect'),
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 6),
               child: DropdownButtonFormField<Connection>(
@@ -1360,13 +1757,33 @@ class _PrinterDialogState extends State<PrinterDialog> {
             ),
             _field(_slicer, 'Slicer address (optional)',
                 hint: 'e.g. 100.85.247.10:7070, to slice without the relay'),
-            if (_error != null) Text(_error!, style: const TextStyle(color: C.danger)),
+            ] else
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () => setState(() => _more = true),
+                  icon: const Icon(Icons.expand_more_rounded, size: 18),
+                  label: const Text('More options: API key, camera, connection'),
+                ),
+              ),
+            if (_error != null) Text(_error!, style: TextStyle(color: C.ink(C.danger))),
+            if (_testing)
+              const Padding(padding: EdgeInsets.only(top: 8), child: LinearProgressIndicator())
+            else if (_tested case (final ok, final msg))
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Icon(ok ? Icons.check_circle_rounded : Icons.error_outline_rounded, size: 18, color: ok ? C.ink(C.accent) : C.ink(C.danger)),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text(msg, style: T.small.copyWith(color: ok ? null : C.ink(C.danger)))),
+                ]),
+              ),
           ]),
         ),
       ),
       actions: [
         TextButton.icon(
-          onPressed: _test,
+          onPressed: _testing ? null : _test,
           icon: const Icon(Icons.network_check_rounded, size: 18),
           label: const Text('Test'),
         ),
@@ -1391,14 +1808,26 @@ class _PrinterDialogState extends State<PrinterDialog> {
     });
   }
 
+  bool _showKey = false; // the API key is hidden like a password until asked
+  bool _showCode = false; // so is the remote access code
+
   Widget _field(TextEditingController c, String label,
-          {String? hint, bool number = false, Widget? suffix}) =>
+          {String? hint, bool number = false, Widget? suffix, bool obscure = false}) =>
       Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: TextField(
           controller: c,
+          obscureText: obscure,
+          autocorrect: !obscure,
+          enableSuggestions: !obscure,
           keyboardType: number ? TextInputType.number : null,
           decoration: InputDecoration(labelText: label, hintText: hint, suffixIcon: suffix),
+          // A Test result is for the address it was run on.
+          onChanged: identical(c, _host) || identical(c, _port) || identical(c, _key)
+              ? (_) {
+                  if (_tested != null) setState(() => _tested = null);
+                }
+              : null,
         ),
       );
 }
@@ -1408,7 +1837,10 @@ class StreamGroupLite {
   static Stream<void> merge(List<Stream<Object?>> streams) {
     late StreamController<void> c;
     final subs = <StreamSubscription<Object?>>[];
-    c = StreamController<void>(
+    // Broadcast, so the sources are let go once the last listener leaves
+    // (asBroadcastStream on top never cancelled them: one more set of
+    // listeners every time the printer list changed).
+    c = StreamController<void>.broadcast(
       onListen: () {
         for (final s in streams) {
           subs.add(s.listen((_) => c.add(null)));
@@ -1418,8 +1850,29 @@ class StreamGroupLite {
         for (final s in subs) {
           await s.cancel();
         }
+        subs.clear();
       },
     );
     return c.stream;
   }
 }
+
+
+/// Runs [action] on every client, carrying on after failures; returns the
+/// ones that failed.
+Future<List<MoonrakerClient>> eachPrinter(List<MoonrakerClient> cs, Future<void> Function(MoonrakerClient) action) async {
+  final failed = <MoonrakerClient>[];
+  for (final c in cs) {
+    try {
+      await action(c);
+    } catch (_) {
+      failed.add(c);
+    }
+  }
+  return failed;
+}
+
+/// "Paused 3 printers" or "Paused 2 of 3; failed: 10.0.0.5".
+String fleetResult(String done, int total, List<MoonrakerClient> failed) => failed.isEmpty
+    ? '$done ($total printer${total == 1 ? '' : 's'})'
+    : '$done ${total - failed.length} of $total; failed: ${failed.map((c) => c.host).join(', ')}';

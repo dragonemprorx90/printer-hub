@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:hub_link/hub_link.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
@@ -34,11 +35,39 @@ class _ScanPage extends StatefulWidget {
 
 class _ScanPageState extends State<_ScanPage> {
   bool _done = false;
+  final _cam = MobileScannerController();
+
+  @override
+  void dispose() {
+    _cam.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: Text(widget.title)),
-        body: MobileScanner(
+        appBar: AppBar(title: Text(widget.title), actions: [
+          // No camera handy: paste the code from the clipboard instead.
+          IconButton(
+            tooltip: 'Paste the code instead',
+            icon: const Icon(Icons.content_paste_rounded),
+            onPressed: () async {
+              final t = (await Clipboard.getData('text/plain'))?.text?.trim();
+              if (!context.mounted) return;
+              if (t == null || t.isEmpty) {
+                ScaffoldMessenger.of(context)
+                    .showSnackBar(const SnackBar(content: Text('Nothing to paste: copy the code first')));
+                return;
+              }
+              _done = true;
+              Navigator.pop(context, t);
+            },
+          ),
+          if (!Platform.isMacOS)
+            IconButton(tooltip: 'Torch', icon: const Icon(Icons.flashlight_on_outlined), onPressed: _cam.toggleTorch),
+        ]),
+        body: Stack(children: [
+          MobileScanner(
+          controller: _cam,
           onDetect: (capture) {
             final v = capture.barcodes.firstOrNull?.rawValue;
             if (_done || v == null || v.isEmpty) return;
@@ -48,10 +77,27 @@ class _ScanPageState extends State<_ScanPage> {
           errorBuilder: (context, error) => Center(
             child: Padding(
               padding: const EdgeInsets.all(24),
-              child: Text('Camera unavailable: ${error.errorCode.name}',
+              child: Text(
+                  error.errorCode == MobileScannerErrorCode.permissionDenied
+                      ? 'Camera access is off for Printer Hub. Allow it in the system settings, or paste the code instead (top right).'
+                      : 'Camera unavailable: ${error.errorCode.name}. You can paste the code instead (top right).',
                   textAlign: TextAlign.center),
             ),
           ),
-        ),
+          ),
+          // Where to hold the code.
+          IgnorePointer(
+            child: Center(
+              child: Container(
+                width: 240,
+                height: 240,
+                decoration: BoxDecoration(
+                  border: Border.all(color: Colors.white70, width: 2),
+                  borderRadius: BorderRadius.circular(16),
+                ),
+              ),
+            ),
+          ),
+        ]),
       );
 }

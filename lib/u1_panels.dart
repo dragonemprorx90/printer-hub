@@ -8,6 +8,8 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'insights.dart';
+import 'core_errors.dart';
+import 'core_util.dart';
 import 'moonraker.dart';
 import 'scan.dart';
 import 'settings.dart';
@@ -24,9 +26,9 @@ class HeaterPanel extends StatelessWidget {
     if (d['connected'] != true) return 'Not connected';
     if (d['fault'] == true) return 'Fault: ${d['fault_reason'] ?? 'unknown'}';
     final mode = '${d['mode'] ?? 'off'}';
-    if (mode == 'drying') return 'Drying filament at ${(d['target'] as num? ?? 0).round()}°C';
-    if (d['heating'] == true) return 'Heating to ${(d['target'] as num? ?? 0).round()}°C';
-    return mode == 'off' ? 'Off' : mode[0].toUpperCase() + mode.substring(1);
+    if (mode == 'drying') return 'Drying filament at ${Units.deg(d['target'] as num? ?? 0, unit: true)}';
+    if (d['heating'] == true) return 'Heating to ${Units.deg(d['target'] as num? ?? 0, unit: true)}';
+    return mode == 'off' || mode.isEmpty ? 'Off' : mode[0].toUpperCase() + mode.substring(1);
   }
 
   Future<void> _dry(BuildContext context) async {
@@ -39,7 +41,7 @@ class HeaterPanel extends StatelessWidget {
           for (final (m, t, h) in dryPresets)
             ListTile(
               title: Text(m),
-              trailing: Text('${t.clamp(30, 70)}°C · $h h${t > 70 ? ' (heater max)' : ''}'),
+              trailing: Text('${Units.deg(t.clamp(30, 70), unit: true)} · $h h${t > 70 ? ' (heater max)' : ''}'),
               onTap: () => Navigator.pop(ctx, (m, t, h)),
             ),
           ListTile(title: const Text('Choose temperature and time…'), onTap: () => Navigator.pop(ctx, ('', 0, 0))),
@@ -49,15 +51,18 @@ class HeaterPanel extends StatelessWidget {
     if (preset == null || !context.mounted) return;
     int? t = preset.$2, h = preset.$3;
     if (preset.$1.isEmpty) {
-      t = await askNumber(context, 'Drying temperature', presets: const [40, 45, 50, 55, 60, 65]);
+      t = await askNumber(context, 'Drying temperature', presets: const [40, 45, 50, 55, 60, 65], min: 30, max: 70);
       if (t == null || !context.mounted) return;
-      h = await askNumber(context, 'Drying time', presets: const [2, 4, 6, 8, 12], unit: ' h');
+      h = await askNumber(context, 'Drying time', presets: const [2, 4, 6, 8, 12], unit: ' h', min: 1, max: 12);
       if (h == null || !context.mounted) return;
     }
     final tc = t.clamp(30, 70), hc = h.clamp(1, 12);
     if (!await confirm(context, 'Start drying at $tc°C for $hc h?', action: 'Start') || !context.mounted) return;
-    await run(context, () => client.heaterCommand('drying_start', {'target_c': tc, 'hours': hc}),
-        done: 'Drying at $tc°C for $hc h');
+    // Only a start that worked goes in the drying log.
+    if (!await run(context, () => client.heaterCommand('drying_start', {'target_c': tc, 'hours': hc}),
+        done: 'Drying at $tc°C for $hc h')) {
+      return;
+    }
     settings.setJsonList('dryLog', [
       ...settings.jsonList('dryLog'),
       {'spool': preset.$1.isEmpty ? 'DragonBreath $tc°C' : 'DragonBreath ${preset.$1}', 'at': DateTime.now().millisecondsSinceEpoch},
@@ -182,7 +187,12 @@ Future<void> editLane(BuildContext context, MoonrakerClient client, CfsSlot slot
               const SizedBox(height: 8),
               Wrap(spacing: 8, runSpacing: 8, children: [
                 for (final c in _colors)
-                  InkWell(
+                  // Screen readers hear the colour's name and which is chosen.
+                  Semantics(
+                    button: true,
+                    selected: c == color,
+                    label: colorName(0xFF000000 | c),
+                    child: InkWell(
                     onTap: () => set(() => color = c),
                     customBorder: const CircleBorder(),
                     child: Container(
@@ -195,6 +205,7 @@ Future<void> editLane(BuildContext context, MoonrakerClient client, CfsSlot slot
                             color: c == color ? C.accent : C.border, width: c == color ? 3 : 1),
                       ),
                     ),
+                  ),
                   ),
               ]),
             ]),
@@ -261,8 +272,9 @@ class TimelapsePanel extends StatefulWidget {
 }
 
 class _TimelapsePanelState extends State<TimelapsePanel> {
+  bool _all = false; // more than 20: show every one
   late var _list =
-      widget.client.timelapses().catchError((_) => <(String, int, DateTime)>[]);
+      widget.client.timelapses();
 
   Future<void> _delete(String path) async {
     if (!await confirm(context, 'Delete this timelapse?',
@@ -271,7 +283,8 @@ class _TimelapsePanelState extends State<TimelapsePanel> {
       return;
     }
     await run(context, () => widget.client.deleteTimelapse(path), done: 'Deleted');
-    setState(() => _list = widget.client.timelapses().catchError((_) => <(String, int, DateTime)>[]));
+    if (!mounted) return; // left the page meanwhile
+    setState(() => _list = widget.client.timelapses());
   }
   final _busy = <String>{};
 
@@ -288,22 +301,61 @@ class _TimelapsePanelState extends State<TimelapsePanel> {
     }
   }
 
+  bool _failed = false; // the last read failed (for the spinner while retrying)
+
   @override
   Widget build(BuildContext context) => FutureBuilder<List<(String, int, DateTime)>>(
         future: _list,
         builder: (context, snap) {
+          // Retrying after an error: keep the panel, with a spinner.
+          if (snap.connectionState == ConnectionState.waiting && _failed) {
+            return const Panel(title: 'Timelapses', icon: Icons.movie_outlined, child: LinearProgressIndicator());
+          }
+          _failed = snap.hasError;
+          // Couldn't read them (the printer is up): say so instead of hiding the panel.
+          if (snap.hasError && widget.client.status.online) {
+            return Panel(
+              title: 'Timelapses',
+              icon: Icons.movie_outlined,
+              child: Row(children: [
+                Expanded(child: Text('Couldn\'t read the timelapses: ${cleanError('${snap.error}')}', style: TextStyle(color: C.muted))),
+                TextButton(onPressed: () => setState(() => _list = widget.client.timelapses()), child: const Text('Retry')),
+              ]),
+            );
+          }
           final vids = snap.data ?? const [];
           if (vids.isEmpty) return const SizedBox.shrink();
           return Panel(
             title: 'Timelapses',
             icon: Icons.movie_outlined,
             child: Column(children: [
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Text('${vids.length} videos · ${fmtBytes(vids.fold(0, (a, v) => a + v.$2))}',
-                    style: T.small.copyWith(color: C.muted)),
-              ),
-              for (final (path, size, at) in vids.take(20))
+              Row(children: [
+                Expanded(
+                  child: Text('${vids.length} videos · ${fmtBytes(vids.fold(0, (a, v) => a + v.$2))}',
+                      style: T.small.copyWith(color: C.muted)),
+                ),
+                // Free space in one go: every video older than 30 days.
+                if (vids.where((v) => DateTime.now().difference(v.$3).inDays > 30).toList() case final old when old.isNotEmpty)
+                  TextButton(
+                    onPressed: () async {
+                      if (!await confirm(context, 'Delete ${old.length} old timelapse${old.length == 1 ? '' : 's'}?',
+                              message: 'Videos older than 30 days (${fmtBytes(old.fold(0, (a, v) => a + v.$2))}) are removed from the printer.',
+                              action: 'Delete',
+                              danger: true) ||
+                          !context.mounted) {
+                        return;
+                      }
+                      await run(context, () async {
+                        for (final v in old) {
+                          await widget.client.deleteTimelapse(v.$1);
+                        }
+                      }, done: 'Deleted ${old.length}');
+                      if (mounted) setState(() => _list = widget.client.timelapses());
+                    },
+                    child: const Text('Delete older than 30 days'),
+                  ),
+              ]),
+              for (final (path, size, at) in vids.take(_all ? vids.length : 20))
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   title: Text(path.replaceAll(RegExp(r'_\d{14}\.mp4$'), ''),
@@ -336,6 +388,11 @@ class _TimelapsePanelState extends State<TimelapsePanel> {
                     ),
                   ]),
                 ),
+              if (vids.length > 20)
+                TextButton(
+                  onPressed: () => setState(() => _all = !_all),
+                  child: Text(_all ? 'Show fewer' : 'Show all ${vids.length}'),
+                ),
             ]),
           );
         },
@@ -359,7 +416,9 @@ class SpoolmanPanel extends StatefulWidget {
 }
 
 class _SpoolmanPanelState extends State<SpoolmanPanel> {
-  String _spoolFind = '', _spoolSort = '';
+  String _spoolFind = '';
+  String _spoolSort = settings.text('spoolSort'); // remembered
+  final _spoolFindCtl = TextEditingController();
   late Future<(List<Spool>, int?)?> _data = _load();
 
   Future<(List<Spool>, int?)?> _load() async {
@@ -415,7 +474,7 @@ class _SpoolmanPanelState extends State<SpoolmanPanel> {
           const ListTile(title: Text('Add the spool in…')),
           for (final l in lanes)
             ListTile(
-              leading: CircleAvatar(radius: 12, backgroundColor: Color(l.color!)),
+              leading: CircleAvatar(radius: 12, backgroundColor: Color(l.color ?? 0xFF808080)),
               title: Text('Lane ${l.label} · ${l.material}'),
               onTap: () => Navigator.pop(ctx, l),
             ),
@@ -430,14 +489,14 @@ class _SpoolmanPanelState extends State<SpoolmanPanel> {
     if (pick == null || !mounted) return;
     if (pick is! CfsSlot) return _addManual();
     final g = await askNumber(context, 'Filament weight on the spool',
-        presets: const [1000, 750, 500, 250], unit: ' g');
+        presets: const [1000, 750, 500, 250], unit: ' g', min: 1, max: 10000);
     if (g == null || g <= 0 || !mounted) return;
     await run(context, () async {
       final id = await c.addSpool(
-          vendor: 'Generic', material: pick.material, color: pick.color!, grams: g.toDouble());
+          vendor: 'Generic', material: pick.material, color: pick.color ?? 0xFF808080, grams: g.toDouble());
       await c.setLaneSpool(pick.lane!, id);
     }, done: 'Spool added to lane ${pick.label}');
-    _reload();
+    if (mounted) _reload();
   }
 
   Future<void> _addManual() async {
@@ -461,7 +520,12 @@ class _SpoolmanPanelState extends State<SpoolmanPanel> {
               const SizedBox(height: 12),
               Wrap(spacing: 8, runSpacing: 8, children: [
                 for (final c in _colors)
-                  InkWell(
+                  // Screen readers hear the colour's name and which is chosen.
+                  Semantics(
+                    button: true,
+                    selected: c == color,
+                    label: colorName(0xFF000000 | c),
+                    child: InkWell(
                     onTap: () => set(() => color = c),
                     customBorder: const CircleBorder(),
                     child: Container(
@@ -473,6 +537,7 @@ class _SpoolmanPanelState extends State<SpoolmanPanel> {
                         border: Border.all(color: c == color ? C.accent : C.border, width: c == color ? 3 : 1),
                       ),
                     ),
+                  ),
                   ),
               ]),
               const SizedBox(height: 12),
@@ -492,12 +557,16 @@ class _SpoolmanPanelState extends State<SpoolmanPanel> {
     );
     if (ok != true || !mounted) return;
     final name = vendor.text.trim().isEmpty ? 'Generic' : vendor.text.trim();
+    final g = double.tryParse(grams.text.trim().replaceAll(',', '.'));
+    vendor.dispose();
+    grams.dispose();
+    // A typo used to become 1000 g silently.
+    if (g == null || !g.isFinite || g <= 0 || g > 10000) return toast(context, 'Enter the grams on the spool (1–10000)', error: true);
     await run(
         context,
-        () => widget.client.addSpool(
-            vendor: name, material: material, color: color, grams: double.tryParse(grams.text) ?? 1000),
+        () => widget.client.addSpool(vendor: name, material: material, color: color, grams: g),
         done: 'Spool added');
-    _reload();
+    if (mounted) _reload();
   }
 
   Future<void> _pick(Spool sp, int? active) async {
@@ -582,15 +651,18 @@ class _SpoolmanPanelState extends State<SpoolmanPanel> {
           ];
           if (_spoolSort == 'left') spools.sort((a, b) => (a.remaining ?? 1e9).compareTo(b.remaining ?? 1e9));
           if (_spoolSort == 'material') spools.sort((a, b) => a.material.compareTo(b.material));
+          final low = all.where((sp) => (sp.remaining ?? 1e9) < settings.number('shopLimit', 200)).length;
           return Panel(
-            title: 'Spools',
+            // How many are running low (Workshop's shopping-list limit).
+            title: low == 0 ? 'Spools' : 'Spools · $low low',
             icon: Icons.album_outlined,
             trailing: Row(mainAxisSize: MainAxisSize.min, children: [
               if (canScan)
                 IconButton(
                     tooltip: 'Scan spool label',
                     icon: const Icon(Icons.qr_code_scanner_rounded),
-                    onPressed: () => _scan(spools, active)),
+                    // The whole list: a search mustn't hide the scanned spool.
+                    onPressed: () => _scan(all, active)),
               IconButton(tooltip: 'Add spool', icon: const Icon(Icons.add_rounded), onPressed: _add),
               IconButton(
                 tooltip: 'Copy the spool list',
@@ -607,7 +679,7 @@ class _SpoolmanPanelState extends State<SpoolmanPanel> {
               ),
               IconButton(tooltip: 'Refresh', icon: const Icon(Icons.refresh_rounded), onPressed: _reload),
             ]),
-            child: spools.isEmpty
+            child: all.isEmpty
                 ? Text('No spools yet. Add them in Spoolman.', style: TextStyle(color: C.muted))
                 : Column(children: [
                     Align(
@@ -620,7 +692,21 @@ class _SpoolmanPanelState extends State<SpoolmanPanel> {
                       Row(children: [
                         Expanded(
                           child: TextField(
-                            decoration: const InputDecoration(isDense: true, hintText: 'Find a spool (brand, material, colour)', prefixIcon: Icon(Icons.search_rounded)),
+                            decoration: InputDecoration(
+                                isDense: true,
+                                hintText: 'Find a spool (brand, material, colour)',
+                                prefixIcon: const Icon(Icons.search_rounded),
+                                suffixIcon: _spoolFind.isEmpty
+                                    ? null
+                                    : IconButton(
+                                        tooltip: 'Clear search',
+                                        icon: const Icon(Icons.close_rounded, size: 18),
+                                        onPressed: () => setState(() {
+                                          _spoolFindCtl.clear();
+                                          _spoolFind = '';
+                                        }),
+                                      )),
+                            controller: _spoolFindCtl,
                             onChanged: (v) => setState(() => _spoolFind = v),
                           ),
                         ),
@@ -628,7 +714,10 @@ class _SpoolmanPanelState extends State<SpoolmanPanel> {
                           tooltip: 'Sort',
                           icon: const Icon(Icons.sort_rounded),
                           initialValue: _spoolSort,
-                          onSelected: (v) => setState(() => _spoolSort = v),
+                          onSelected: (v) {
+                            settings.setText('spoolSort', v);
+                            setState(() => _spoolSort = v);
+                          },
                           itemBuilder: (_) => const [
                             PopupMenuItem(value: '', child: Text('As in Spoolman')),
                             PopupMenuItem(value: 'left', child: Text('Least left first')),
@@ -636,6 +725,11 @@ class _SpoolmanPanelState extends State<SpoolmanPanel> {
                           ],
                         ),
                       ]),
+                    if (spools.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        child: Text('No spool matches "$_spoolFind"', style: TextStyle(color: C.muted)),
+                      ),
                     for (final sp in spools)
                       ListTile(
                         contentPadding: EdgeInsets.zero,
@@ -799,15 +893,91 @@ class HealthPanel extends StatefulWidget {
   State<HealthPanel> createState() => _HealthPanelState();
 }
 
+/// Endstops on demand: press a switch by hand, check again, see it change.
+class _Endstops extends StatefulWidget {
+  final MoonrakerClient client;
+  const _Endstops({required this.client});
+  @override
+  State<_Endstops> createState() => _EndstopsState();
+}
+
+class _EndstopsState extends State<_Endstops> {
+  Future<Map<String, bool>>? _q;
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder<PrinterStatus>(
+        stream: widget.client.stream, // the button follows a print starting or ending
+        builder: (context, _) => _build(context),
+      );
+
+  Widget _build(BuildContext context) {
+    final busy = const {'printing', 'paused'}.contains(widget.client.status.state);
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Expanded(child: Text('Endstops', style: T.label.copyWith(color: C.muted))),
+          TextButton.icon(
+            onPressed: busy || !widget.client.status.online ? null : () => setState(() => _q = widget.client.queryEndstops()),
+            icon: const Icon(Icons.sensors_rounded, size: 18),
+            label: Text(_q == null ? 'Check' : 'Check again'),
+          ),
+        ]),
+        if (busy) Text('Available when no print is running.', style: T.caption.copyWith(color: C.muted)),
+        if (_q != null)
+          FutureBuilder<Map<String, bool>>(
+            future: _q,
+            builder: (_, s) {
+              if (s.hasError) return Text(cleanError('${s.error}'), style: T.small.copyWith(color: C.ink(C.danger)));
+              if (!s.hasData) return const LinearProgressIndicator();
+              if (s.data!.isEmpty) return Text('The printer reports no endstops.', style: T.small.copyWith(color: C.muted));
+              return Wrap(spacing: 16, runSpacing: 6, children: [
+                for (final e in s.data!.entries)
+                  Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(e.value ? Icons.radio_button_checked_rounded : Icons.radio_button_unchecked_rounded,
+                        size: 16, color: e.value ? C.ink(C.warn) : C.muted),
+                    const SizedBox(width: 4),
+                    Text('${e.key.replaceAll('_', ' ')}: ${e.value ? 'triggered' : 'open'}', style: T.small),
+                  ]),
+              ]);
+            },
+          ),
+      ]),
+    );
+  }
+}
+
 class _HealthPanelState extends State<HealthPanel> {
   late var _data = widget.client.health();
+  var _asked = DateTime.now(); // when the health was last read
+  late var _updates = _loadUpdates();
+  Future<List<(String, String, String)>> _loadUpdates() =>
+      widget.client.updatesWaiting().catchError((_) => <(String, String, String)>[]);
 
   @override
   Widget build(BuildContext context) => FutureBuilder<(List<(String, String)>, List<String>)>(
         future: _data,
         builder: (context, snap) {
           final d = snap.data;
-          if (d == null || d.$1.isEmpty) return const SizedBox.shrink();
+          if (d == null) return const SizedBox.shrink(); // still reading
+          if (d.$1.isEmpty) {
+            // Nothing came back: say so (the panel used to just disappear).
+            return Panel(
+              title: 'Printer health',
+              icon: Icons.monitor_heart_outlined,
+              child: Row(children: [
+                Expanded(child: Text('Couldn\'t read the printer\'s health. Is it on and reachable?', style: TextStyle(color: C.muted))),
+                TextButton(
+                  onPressed: () => setState(() {
+                    _data = widget.client.health();
+                    _asked = DateTime.now();
+                    _updates = _loadUpdates();
+                  }),
+                  child: const Text('Retry'),
+                ),
+              ]),
+            );
+          }
           final (rows, problems) = d;
           // Version changes since last time (Klipper, Moonraker, firmware…), kept on this device.
           final key = 'health.versions.${widget.client.host}:${widget.client.port}';
@@ -816,12 +986,17 @@ class _HealthPanelState extends State<HealthPanel> {
             for (final e in (jsonDecode(settings.text(key, '{}')) as Map).entries) '${e.key}': '${e.value}',
           };
           final changes = versionChanges(before, now);
-          if (changes.isNotEmpty) {
-            final log = settings.strings('$key.log');
-            settings.setStrings('$key.log', [...log, for (final c in changes) '${fmtDate(DateTime.now())} $c'].reversed.take(20).toList().reversed.toList());
+          final log = [
+            ...settings.strings('$key.log'),
+            for (final c in changes) '${fmtDate(DateTime.now())} $c',
+          ].reversed.take(20).toList().reversed.toList();
+          // Saved after this frame: writing settings while building rebuilds the whole app mid-build.
+          if (now.isNotEmpty && jsonEncode(now) != jsonEncode(before)) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (changes.isNotEmpty) settings.setStrings('$key.log', log);
+              settings.setText(key, jsonEncode(now));
+            });
           }
-          if (now.isNotEmpty && jsonEncode(now) != jsonEncode(before)) settings.setText(key, jsonEncode(now));
-          final log = settings.strings('$key.log');
           return Panel(
             title: 'Printer health',
             icon: Icons.monitor_heart_outlined,
@@ -838,7 +1013,11 @@ class _HealthPanelState extends State<HealthPanel> {
               IconButton(
                 tooltip: 'Refresh',
                 icon: const Icon(Icons.refresh_rounded),
-                onPressed: () => setState(() => _data = widget.client.health()),
+                onPressed: () => setState(() {
+                  _data = widget.client.health();
+                  _asked = DateTime.now();
+                  _updates = _loadUpdates();
+                }),
               ),
             ]),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -856,11 +1035,16 @@ class _HealthPanelState extends State<HealthPanel> {
                   padding: const EdgeInsets.only(bottom: 6),
                   child: Text('No problems found', style: TextStyle(color: C.muted)),
                 ),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text('Checked at ${fmtTime(_asked)}', style: T.caption.copyWith(color: C.muted)),
+              ),
               Wrap(spacing: 28, runSpacing: 12, children: [
                 for (final (k, v) in rows) StatTile(label: k, value: v),
               ]),
+              _Endstops(client: widget.client),
               FutureBuilder<List<(String, String, String)>>(
-                future: widget.client.updatesWaiting().catchError((_) => <(String, String, String)>[]),
+                future: _updates, // once, not on every status update
                 builder: (_, u) => (u.data ?? const []).isEmpty
                     ? const SizedBox.shrink()
                     : Padding(
@@ -878,7 +1062,7 @@ class _HealthPanelState extends State<HealthPanel> {
                     ActionChip(
                       avatar: const Icon(Icons.article_outlined, size: 16),
                       label: Text(l),
-                      onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => _LogPage(client: widget.client, name: l))),
+                      onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => LogPage(client: widget.client, name: l))),
                     ),
                 ]),
               ),
@@ -949,8 +1133,25 @@ class RulesPanel extends StatefulWidget {
 
 class _RulesPanelState extends State<RulesPanel> {
   late Future<List<Map<String, dynamic>>> _rules = widget.client.rules();
+
+  /// The printer's rules right now, for changing and saving them. A failed
+  /// read throws (so "[] + the new rule" is never saved over the others).
+  Future<List<Map<String, dynamic>>> _fresh() => widget.client.rules();
+
+  /// Saves [next], made from [based] (the rules as shown). Reads the rules
+  /// again first and refuses if they changed meanwhile (another device, a
+  /// rule that ran once and removed itself) or couldn't be read: saving
+  /// would otherwise overwrite or wipe them.
+  Future<void> _saveOn(List<Map<String, dynamic>> based, List<Map<String, dynamic>> next) async {
+    final now = await _fresh();
+    if (jsonEncode(now) != jsonEncode(based)) {
+      if (mounted) setState(() => _rules = Future.value(now));
+      throw MoonrakerError('The rules changed on the printer since they were shown. They\'re up to date now: try again.');
+    }
+    await widget.client.setRules(next);
+  }
   // When each rule last ran, written by the home bridge.
-  late final Future<Map> _ran = widget.client.dbGet('rules_ran').then((v) => v is Map ? v : const {}).catchError((_) => const {});
+  late Future<Map> _ran = widget.client.dbGet('rules_ran').then((v) => v is Map ? v : const {}).catchError((_) => const {});
 
   List<(String, String)> _actions(PrinterStatus s) => [
         ('Send me a picture', '@picture'),
@@ -974,14 +1175,19 @@ class _RulesPanelState extends State<RulesPanel> {
 
   Future<void> _add() async {
     final c = widget.client;
+    // Fifteen choices: the sheet scrolls on phones instead of cutting the last ones off.
     final on = await showModalBottomSheet<String>(
       context: context,
+      isScrollControlled: true,
       builder: (ctx) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          const ListTile(title: Text('When…')),
-          for (final e in _triggers.entries)
-            ListTile(title: Text(e.value), onTap: () => Navigator.pop(ctx, e.key)),
-        ]),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.8),
+          child: ListView(shrinkWrap: true, children: [
+            const ListTile(title: Text('When…')),
+            for (final e in _triggers.entries)
+              ListTile(title: Text(e.value), onTap: () => Navigator.pop(ctx, e.key)),
+          ]),
+        ),
       ),
     );
     if (on == null || !mounted) return;
@@ -1010,12 +1216,16 @@ class _RulesPanelState extends State<RulesPanel> {
     final acts = _actions(c.status);
     final pick = await showModalBottomSheet<(String, String)>(
       context: context,
+      isScrollControlled: true,
       builder: (ctx) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          const ListTile(title: Text('…do this')),
-          for (final a in acts) ListTile(title: Text(a.$1), onTap: () => Navigator.pop(ctx, a)),
-          ListTile(title: const Text('Custom G-code…'), onTap: () => Navigator.pop(ctx, ('', ''))),
-        ]),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.8),
+          child: ListView(shrinkWrap: true, children: [
+            const ListTile(title: Text('…do this')),
+            for (final a in acts) ListTile(title: Text(a.$1), onTap: () => Navigator.pop(ctx, a)),
+            ListTile(title: const Text('Custom G-code…'), onTap: () => Navigator.pop(ctx, ('', ''))),
+          ]),
+        ),
       ),
     );
     if (pick == null || !mounted) return;
@@ -1089,8 +1299,15 @@ class _RulesPanelState extends State<RulesPanel> {
       if (g == null || g.isEmpty || !mounted) return;
       (label, gcode) = (g, g);
     }
+    final List<Map<String, dynamic>> current;
+    try {
+      current = await _fresh();
+    } catch (e) {
+      if (mounted) toast(context, '$e', error: true);
+      return;
+    }
     final list = [
-      ...await _rules,
+      ...current,
       {
         'on': on,
         'at': ?at,
@@ -1102,7 +1319,7 @@ class _RulesPanelState extends State<RulesPanel> {
     ];
     if (!mounted) return;
     await run(context, () => c.setRules(list), done: 'Rule added');
-    setState(() => _rules = c.rules());
+    if (mounted) setState(() => _rules = c.rules());
   }
 
   Future<void> _templates() async {
@@ -1117,10 +1334,8 @@ class _RulesPanelState extends State<RulesPanel> {
       ),
     );
     if (pick == null || !mounted) return;
-    final list = [...await _rules, pick];
-    if (!mounted) return;
-    await run(context, () => widget.client.setRules(list), done: 'Rule added');
-    setState(() => _rules = widget.client.rules());
+    await run(context, () async => widget.client.setRules([...await _fresh(), pick]), done: 'Rule added');
+    if (mounted) setState(() => _rules = widget.client.rules());
   }
 
   /// Does the rule's action once, now, from the app (asks first). The bridge-only
@@ -1150,7 +1365,7 @@ class _RulesPanelState extends State<RulesPanel> {
     final c = widget.client;
     switch (v) {
       case 'off' || 'on':
-        await run(context, () => c.setRules([for (final r in rules) {...r, 'off': v == 'off'}]),
+        await run(context, () => _saveOn(rules, [for (final r in rules) {...r, 'off': v == 'off'}]),
             done: v == 'off' ? 'Every rule is off' : 'Every rule is on');
       case 'copy':
         Clipboard.setData(ClipboardData(text: jsonEncode(rules)));
@@ -1161,7 +1376,7 @@ class _RulesPanelState extends State<RulesPanel> {
         try {
           final added = [for (final r in jsonDecode(t) as List) Map<String, dynamic>.from(r as Map)];
           if (added.any((r) => r['on'] is! String || r['do'] is! String)) throw const FormatException();
-          await run(context, () => c.setRules([...rules, ...added]), done: 'Added ${added.length} rules');
+          await run(context, () => _saveOn(rules, [...rules, ...added]), done: 'Added ${added.length} rules');
         } on FormatException {
           if (mounted) toast(context, 'That isn\'t a list of Printer Hub rules', error: true);
           return;
@@ -1207,39 +1422,75 @@ class _RulesPanelState extends State<RulesPanel> {
     if (win.$2.isNotEmpty) r['days'] = win.$2;
     if (win.$3.isNotEmpty) r.addAll({'from': win.$3, 'to': win.$4});
     final list = [...all]..[i] = r;
-    await run(context, () => widget.client.setRules(list), done: 'Rule changed');
-    setState(() => _rules = widget.client.rules());
+    await run(context, () => _saveOn(all, list), done: 'Rule changed');
+    if (mounted) setState(() => _rules = widget.client.rules());
+  }
+
+  /// Changes what a G-code rule runs (other actions are picked from lists).
+  Future<void> _editGcode(List<Map<String, dynamic>> all, int i) async {
+    final g = await askText(context, 'G-code to run', initial: '${all[i]['do'] ?? ''}', action: 'Save');
+    if (g == null || g.trim().isEmpty || !mounted) return;
+    final list = [...all]..[i] = {...all[i], 'do': g.trim(), 'label': g.trim()};
+    await run(context, () => _saveOn(all, list), done: 'Rule changed');
+    if (mounted) setState(() => _rules = widget.client.rules());
   }
 
   Future<void> _remove(List<Map<String, dynamic>> all, int i) async {
+    final removed = all[i];
     final list = [...all]..removeAt(i);
-    await run(context, () => widget.client.setRules(list));
+    if (!await run(context, () => _saveOn(all, list)) || !mounted) return;
     setState(() => _rules = widget.client.rules());
+    // Undo puts it back where it was.
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text('Removed "${ruleText(removed, _triggers)}"'),
+        action: SnackBarAction(
+          label: 'Undo',
+          onPressed: () async {
+            // On top of the rules as they are now (another rule may have
+            // changed meanwhile), where it was, unless it's already back.
+            if (mounted) {
+              await run(context, () async {
+                final now = await _fresh();
+                if (now.any((x) => jsonEncode(x) == jsonEncode(removed))) return;
+                await widget.client.setRules([...now]..insert(i.clamp(0, now.length), removed));
+              }, done: 'Rule back');
+            }
+            if (mounted) setState(() => _rules = widget.client.rules());
+          },
+        ),
+      ));
   }
 
   Future<void> _toggle(List<Map<String, dynamic>> all, int i, bool on) async {
     final list = [...all];
     list[i] = {...list[i], 'off': !on};
-    await run(context, () => widget.client.setRules(list));
-    setState(() => _rules = widget.client.rules());
+    await run(context, () => _saveOn(all, list));
+    if (mounted) setState(() => _rules = widget.client.rules());
   }
 
   /// Copies a rule to every other printer (skipping ones that have it).
   Future<void> _copyToAll(Map<String, dynamic> rule) async {
-    final others = [
-      for (final s in settings.strings('printers')) Printer.fromJson(jsonDecode(s)),
-    ].map(clientFor).where((c) => c != widget.client).toList();
+    final others = loadPrinters().map(clientFor).where((c) => c != widget.client).toList();
     if (others.isEmpty) return toast(context, 'You have only one printer');
     var copied = 0;
-    await run(context, () async {
-      for (final c in others) {
+    final failed = <String>[];
+    // One printer that's off doesn't stop the others; say which ones it missed.
+    for (final c in others) {
+      try {
         final list = await c.rules();
         if (list.any((r) => r['on'] == rule['on'] && r['at'] == rule['at'] && r['do'] == rule['do'])) continue;
         await c.setRules([...list, rule]);
         copied++;
+      } catch (_) {
+        failed.add(loadPrinters().where((p) => clientFor(p) == c).firstOrNull?.name ?? c.host);
       }
-    });
-    if (mounted) toast(context, 'Copied to $copied printer${copied == 1 ? '' : 's'}');
+    }
+    if (mounted) {
+      toast(context, 'Copied to $copied printer${copied == 1 ? '' : 's'}${failed.isEmpty ? '' : '; couldn\'t reach ${failed.join(', ')}'}',
+          error: failed.isNotEmpty);
+    }
   }
 
   @override
@@ -1264,17 +1515,35 @@ class _RulesPanelState extends State<RulesPanel> {
                   const PopupMenuItem(value: 'paste', child: Text('Paste rules…')),
                 ],
               ),
+              IconButton(
+                tooltip: 'Refresh rules and when they last ran',
+                icon: const Icon(Icons.refresh_rounded),
+                onPressed: () => setState(() {
+                  _rules = widget.client.rules();
+                  _ran = widget.client.dbGet('rules_ran').then((v) => v is Map ? v : const {}).catchError((_) => const {});
+                }),
+              ),
               IconButton(tooltip: 'Add rule', icon: const Icon(Icons.add_rounded), onPressed: _add),
             ]),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              if (rules.isEmpty)
+              // Couldn't read them: say so (not "no rules"), with Retry.
+              if (snap.hasError)
+                Row(children: [
+                  Expanded(child: Hint('Couldn\'t read the rules: ${cleanError('${snap.error}')}', color: C.ink(C.warn))),
+                  TextButton(onPressed: () => setState(() => _rules = widget.client.rules()), child: const Text('Retry')),
+                ])
+              else if (rules.isEmpty)
                 Text('Run something automatically, like "print finishes → light off". '
                     'Your home bridge runs rules, even with the app closed.',
                     style: TextStyle(color: C.muted)),
               for (final (i, r) in rules.indexed)
                 ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: Switch(value: r['off'] != true, onChanged: (on) => _toggle(rules, i, on)),
+                  // Screen readers: which rule this switch turns on or off.
+                  leading: Semantics(
+                    label: 'Rule on or off', // the rule itself is read from the row
+                    child: Switch(value: r['off'] != true, onChanged: (on) => _toggle(rules, i, on)),
+                  ),
                   title: Text(ruleText(r, _triggers)),
                   subtitle: FutureBuilder<Map>(
                     future: _ran,
@@ -1300,25 +1569,60 @@ class _RulesPanelState extends State<RulesPanel> {
                       icon: const Icon(Icons.science_outlined),
                       onPressed: () => _test(r),
                     ),
-                    IconButton(
+                    if (MediaQuery.sizeOf(context).width >= 600) IconButton(
                       tooltip: 'Duplicate (then change its days or hours)',
                       icon: const Icon(Icons.control_point_duplicate_rounded),
                       onPressed: () async {
                         final list = [...rules, Map<String, dynamic>.from(r)..remove('off')];
-                        await run(context, () => widget.client.setRules(list), done: 'Rule duplicated');
-                        setState(() => _rules = widget.client.rules());
+                        await run(context, () => _saveOn(rules, list), done: 'Rule duplicated');
+                        if (mounted) setState(() => _rules = widget.client.rules());
                       },
                     ),
-                    IconButton(
-                      tooltip: 'Copy to all printers',
-                      icon: const Icon(Icons.copy_all_rounded),
-                      onPressed: () => _copyToAll(r),
-                    ),
-                    IconButton(
-                      tooltip: 'Remove',
-                      icon: const Icon(Icons.delete_outline_rounded),
-                      onPressed: () => _remove(rules, i),
-                    ),
+                    if (MediaQuery.sizeOf(context).width >= 600) ...[
+                      if (!'${r['do'] ?? ''}'.startsWith('@'))
+                        IconButton(
+                          tooltip: 'Edit the G-code',
+                          icon: const Icon(Icons.edit_outlined),
+                          onPressed: () => _editGcode(rules, i),
+                        ),
+                      IconButton(
+                        tooltip: 'Copy to all printers',
+                        icon: const Icon(Icons.copy_all_rounded),
+                        onPressed: () => _copyToAll(r),
+                      ),
+                      IconButton(
+                        tooltip: 'Remove',
+                        icon: const Icon(Icons.delete_outline_rounded),
+                        onPressed: () => _remove(rules, i),
+                      ),
+                    ] else
+                      // Phones: the rarer actions in a menu so the rule text has room.
+                      PopupMenuButton<String>(
+                        tooltip: 'More for this rule',
+                        onSelected: (v) async {
+                          if (v == 'edit') {
+                            _editGcode(rules, i);
+                          } else if (v == 'days') {
+                            _window(rules, i);
+                          } else if (v == 'dup') {
+                            await run(context, () => _saveOn(rules, [...rules, Map<String, dynamic>.from(r)..remove('off')]),
+                                done: 'Rule duplicated');
+                            if (mounted) setState(() => _rules = widget.client.rules());
+                          } else if (v == 'copy') {
+                            _copyToAll(r);
+                          } else {
+                            _remove(rules, i);
+                          }
+                        },
+                        itemBuilder: (_) => [
+                          if (!'${r['do'] ?? ''}'.startsWith('@')) const PopupMenuItem(value: 'edit', child: Text('Edit the G-code')),
+                          // (Also a long-press on the rule; phones need it here.)
+                          const PopupMenuItem(value: 'days', child: Text('Days and hours…')),
+                          const PopupMenuItem(value: 'dup', child: Text('Duplicate')),
+                          const PopupMenuItem(value: 'copy', child: Text('Copy to all printers')),
+                          const PopupMenuItem(value: 'remove', child: Text('Remove')),
+                        ],
+                      ),
                   ]),
                 ),
             ]),
@@ -1341,27 +1645,44 @@ class MeshHistory extends StatefulWidget {
 class _MeshHistoryState extends State<MeshHistory> {
   late Future<List<Map>> _list = _load();
 
-  Future<List<Map>> _load() async =>
-      List<Map>.from(((await widget.client.dbGet('meshes').catchError((_) => null)) as List?) ?? const []);
+  // Nothing saved yet reads as an empty list; a failed read is an error
+  // (saving over it would wipe the history).
+  Future<List<Map>> _load() async => List<Map>.from(((await widget.client.dbGet('meshes')) as List?) ?? const []);
+
+  bool _saving = false; // a double tap saves one mesh, not two
 
   Future<void> _save() async {
-    final list = [
-      ...await _list,
-      {'at': DateTime.now().toIso8601String(), 'range': widget.range, 'profile': widget.profile},
-    ];
-    // ponytail: keep the last 20; plenty to see a trend.
-    final kept = list.length > 20 ? list.sublist(list.length - 20) : list;
-    if (!mounted) return;
-    await run(context, () => widget.client.dbSet('meshes', kept), done: 'Mesh saved to history');
-    setState(() => _list = _load());
+    setState(() => _saving = true);
+    await run(context, () async {
+      // Read again right before writing, so nothing saved meanwhile is lost.
+      final list = [
+        ...await _load(),
+        {'at': DateTime.now().toIso8601String(), 'range': widget.range, 'profile': widget.profile},
+      ];
+      // ponytail: keep the last 20; plenty to see a trend.
+      await widget.client.dbSet('meshes', list.length > 20 ? list.sublist(list.length - 20) : list);
+    }, done: 'Mesh saved to history');
+    if (!mounted) return; // left the page meanwhile
+    setState(() {
+      _saving = false;
+      _list = _load();
+    });
   }
 
   @override
   Widget build(BuildContext context) => FutureBuilder<List<Map>>(
         future: _list,
         builder: (context, snap) {
+          if (snap.hasError) {
+            return Row(children: [
+              Expanded(child: Text('Couldn\'t read the mesh history.', style: TextStyle(color: C.muted, fontSize: 13))),
+              TextButton(onPressed: () => setState(() => _list = _load()), child: const Text('Retry')),
+            ]);
+          }
           final list = (snap.data ?? const []).reversed.take(5).toList();
-          final drift = list.isNotEmpty && meshDrifted((list.first['range'] as num).toDouble(), widget.range);
+          // Compared only with a mesh of the same profile (different plates differ).
+          final same = list.where((m) => '${m['profile'] ?? ''}' == widget.profile).firstOrNull;
+          final drift = same != null && meshDrifted((same['range'] as num).toDouble(), widget.range);
           return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             const SizedBox(height: 8),
             if (drift)
@@ -1372,7 +1693,7 @@ class _MeshHistoryState extends State<MeshHistory> {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text('The bed is more uneven than the mesh you saved on '
-                        '${fmtDate(DateTime.parse('${list.first['at']}'))}. Check the bed screws and that the plate sits flat.'),
+                        '${fmtDate(DateTime.parse('${same['at']}'))}. Check the bed screws and that the plate sits flat.'),
                   ),
                 ]),
               ),
@@ -1380,7 +1701,7 @@ class _MeshHistoryState extends State<MeshHistory> {
               Text('History', style: TextStyle(color: C.muted, fontSize: 12)),
               const Spacer(),
               TextButton.icon(
-                onPressed: _save,
+                onPressed: _saving || !snap.hasData ? null : _save,
                 icon: const Icon(Icons.bookmark_add_outlined, size: 18),
                 label: const Text('Save this mesh'),
               ),
@@ -1390,7 +1711,7 @@ class _MeshHistoryState extends State<MeshHistory> {
                 final r = (m['range'] as num).toDouble();
                 final d = widget.range - r;
                 return Text(
-                  '${fmtDate(DateTime.parse('${m['at']}'))}: range ${r.toStringAsFixed(3)} mm'
+                  '${fmtDate(DateTime.parse('${m['at']}'))}${'${m['profile'] ?? ''}'.isEmpty ? '' : ' (${m['profile']})'}: range ${r.toStringAsFixed(3)} mm'
                   '${d.abs() < 0.0005 ? '' : ' (now ${d > 0 ? '+' : ''}${d.toStringAsFixed(3)})'}',
                   style: TextStyle(fontSize: 13, color: d > 0.05 ? C.warn : null),
                 );
@@ -1422,7 +1743,7 @@ Map<int, int> defaultHeads(List<ToolNeed> needs, List<CfsSlot> lanes, List<int> 
       continue;
     }
     final ok = lanes.where(fits).toList()
-      ..sort((a, b) => n.color == null ? 0 : dist(a.color!, n.color!).compareTo(dist(b.color!, n.color!)));
+      ..sort((a, b) => n.color == null ? 0 : dist(a.color ?? 0xFF808080, n.color!).compareTo(dist(b.color ?? 0xFF808080, n.color!)));
     out[n.tool] = ok.isEmpty ? now : laneHead(ok.first);
   }
   return out;
@@ -1484,9 +1805,11 @@ Future<bool> snapmakerPrintSetup(BuildContext context, MoonrakerClient c, String
                       Expanded(
                         child: DropdownButton<int>(
                           isExpanded: true,
-                          value: heads[n.tool],
+                          // A head no lane maps to would make the menu assert: show it unset.
+                          value: {for (final l in lanes) laneHead(l)}.contains(heads[n.tool]) ? heads[n.tool] : null,
+                          hint: const Text('Pick a lane'),
                           items: [
-                            for (final l in lanes)
+                            for (final l in {for (final l in lanes) laneHead(l): l}.values)
                               DropdownMenuItem(
                                 value: laneHead(l),
                                 child: Row(children: [
@@ -1560,26 +1883,95 @@ Color _onColor(int? argb) {
 }
 
 /// The end of a printer log, newest at the top, with a search box.
-class _LogPage extends StatefulWidget {
+class LogPage extends StatefulWidget {
   final MoonrakerClient client;
   final String name;
-  const _LogPage({required this.client, required this.name});
+  const LogPage({super.key, required this.client, required this.name});
   @override
-  State<_LogPage> createState() => _LogPageState();
+  State<LogPage> createState() => _LogPageState();
 }
 
-class _LogPageState extends State<_LogPage> {
-  late Future<String> _text = widget.client.logTail(widget.name);
+/// Log lines that read as trouble.
+final logProblem = RegExp(r'error|shutdown|exception|traceback|warning|lost communication|timeout', caseSensitive: false);
+
+/// Where Klipper or Moonraker last (re)started in a log, as a line index.
+int? lastStart(List<String> lines) {
+  for (var i = lines.length - 1; i >= 0; i--) {
+    if (RegExp(r'Start printer at|Starting Moonraker|Restarting printer').hasMatch(lines[i])) return i;
+  }
+  return null;
+}
+
+class _LogPageState extends State<LogPage> {
+  int _bytes = 24000; // "Load older" fetches 4x more, up to 1 MB
+  late Future<String> _text = widget.client.logTail(widget.name, bytes: _bytes);
   String _find = '';
+  bool _problems = false, _sinceStart = false;
+  List<String> _shown = const [];
+
+  void _reload() => setState(() => _text = widget.client.logTail(widget.name, bytes: _bytes));
+
+  void _line(String l) {
+    final hint = explainError(l.replaceFirst(RegExp(r'^[\d\-: ,.\[\]]+'), ''));
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => ListView(shrinkWrap: true, padding: const EdgeInsets.fromLTRB(16, 0, 16, 24), children: [
+        SelectableText(l, style: mono.copyWith(fontSize: 12)),
+        const SizedBox(height: 12),
+        if (hint != null) ...[
+          Text(hint.title, style: T.title),
+          const SizedBox(height: 4),
+          Text(hint.fix),
+        ] else
+          Text('No explanation for this line in the app yet.', style: TextStyle(color: C.muted)),
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            icon: const Icon(Icons.copy_rounded, size: 18),
+            label: const Text('Copy line'),
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: l));
+              Navigator.pop(ctx);
+              toast(context, 'Copied');
+            },
+          ),
+        ),
+      ]),
+    );
+  }
 
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: Text(widget.name), actions: [
           IconButton(
-            tooltip: 'Refresh',
-            icon: const Icon(Icons.refresh_rounded),
-            onPressed: () => setState(() => _text = widget.client.logTail(widget.name)),
+            tooltip: 'Copy the lines shown',
+            icon: const Icon(Icons.copy_rounded),
+            onPressed: () {
+              // Oldest first, like the file.
+              Clipboard.setData(ClipboardData(text: _shown.reversed.join('\n')));
+              toast(context, 'Copied ${_shown.length} lines');
+            },
           ),
+          // The whole log (its last 20 MB), for a bug report: more than this page loads.
+          IconButton(
+            tooltip: 'Save the whole log',
+            icon: const Icon(Icons.download_rounded),
+            onPressed: () async {
+              try {
+                final text = await widget.client.logTail(widget.name, bytes: 20000000);
+                final saved = await FilePicker.saveFile(
+                  fileName: '${widget.name.replaceAll('.log', '')}-${fmtDate(DateTime.now())}.log',
+                  bytes: Uint8List.fromList(utf8.encode(text)),
+                );
+                if (saved != null && context.mounted) toast(context, 'Log saved');
+              } catch (e) {
+                if (context.mounted) toast(context, 'Could not save the log: ${cleanError('$e')}', error: true);
+              }
+            },
+          ),
+          IconButton(tooltip: 'Refresh', icon: const Icon(Icons.refresh_rounded), onPressed: _reload),
         ]),
         body: Column(children: [
           Padding(
@@ -1589,23 +1981,60 @@ class _LogPageState extends State<_LogPage> {
               onChanged: (v) => setState(() => _find = v.toLowerCase()),
             ),
           ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Wrap(spacing: 8, runSpacing: 4, children: [
+              FilterChip(label: const Text('Problems only'), selected: _problems, onSelected: (v) => setState(() => _problems = v)),
+              FilterChip(label: const Text('Since last restart'), selected: _sinceStart, onSelected: (v) => setState(() => _sinceStart = v)),
+            ]),
+          ),
           Expanded(
             child: FutureBuilder<String>(
               future: _text,
               builder: (_, snap) {
-                if (snap.hasError) return StateView.error('${snap.error}');
+                if (snap.hasError) return StateView.error('${snap.error}', onRetry: _reload);
                 if (!snap.hasData) return const Center(child: CircularProgressIndicator());
-                final lines = [
-                  for (final l in snap.data!.split('\n').reversed)
-                    if (l.trim().isNotEmpty && (_find.isEmpty || l.toLowerCase().contains(_find))) l,
+                final all = snap.data!.split(RegExp(r'\r?\n'));
+                final from = _sinceStart ? (lastStart(all) ?? 0) : 0;
+                final lines = _shown = [
+                  for (final l in all.sublist(from).reversed)
+                    if (l.trim().isNotEmpty &&
+                        (_find.isEmpty || l.toLowerCase().contains(_find)) &&
+                        (!_problems || logProblem.hasMatch(l)))
+                      l,
                 ];
+                final more = snap.data!.length >= _bytes * 0.9 && _bytes < 1000000 && !(_sinceStart && lastStart(all) != null);
                 return ListView.builder(
                   padding: const EdgeInsets.all(16),
-                  itemCount: lines.length,
-                  itemBuilder: (_, i) => SelectableText(lines[i],
-                      style: mono.copyWith(
-                          fontSize: 12,
-                          color: RegExp('error|shutdown|exception', caseSensitive: false).hasMatch(lines[i]) ? C.ink(C.danger) : null)),
+                  itemCount: lines.length + 2,
+                  itemBuilder: (_, i) {
+                    if (i == 0) {
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Text(
+                            '${lines.length} lines · newest first · last ${fmtBytes(snap.data!.length)} of the log'
+                            '${_sinceStart && lastStart(all) == null ? ' · no restart in this part' : ''}',
+                            style: T.caption.copyWith(color: C.muted)),
+                      );
+                    }
+                    if (i == lines.length + 1) {
+                      return more
+                          ? Center(child: TextButton(onPressed: () {
+                              _bytes = (_bytes * 4).clamp(0, 1000000);
+                              _reload();
+                            }, child: const Text('Load older')))
+                          : const SizedBox.shrink();
+                    }
+                    final l = lines[i - 1];
+                    final bad = logProblem.hasMatch(l);
+                    return InkWell(
+                      onTap: () => _line(l),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Text(l, style: mono.copyWith(fontSize: 12, color: bad ? C.ink(C.danger) : null)),
+                      ),
+                    );
+                  },
                 );
               },
             ),

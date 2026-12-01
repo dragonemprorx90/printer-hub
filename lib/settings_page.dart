@@ -7,12 +7,15 @@ import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'insights.dart' show inWindow;
 import 'main.dart' show orcaLink;
 import 'models_page.dart' show CrealitySource;
 import 'moonraker.dart';
 import 'notify.dart';
 import 'orca_link.dart';
 import 'scan.dart';
+import 'core_help_page.dart';
+import 'core_materials.dart';
 import 'settings.dart';
 import 'ui.dart';
 import 'update.dart';
@@ -20,9 +23,12 @@ import 'whats_new.dart';
 
 const _shareTag = 'PH1:';
 
-/// Printers as one shareable code (also shown as a QR code).
-String exportPrinters(List<Printer> printers) => _shareTag +
-    base64Url.encode(utf8.encode(jsonEncode([for (final p in printers) p.toJson()])));
+/// Printers as one shareable code (also shown as a QR code). Without
+/// [secrets], API keys and remote access codes are left out.
+String exportPrinters(List<Printer> printers, {bool secrets = true}) => _shareTag +
+    base64Url.encode(utf8.encode(jsonEncode([
+      for (final p in printers) {...p.toJson(), if (!secrets) ...{'apiKey': null, 'relayCode': null}},
+    ])));
 
 /// Throws FormatException for anything that isn't an export code.
 List<Printer> importPrinters(String code) {
@@ -35,16 +41,29 @@ List<Printer> importPrinters(String code) {
 class SettingsPage extends StatefulWidget {
   final List<Printer> printers;
   final void Function(List<Printer>) onImport;
-  const SettingsPage({super.key, required this.printers, required this.onImport});
+
+  /// Called after a backup is restored, so the app reloads its printers
+  /// (otherwise the next printer edit would write the old list back).
+  final VoidCallback? onRestore;
+  const SettingsPage({super.key, required this.printers, required this.onImport, this.onRestore});
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
 class _SettingsPageState extends State<SettingsPage> {
+  // Whether the system lets the app show alerts (false: show how to fix it).
+  late Future<bool?> _allowed = alertsAllowed();
   void _refresh() => setState(() {});
 
   final _scroll = ScrollController();
   final _keys = <String, GlobalKey>{};
+  int _resets = 0; // number fields rebuild after "back to default"
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
   GlobalKey _sectionKey(String title) => _keys.putIfAbsent(title, GlobalKey.new);
 
   /// (what you'd look for, the section it's in)
@@ -66,6 +85,9 @@ class _SettingsPageState extends State<SettingsPage> {
     ('Silent alerts / no sound', 'Notifications'), ('Which printers send alerts', 'Notifications'),
     ('Bed has cooled alert', 'Notifications'), ('Print started / 25% 50% 75%', 'Notifications'),
     ('Nozzle temperature alert', 'Notifications'),
+    ('Help: print problems, materials, glossary, errors', 'About'), ('Filament temperatures guide', 'About'),
+    ('Klipper error explanations', 'About'), ('Step-by-step guides (PID, Z offset, input shaper…)', 'About'),
+    ('printer.cfg settings explained', 'About'), ('Glossary of 3D printing terms', 'About'), ('Copy version', 'About'), ('Reset alerts to defaults', 'Notifications'), ('Tip of the day', 'Appearance'), ('printer.cfg sections', 'About'), ('Tips', 'About'),
   ];
 
   Future<void> _find() async {
@@ -83,6 +105,11 @@ class _SettingsPageState extends State<SettingsPage> {
                 autofocus: true,
                 decoration: const InputDecoration(hintText: 'Find a setting', prefixIcon: Icon(Icons.search_rounded)),
                 onChanged: (v) => set(() => q = v.toLowerCase()),
+                // Enter opens the first match.
+                onSubmitted: (_) {
+                  final first = _index.where((e) => e.$1.toLowerCase().contains(q) || e.$2.toLowerCase().contains(q)).firstOrNull;
+                  if (first != null) Navigator.pop(ctx, first.$2);
+                },
               ),
               ConstrainedBox(
                 constraints: const BoxConstraints(maxHeight: 360),
@@ -90,6 +117,16 @@ class _SettingsPageState extends State<SettingsPage> {
                   for (final (label, sec) in _index)
                     if (q.isEmpty || label.toLowerCase().contains(q) || sec.toLowerCase().contains(q))
                       ListTile(title: Text(label), subtitle: Text(sec), onTap: () => Navigator.pop(ctx, sec)),
+                  if (q.isNotEmpty && !_index.any((e) => e.$1.toLowerCase().contains(q) || e.$2.toLowerCase().contains(q)))
+                    ListTile(
+                      leading: const Icon(Icons.help_outline_rounded),
+                      title: Text('No setting matches "$q"'),
+                      subtitle: const Text('Search the help instead'),
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        HelpPage.open(context, tab: HelpTab.problems, query: q);
+                      },
+                    ),
                 ]),
               ),
             ]),
@@ -112,16 +149,45 @@ class _SettingsPageState extends State<SettingsPage> {
     if (c != null && c.mounted) await Scrollable.ensureVisible(c, duration: M.base, curve: M.curve);
   }
 
-  Widget _numberField(String key, String label, double fallback, {String? suffix}) =>
+  /// A number setting with a range. Invalid input shows why and isn't
+  /// saved. With [optional], an empty field removes the value so the
+  /// [fallback] (shown as the hint) applies again.
+  Widget _numberField(String key, String label, double fallback,
+          {String? suffix, double min = 0, double max = 1e6, bool optional = false, String? prefix}) =>
       Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: TextFormField(
-          initialValue: _trim(settings.number(key, fallback)),
+          // Rebuilt after a reset so it shows the default again.
+          key: ValueKey('$key.$_resets'),
+          initialValue: optional && !settings.has(key) ? '' : _trim(settings.number(key, fallback)),
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: InputDecoration(labelText: label, suffixText: suffix),
+          autovalidateMode: AutovalidateMode.onUserInteraction,
+          decoration: InputDecoration(
+            labelText: label,
+            suffixText: suffix,
+            prefixText: prefix,
+            hintText: optional ? _trim(fallback) : null,
+            // Back to the default (shown when changed).
+            suffixIcon: !optional && settings.has(key) && settings.number(key, fallback) != fallback
+                ? IconButton(
+                    tooltip: 'Back to ${_trim(fallback)}',
+                    icon: const Icon(Icons.undo_rounded, size: 18),
+                    onPressed: () => setState(() {
+                      settings.remove(key);
+                      _resets++;
+                    }),
+                  )
+                : null,
+          ),
+          validator: (v) => rangeError(v ?? '', min: min, max: max, optional: optional),
           onChanged: (v) {
-            final d = double.tryParse(v.replaceAll(',', '.'));
-            if (d != null && d >= 0) settings.setNumber(key, d);
+            if (optional && v.trim().isEmpty) {
+              settings.remove(key);
+              return _refresh();
+            }
+            if (rangeError(v, min: min, max: max) != null) return;
+            settings.setNumber(key, double.parse(v.trim().replaceAll(',', '.')));
+            _refresh(); // shows the "back to default" button
           },
         ),
       );
@@ -132,22 +198,59 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget _presetField(String heater, String label) => Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: TextFormField(
+          key: ValueKey('preset.$heater.$_resets'),
           initialValue: settings.presets(heater).join(', '),
-          decoration: InputDecoration(labelText: label, helperText: '°C, comma separated, 0 = off'),
+          autovalidateMode: AutovalidateMode.onUserInteraction,
+          decoration: InputDecoration(
+              labelText: label, helperText: '°C, comma separated, 0 = off, up to ${AppSettings.presetMax(heater)}'),
+          validator: (v) => presetError(v ?? '', AppSettings.presetMax(heater)),
           onChanged: (v) {
-            final list = [
-              for (final p in v.split(',')) ?int.tryParse(p.trim()),
-            ];
-            if (list.isNotEmpty) settings.setPresets(heater, list);
+            if (presetError(v, AppSettings.presetMax(heater)) != null) return;
+            settings.setPresets(heater, parsePresets(v));
           },
         ),
       );
 
   Future<void> _export() async {
-    final code = exportPrinters(widget.printers);
+    // With several printers, choose which to share.
+    var chosen = widget.printers;
+    if (widget.printers.length > 1) {
+      final keep = {for (final p in widget.printers) p.key};
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, set) => AlertDialog(
+            title: const Text('Share which printers?'),
+            content: SizedBox(
+              width: 320,
+              child: ListView(shrinkWrap: true, children: [
+                for (final p in widget.printers)
+                  CheckboxListTile(
+                    dense: true,
+                    title: Text(p.name),
+                    subtitle: Text(p.host),
+                    value: keep.contains(p.key),
+                    onChanged: (v) => set(() => v == true ? keep.add(p.key) : keep.remove(p.key)),
+                  ),
+              ]),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+              FilledButton(onPressed: keep.isEmpty ? null : () => Navigator.pop(ctx, true), child: Text('Share ${keep.length}')),
+            ],
+          ),
+        ),
+      );
+      if (ok != true || !mounted) return;
+      chosen = [for (final p in widget.printers) if (keep.contains(p.key)) p];
+    }
+    var secrets = true;
     await showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
+      // The switch below changes the code, so the dialog redraws.
+      builder: (ctx) => StatefulBuilder(builder: (ctx, set) {
+        final code = exportPrinters(chosen, secrets: secrets);
+        return AlertDialog(
         title: const Text('Share printers'),
         content: SizedBox(
           width: 320,
@@ -156,13 +259,26 @@ class _SettingsPageState extends State<SettingsPage> {
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
                   color: Colors.white, borderRadius: BorderRadius.circular(12)),
-              child: QrImageView(data: code, size: 220),
+              // A QR code holds about 2,900 characters; past that, copy the code instead.
+              child: code.length > 2800
+                  ? const SizedBox(
+                      width: 220,
+                      height: 220,
+                      child: Center(child: Text('Too much for one QR code. Share fewer printers, or use Copy code.', textAlign: TextAlign.center, style: TextStyle(color: Colors.black))))
+                  : QrImageView(data: code, size: 220),
             ),
             const SizedBox(height: 12),
             Text(
               'Scan it with "Scan to import" on the other device, or copy the code '
-              'and use "Import printers". API keys are included.',
+              'and use "Import printers".',
               style: TextStyle(color: C.muted, fontSize: 12),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Include API keys and remote access codes'),
+              subtitle: Text(secrets ? 'Anyone with this code can reach your printers' : 'Add them on the other device', style: TextStyle(color: C.muted, fontSize: 12)),
+              value: secrets,
+              onChanged: (v) => set(() => secrets = v),
             ),
           ]),
         ),
@@ -178,7 +294,8 @@ class _SettingsPageState extends State<SettingsPage> {
             label: const Text('Copy code'),
           ),
         ],
-      ),
+      );
+      }),
     );
   }
 
@@ -202,7 +319,11 @@ class _SettingsPageState extends State<SettingsPage> {
     try {
       final saved = await FilePicker.saveFile(
         fileName: 'printer-hub-backup-${fmtDate(DateTime.now())}.json',
-        bytes: utf8.encode(const JsonEncoder.withIndent('  ').convert(settings.exportAll())),
+        // When and from which version, so a restore can say.
+        bytes: utf8.encode(const JsonEncoder.withIndent('  ').convert({
+          '_meta': {'app': kAppVersion, 'saved': DateTime.now().toIso8601String()},
+          ...settings.exportAll(),
+        })),
       );
       if (saved != null) settings.setNumber('lastBackup', DateTime.now().millisecondsSinceEpoch.toDouble());
       if (saved != null && mounted) toast(context, 'Backup saved');
@@ -219,14 +340,21 @@ class _SettingsPageState extends State<SettingsPage> {
     try {
       final m = jsonDecode(utf8.decode(bytes));
       if (m is! Map<String, dynamic> || !m.containsKey('printers')) throw 'Not a Printer Hub backup';
+      // Say what's in it before replacing anything.
+      final printers = (m['printers'] is List) ? (m['printers'] as List).length : 0;
+      final meta = m['_meta'] is Map ? m['_meta'] as Map : const {};
+      final saved = DateTime.tryParse('${meta['saved'] ?? ''}');
       if (!await confirm(context, 'Restore this backup?',
-              message: 'It replaces your printers and settings. Close and reopen the app afterwards.',
+              message: '${saved == null ? '' : 'Saved ${fmtDateTime(saved.toLocal())}${meta['app'] == null ? '' : ' by Printer Hub ${meta['app']}'}. '}'
+                  'It has $printers printer${printers == 1 ? '' : 's'} and ${m.length - 1 - (m.containsKey('_meta') ? 1 : 0)} settings. '
+                  'It replaces your printers and settings (sign-ins on this device stay).',
               action: 'Restore', danger: true) ||
           !mounted) {
         return;
       }
-      await settings.importAll(m);
-      if (mounted) toast(context, 'Restored. Close and reopen the app.');
+      await settings.importAll(m, replace: true);
+      widget.onRestore?.call();
+      if (mounted) toast(context, widget.onRestore == null ? 'Restored. Close and reopen the app.' : 'Restored');
     } catch (e) {
       if (mounted) toast(context, 'Could not restore: $e', error: true);
     }
@@ -297,6 +425,8 @@ class _SettingsPageState extends State<SettingsPage> {
                   ('twelveHour', '12-hour time', 'Shows 6:42 PM instead of 18:42'),
                   ('filamentGramsUnit', 'Filament in grams', 'Shows 12.4 g instead of 4.2 m'),
                   ('reduceMotion', 'Reduce motion', 'No sliding and fading, whatever the system setting'),
+                  ('hideTips', 'Hide the tip of the day', 'No printing tip on the home screen'),
+                  ('tempTenths', 'Tenths of a degree', 'Shows 214.6° instead of 215°'),
                   ('bigButtons', 'Larger buttons', 'More room around everything you tap'),
                   ('awakePrinting', 'Keep the screen on during a print', 'While a printing printer is open'),
                   ('compactCards', 'Compact printer cards', 'Hides the temperatures on the printer list'),
@@ -393,6 +523,25 @@ class _SettingsPageState extends State<SettingsPage> {
                 _presetField('nozzle', 'Nozzle'),
                 _presetField('bed', 'Bed'),
                 _presetField('chamber', 'Chamber'),
+                // Typical PLA, PETG, ABS/ASA and TPU temperatures from the material guide.
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: () async {
+                      final (nozzle, bed) = guidePresets();
+                      if (!await confirm(context, 'Use the material guide?',
+                              message: 'Nozzle: ${nozzle.join(', ')}\nBed: ${bed.join(', ')}\n(0 = off)', action: 'Use these') ||
+                          !mounted) {
+                        return;
+                      }
+                      settings.setPresets('nozzle', nozzle);
+                      settings.setPresets('bed', bed);
+                      setState(() => _resets++);
+                    },
+                    icon: const Icon(Icons.auto_fix_high_rounded, size: 18),
+                    label: const Text('Fill from the material guide'),
+                  ),
+                ),
               ]),
             ),
             gap,
@@ -401,9 +550,34 @@ class _SettingsPageState extends State<SettingsPage> {
               title: 'Notifications',
               icon: Icons.notifications_outlined,
               child: Column(children: [
+                // Switches on here mean nothing if the system blocks the app's alerts.
+                FutureBuilder<bool?>(
+                  future: _allowed,
+                  builder: (_, a) => a.data != false
+                      ? const SizedBox.shrink()
+                      : Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Row(children: [
+                            Expanded(
+                              child: Hint(
+                                  'Alerts are turned off for Printer Hub in your ${Platform.isMacOS ? 'Mac' : 'device'}\'s settings, so none of these will show. '
+                                  'Turn them on in System Settings → Notifications → Printer Hub.',
+                                  color: C.ink(C.warn)),
+                            ),
+                            TextButton(
+                              onPressed: () async {
+                                await askForAlerts();
+                                if (mounted) setState(() => _allowed = alertsAllowed());
+                              },
+                              child: const Text('Check again'),
+                            ),
+                          ]),
+                        ),
+                ),
                 for (final (key, label) in const [
                   ('notifyDone', 'Print finished'),
                   ('notifyError', 'Print failed or cancelled'),
+                  ('notifyPhoto', 'Camera picture with finished and failed alerts'),
                   ('notifyPause', 'Print paused (e.g. filament run-out)'),
                   ('notifyFailure', 'Possible print failure (spaghetti)'),
                   ('notifyFirstLayer', 'First layer done'),
@@ -413,6 +587,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   ('notifyDrift', 'Nozzle temperature far off its target'),
                   ('notifyStart', 'Print started'),
                   ('notifyBedCool', 'Bed has cooled after a print'),
+                  ('notifyDry', 'Filament dryer finished'),
                   ('notifySilent', 'Silent alerts (no sound)'),
                   ('clearOnOpen', 'Clear alerts when I open the app'),
                   ('notifyQuarters', 'At 25%, 50% and 75%'),
@@ -421,19 +596,21 @@ class _SettingsPageState extends State<SettingsPage> {
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: Text(label),
-                    value: settings.flag(key, !const {'notifyStart', 'notifyQuarters', 'notifyBedCool', 'notifySilent', 'clearOnOpen'}.contains(key)), // these start off
+                    value: settings.flag(key, !const {'notifyStart', 'notifyQuarters', 'notifyBedCool', 'notifySilent', 'clearOnOpen', 'notifyPhoto'}.contains(key)), // these start off (a camera picture can show on a lock screen)
                     onChanged: (v) {
                       settings.setFlag(key, v);
                       _refresh();
                     },
                   ),
+                if (settings.flag('notifyBedCool', false))
+                  _numberField('bedCool', 'Bed counts as cool below', 35, suffix: '°C', min: 20, max: 60),
                 Row(children: [
                   const Expanded(child: Text('Humidity limit')),
                   Text('${settings.number('humidityLimit', 45).round()}% RH',
                       style: const TextStyle(fontWeight: FontWeight.w700)),
                 ]),
                 Slider(
-                  value: settings.number('humidityLimit', 45),
+                  value: settings.number('humidityLimit', 45).clamp(25, 70),
                   min: 25,
                   max: 70,
                   divisions: 45,
@@ -460,7 +637,10 @@ class _SettingsPageState extends State<SettingsPage> {
                 Align(
                   alignment: Alignment.centerLeft,
                   child: TextButton.icon(
-                    onPressed: () => notify('Printer Hub test', 'Alerts on this device look like this.'),
+                    onPressed: () {
+                      notify('Printer Hub test', 'Alerts on this device look like this.');
+                      toast(context, 'Test sent. Nothing showed up? Allow notifications for Printer Hub in the system settings.');
+                    },
                     icon: const Icon(Icons.notifications_active_outlined, size: 18),
                     label: const Text('Send a test notification'),
                   ),
@@ -470,15 +650,26 @@ class _SettingsPageState extends State<SettingsPage> {
                   for (final k in const ['quietFrom', 'quietTo'])
                     TextButton(
                       onPressed: () async {
+                        final saved = settings.text(k).split(':');
                         final t = await showTimePicker(
-                            context: context, initialTime: TimeOfDay(hour: k == 'quietFrom' ? 22 : 7, minute: 0));
-                        if (t == null) return;
+                            context: context,
+                            initialTime: saved.length == 2
+                                ? TimeOfDay(hour: int.tryParse(saved[0]) ?? 22, minute: int.tryParse(saved[1]) ?? 0)
+                                : TimeOfDay(hour: k == 'quietFrom' ? 22 : 7, minute: 0));
+                        if (t == null || !mounted) return;
                         settings.setText(k, '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}');
                         _refresh();
                       },
-                      child: Text(settings.text(k).isEmpty ? (k == 'quietFrom' ? 'From…' : 'To…') : settings.text(k)),
+                      child: Text(settings.text(k).isEmpty ? (k == 'quietFrom' ? 'From…' : 'To…') : fmtHmText(settings.text(k))),
                     ),
-                  if (settings.text('quietFrom').isNotEmpty)
+                  // Whether it's quiet right now, and until when.
+                  if (settings.text('quietFrom').isNotEmpty &&
+                      settings.text('quietTo').isNotEmpty &&
+                      inWindow(DateTime.now(), from: settings.text('quietFrom'), to: settings.text('quietTo')))
+                    Text('Quiet now, until ${fmtHmText(settings.text('quietTo'))}', style: T.caption.copyWith(color: C.ink(C.accent))),
+                  if (settings.text('quietFrom').isEmpty != settings.text('quietTo').isEmpty)
+                    Text('Set both times to turn quiet hours on', style: T.caption.copyWith(color: C.ink(C.warn))),
+                  if (settings.text('quietFrom').isNotEmpty || settings.text('quietTo').isNotEmpty)
                     IconButton(
                       tooltip: 'No quiet hours',
                       icon: const Icon(Icons.close_rounded, size: 18),
@@ -489,8 +680,24 @@ class _SettingsPageState extends State<SettingsPage> {
                       },
                     ),
                 ]),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton(
+                    onPressed: () async {
+                      if (!await confirm(context, 'Reset alerts to the defaults?',
+                              message: 'Which alerts you get, quiet hours and the humidity limit go back to how a new install starts.',
+                              action: 'Reset') ||
+                          !mounted) {
+                        return;
+                      }
+                      await settings.resetNotifications();
+                      _refresh();
+                    },
+                    child: const Text('Reset alerts to defaults'),
+                  ),
+                ),
                 Text(
-                  'Alerts arrive while Printer Hub is open or in the background. '
+                  '${Platform.isIOS ? 'On iPhone and iPad, alerts arrive while Printer Hub is open; iOS stops it a little after you leave it, so check back on long prints. ' : 'Alerts arrive while Printer Hub is open or in the background. '}'
                   'The system may ask you to allow notifications the first time. '
                   'Failure alerts need the detector on your home bridge (see the setup guide); '
                   'pausing on a failure is set per printer, on its screen.',
@@ -544,22 +751,24 @@ class _SettingsPageState extends State<SettingsPage> {
                   padding: const EdgeInsets.symmetric(vertical: 6),
                   child: TextFormField(
                     initialValue: settings.text('currency', '\$'),
-                    decoration: const InputDecoration(labelText: 'Currency symbol'),
-                    onChanged: (v) => settings.setText('currency', v),
+                    maxLength: 4,
+                    decoration: const InputDecoration(labelText: 'Currency symbol', counterText: ''),
+                    onChanged: (v) => settings.setText('currency', v.trim()),
                   ),
                 ),
-                _numberField('filamentPrice', 'Filament price per kg', 20),
-                _numberField('filamentDiameter', 'Filament diameter', 1.75, suffix: 'mm'),
-                _numberField('filamentDensity', 'Filament density', 1.24, suffix: 'g/cm³'),
-                _numberField('printerWatts', 'Average printer power', 350, suffix: 'W'),
-                _numberField('kwhPrice', 'Electricity price per kWh', 0.30),
+                _numberField('filamentPrice', 'Filament price per kg', 20, max: 1000, prefix: settings.text('currency', '\$')),
+                _numberField('filamentDiameter', 'Filament diameter', 1.75, suffix: 'mm', min: 1, max: 3),
+                _numberField('filamentDensity', 'Filament density', 1.24, suffix: 'g/cm³', min: 0.8, max: 8),
+                _numberField('printerWatts', 'Average printer power', 350, suffix: 'W', max: 3000),
+                _numberField('kwhPrice', 'Electricity price per kWh', 0.30, max: 10, prefix: settings.text('currency', '\$')),
                 ExpansionTile(
                   tilePadding: EdgeInsets.zero,
                   title: const Text('Price per material'),
                   subtitle: Text('Empty = the price above', style: T.caption.copyWith(color: C.muted)),
                   children: [
                     for (final m in const ['PLA', 'PETG', 'ABS', 'ASA', 'TPU', 'PA', 'PC'])
-                      _numberField('price.$m', '$m per kg', settings.number('filamentPrice', 20)),
+                      _numberField('price.$m', '$m per kg', settings.number('filamentPrice', 20),
+                          max: 1000, optional: true, prefix: settings.text('currency', '\$')),
                   ],
                 ),
               ]),
@@ -580,11 +789,19 @@ class _SettingsPageState extends State<SettingsPage> {
                     hintText: 'yourname/printer-hub',
                     helperText: 'New versions are read from this repo\'s GitHub Releases',
                   ),
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
+                  validator: (v) => v == null || v.trim().isEmpty || RegExp(r'^[\w.-]+/[\w.-]+$').hasMatch(v.trim())
+                      ? null
+                      : 'Use owner/repo, e.g. yourname/printer-hub',
                   onChanged: (v) => settings.setText('updateRepo', v.trim()),
                 ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Check automatically once a day'),
+                  subtitle: settings.number('updateCheckedAt', 0) > 0
+                      ? Text('Last checked ${fmtAgo(DateTime.fromMillisecondsSinceEpoch(settings.number('updateCheckedAt', 0).toInt()))}',
+                          style: T.caption.copyWith(color: C.muted))
+                      : null,
                   value: settings.flag('updateAuto'),
                   onChanged: (v) {
                     settings.setFlag('updateAuto', v);
@@ -693,7 +910,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     onChanged: (v) async {
                       settings.setFlag('orcaLink', v);
                       if (!v) await orcaLink?.stop();
-                      setState(() {});
+                      if (mounted) setState(() {});
                     },
                   ),
                   Text(
@@ -736,6 +953,23 @@ class _SettingsPageState extends State<SettingsPage> {
                     onPressed: () => showAllNotes(context),
                   ),
                   ActionChip(
+                    avatar: const Icon(Icons.copy_rounded, size: 16),
+                    label: const Text('Copy version'),
+                    tooltip: 'For a bug report',
+                    onPressed: () {
+                      // What a bug report needs: app, system and its version, how many printers.
+                      Clipboard.setData(ClipboardData(
+                          text: 'Printer Hub $kAppVersion · ${Platform.operatingSystem} ${Platform.operatingSystemVersion} · '
+                              '${widget.printers.length} printer${widget.printers.length == 1 ? '' : 's'}'));
+                      toast(context, 'Version copied');
+                    },
+                  ),
+                  ActionChip(
+                    avatar: const Icon(Icons.help_outline_rounded, size: 16),
+                    label: const Text('Help & reference'),
+                    onPressed: () => HelpPage.open(context),
+                  ),
+                  ActionChip(
                     avatar: const Icon(Icons.tour_outlined, size: 16),
                     label: const Text('Welcome tour'),
                     onPressed: () => showWelcome(context),
@@ -760,4 +994,45 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
     );
   }
+}
+
+/// Why [text] isn't a number in [min]..[max] (comma decimals allowed), or
+/// null. Empty is fine when [optional].
+String? rangeError(String text, {double min = 0, double max = 1e6, bool optional = false}) {
+  final t = text.trim().replaceAll(',', '.');
+  if (t.isEmpty) return optional ? null : 'Enter a number';
+  final d = double.tryParse(t);
+  if (d == null || !d.isFinite) return 'Not a number';
+  if (d < min) return 'At least ${_fmt(min)}';
+  if (d > max) return 'At most ${_fmt(max)}';
+  return null;
+}
+
+String _fmt(double v) => v == v.roundToDouble() ? v.toStringAsFixed(0) : '$v';
+
+/// Whole numbers from a "190, 210, 230" preset list (blanks skipped).
+List<int> parsePresets(String text) => [
+      for (final p in text.split(','))
+        if (p.trim().isNotEmpty) ?int.tryParse(p.trim()),
+    ];
+
+/// Why a preset list can't be saved, or null.
+String? presetError(String text, int max) {
+  final parts = [for (final p in text.split(',')) if (p.trim().isNotEmpty) p.trim()];
+  if (parts.isEmpty) return 'Add at least one temperature';
+  for (final p in parts) {
+    final v = int.tryParse(p);
+    if (v == null) return '"$p" isn\'t a whole number';
+    if (v < 0 || v > max) return '$v is outside 0–$max';
+  }
+  return null;
+}
+
+/// Nozzle and bed presets from the material guide's PLA, PETG, ABS, ASA
+/// and TPU 95A, with 0 (off) first and repeats dropped.
+(List<int>, List<int>) guidePresets() {
+  final ms = [for (final n in const ['PLA', 'PETG', 'ABS', 'ASA', 'TPU 95A']) ?materialFor(n)];
+  final nozzle = <int>{0, for (final m in ms) m.nozzle}.toList()..sort();
+  final bed = <int>{0, for (final m in ms) m.bed}.toList()..sort();
+  return (nozzle, bed);
 }

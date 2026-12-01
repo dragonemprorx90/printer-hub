@@ -1214,9 +1214,12 @@ class _Bars extends StatelessWidget {
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 1.5),
                 child: Column(mainAxisAlignment: MainAxisAlignment.end, children: [
-                  Container(
-                    height: most == 0 ? 2 : 2 + 52 * values[i] / most,
-                    decoration: BoxDecoration(color: C.accent.withValues(alpha: 0.8), borderRadius: BorderRadius.circular(3)),
+                  Flexible(
+                    // Gives way if the label is taller (bigger text): the bar shrinks, nothing overflows.
+                    child: Container(
+                      height: most == 0 ? 2 : 2 + 52 * values[i] / most,
+                      decoration: BoxDecoration(color: C.accent.withValues(alpha: 0.8), borderRadius: BorderRadius.circular(3)),
+                    ),
                   ),
                   const SizedBox(height: 4),
                   Text(labels[i], style: T.caption.copyWith(color: C.muted)),

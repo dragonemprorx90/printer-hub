@@ -306,6 +306,28 @@ class PrinterStatus {
   /// K2 chamber heater, or a DragonBreath heater added to Klipper (U1).
   static const chamberHeaters = ['heater_generic chamber_heater', 'heater_generic dragonbreath'];
   static const chamberSensors = ['temperature_sensor chamber_temp', 'temperature_sensor cavity'];
+  /// Filament run-out sensors: (name, filament detected, sensor enabled).
+  List<(String, bool, bool)> get filamentSensors => [
+        for (final k in raw.keys.toList()..sort())
+          if (k.startsWith('filament_switch_sensor ') || k.startsWith('filament_motion_sensor '))
+            (k.substring(k.indexOf(' ') + 1), raw[k]?['filament_detected'] == true, raw[k]?['enabled'] != false),
+      ];
+
+  /// Temperatures not shown as gauges (host, MCU, extra fans and heaters):
+  /// (name, °C, target or null).
+  List<(String, double, double?)> get otherTemps => [
+        for (final k in raw.keys.toList()..sort())
+          if ((k.startsWith('temperature_sensor ') || k.startsWith('temperature_fan ') || k.startsWith('heater_generic ')) &&
+              !chamberHeaters.contains(k) &&
+              !chamberSensors.contains(k) &&
+              raw[k]?['temperature'] is num)
+            (
+              k.substring(k.indexOf(' ') + 1).replaceAll('_', ' '),
+              (raw[k]!['temperature'] as num).toDouble(),
+              (raw[k]?['target'] as num?)?.toDouble(),
+            ),
+      ];
+
   String _first(List<String> keys) =>
       keys.firstWhere(raw.containsKey, orElse: () => keys.first);
   String get chamberHeater => _first(chamberHeaters);
@@ -401,10 +423,14 @@ class PrinterStatus {
   /// Toolhead speed (mm/s) and volumetric flow (mm³/s, 1.75 mm filament)
   /// right now; null without motion_report (or away from home).
   double? get liveSpeed => (_f('motion_report', 'live_velocity') as num?)?.toDouble();
-  double? get liveFlow {
+  /// Live volumetric flow (mm³/s) for filament of [diameter] mm.
+  double? flowFor(double diameter) {
     final e = (_f('motion_report', 'live_extruder_velocity') as num?)?.toDouble();
-    return e == null ? null : e * 2.405; // π × 0.875²
+    return e == null ? null : e * math.pi * diameter * diameter / 4;
   }
+
+  /// [flowFor] 1.75 mm filament.
+  double? get liveFlow => flowFor(1.75);
 
   /// Print volume (x, y, z in mm) from Klipper's axis limits, or null.
   List<double>? get buildVolume {
@@ -560,7 +586,12 @@ class GcodeFile {
   final String path;
   final int size;
   final DateTime modified;
-  GcodeFile(this.path, this.size, this.modified);
+
+  /// From the slicer, when Moonraker sends file details with the list.
+  final double? estimate; // seconds
+  final String? material;
+  final double? grams;
+  GcodeFile(this.path, this.size, this.modified, {this.estimate, this.material, this.grams});
   String get name => path.split('/').last;
   String get dir =>
       path.contains('/') ? path.substring(0, path.lastIndexOf('/')) : '';
@@ -606,8 +637,61 @@ class MoonrakerClient {
 
   List<String> macros = const [];
 
+  /// Every macro, including helpers whose names start with _ ([macros]
+  /// leaves those out).
+  List<String> allMacros = const [];
+
+  /// Connection attempts that failed in a row (0 while connected).
+  int get connectionFailures => _failures;
+
+  /// When the printer was last heard from (null: never in this run).
+  DateTime? lastSeen;
+
+  /// Moonraker answers but Klipper isn't ready: Klipper's state ("shutdown",
+  /// "error", "startup", "disconnected") and its message. Null otherwise.
+  (String, String)? klippy;
+
+  /// Why the printer can't be used right now, for the UI: Klipper's own
+  /// message when Moonraker answers, else why the connection failed.
+  String? get offlineReason => switch (klippy) {
+        (final st, final msg) => msg.isNotEmpty ? msg : klippyLabel(st),
+        null => linkError,
+      };
+
+  int _klippyGen = 0;
+
+  Future<void> _readKlippy() async {
+    final gen = ++_klippyGen; // a newer read wins; older answers are dropped
+    (String, String)? got;
+    try {
+      final i = await _call('printer.info', null, const Duration(seconds: 5));
+      got = ('${i['state']}', '${i['state_message'] ?? ''}'.trim());
+    } catch (_) {
+      try {
+        final i = await _call('server.info', null, const Duration(seconds: 5));
+        got = ('${i['klippy_state'] ?? 'disconnected'}', 'Moonraker is running, but Klipper isn\'t connected to it.');
+      } catch (_) {
+        got = null; // Moonraker itself doesn't answer
+      }
+    }
+    if (gen != _klippyGen) return;
+    // Klipper is fine (the subscribe failed for another reason), or it came back meanwhile.
+    klippy = got?.$1 == 'ready' || status.online ? null : got;
+    _emit();
+  }
+
+  /// Free and total space where G-code files live, from the last folder read.
+  int? diskFree, diskTotal;
+
   /// Every G-code command the printer accepts (upper case).
   Set<String> commands = const {};
+
+  /// The printer's own one-line help per command and macro (upper case),
+  /// without Klipper's generic "G-Code macro" text.
+  Map<String, String> commandHelp = const {};
+
+  /// The description of [command] on this printer, or null.
+  String? helpFor(String command) => commandHelp[command.toUpperCase()];
 
   /// A print waiting to start at a set time (kept while the app runs).
   (String, DateTime)? scheduled;
@@ -615,6 +699,11 @@ class MoonrakerClient {
 
   final console = <ConsoleLine>[];
   final _consoleCtrl = StreamController<List<ConsoleLine>>.broadcast();
+  final _filesCtrl = StreamController<void>.broadcast();
+
+  /// Fires when files change on the printer (an upload from a slicer, a
+  /// delete in another app), so open file lists can reload.
+  Stream<void> get fileChanges => _filesCtrl.stream;
   Stream<List<ConsoleLine>> get consoleStream => _consoleCtrl.stream;
 
   static const _wanted = {
@@ -764,9 +853,32 @@ class MoonrakerClient {
   void connect() {
     _closed = false;
     _open();
+    // At home Moonraker sends something every second (host stats). Silence
+    // for 45 s means the link died without saying so (a laptop that slept,
+    // Wi-Fi that changed): reconnect. Only the connection; nothing is sent
+    // to the printer.
+    _stale?.cancel();
+    _stale = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (_closed || viaRelay || _sendRaw == null || !status.online) return;
+      if (lastSeen != null && DateTime.now().difference(lastSeen!) > const Duration(seconds: 45)) reconnect();
+    });
   }
 
+  Timer? _stale;
+
   void _open() => _openAsync();
+
+  /// Tries to connect again now instead of waiting for the next automatic
+  /// retry. Only the connection: it sends nothing to the printer.
+  void reconnect() {
+    if (_closed) return;
+    _reconnect?.cancel();
+    _failures = 0;
+    linkError = null;
+    lastSeen = DateTime.now(); // the watchdog waits for this attempt instead of starting another
+    _emit(); // the Offline pill goes back to Reconnecting at once
+    _open();
+  }
 
   /// Direct on the LAN when the printer answers there; otherwise (when
   /// paired) through the home bridge. While remote, checks once a minute
@@ -781,6 +893,8 @@ class MoonrakerClient {
             Connection.direct => false,
             Connection.auto => !await _lanReachable(),
           };
+      // A newer attempt (Retry tapped twice) or close() came in meanwhile.
+      if (gen != _gen || _closed) return;
       if (useRelay) {
         final link = await RelayLink.connect(relay!);
         if (gen != _gen || _closed) {
@@ -808,6 +922,11 @@ class MoonrakerClient {
         final q = apiKey != null ? '?token=$apiKey' : '';
         final ch = WebSocketChannel.connect(Uri.parse('ws://$host:$port/websocket$q'));
         _ch = ch;
+        // A refused handshake fails `ready` too; keep the reason for the UI
+        // (the stream's onError below schedules the retry).
+        ch.ready.then((_) {}, onError: (Object e) {
+          if (gen == _gen) linkError = linkReason(e);
+        });
         _sendRaw = ch.sink.add;
         ch.stream.listen(
           _onMessage,
@@ -818,7 +937,7 @@ class MoonrakerClient {
       }
       _subscribe();
     } catch (e) {
-      linkError = '$e';
+      linkError = linkReason(e);
       if (gen == _gen) _scheduleReconnect();
     }
   }
@@ -846,6 +965,8 @@ class MoonrakerClient {
 
   void _scheduleReconnect() {
     status.online = false;
+    klippy = null; // the link itself is down
+    if (!_closed) _failures++; // before _emit, so the UI sees this failure
     _emit();
     for (final c in _pending.values) {
       c.completeError(MoonrakerError('Disconnected from printer'));
@@ -855,8 +976,7 @@ class MoonrakerClient {
     _reconnect?.cancel();
     // Quick retries first, then every 15 s so an offline bridge doesn't
     // burn through the relay's free-plan request allowance.
-    _failures++;
-    _reconnect = Timer(Duration(seconds: _failures <= 3 ? 3 : 15), _open);
+    _reconnect = Timer(reconnectDelay(_failures, math.Random().nextDouble()), _open);
   }
 
   Future<dynamic> _call(String method,
@@ -887,12 +1007,12 @@ class MoonrakerClient {
       hasScreen = objs.contains('machine_state_manager'); // Snapmaker U1
       // A pen plotter: the plot macros and no extruder (heaters are commented out).
       status.plotter = objs.contains('gcode_macro PLOT_START') && !objs.contains('extruder');
-      macros = objs
+      allMacros = objs
           .where((o) => o.startsWith('gcode_macro '))
           .map((o) => o.substring('gcode_macro '.length))
-          .where((m) => !m.startsWith('_'))
           .toList()
         ..sort();
+      macros = allMacros.where((m) => !m.startsWith('_')).toList();
       _loadCommands();
       final sub = <String, dynamic>{
         for (final o in objs)
@@ -900,6 +1020,11 @@ class MoonrakerClient {
               o.startsWith('output_pin fan') ||
               o.startsWith('fan_generic ') ||
               o.startsWith('AFC_lane ') ||
+              o.startsWith('filament_switch_sensor ') ||
+              o.startsWith('filament_motion_sensor ') ||
+              // Extra temperatures change every second: at home only.
+              (!viaRelay &&
+                  (o.startsWith('temperature_sensor ') || o.startsWith('temperature_fan ') || o.startsWith('heater_generic '))) ||
               RegExp(r'^extruder\d+$').hasMatch(o))
             o: null,
       };
@@ -910,6 +1035,8 @@ class MoonrakerClient {
       final res = await _call('printer.objects.subscribe', {'objects': sub});
       status.raw.clear();
       status.online = true;
+      klippy = null;
+      _cfgSettings = null; // Klipper (re)started: its config may have changed
       _failures = 0;
       linkError = null;
       if (res is Map && res['status'] is Map) {
@@ -927,6 +1054,7 @@ class MoonrakerClient {
       // notify_klippy_ready, but retry in case that was missed.
       status.online = false;
       _emit();
+      if (_sendRaw != null) _readKlippy(); // Moonraker answers: say what Klipper is doing
       if (!_closed) _resub = Timer(const Duration(seconds: 5), _subscribe);
     }
   }
@@ -948,6 +1076,7 @@ class MoonrakerClient {
   void _onMessage(dynamic raw) {
     final msg = jsonDecode(raw as String);
     if (msg is! Map) return;
+    lastSeen = DateTime.now();
     final id = msg['id'];
     if (id != null && _pending.containsKey(id)) {
       final c = _pending.remove(id)!;
@@ -975,9 +1104,18 @@ class MoonrakerClient {
         }
       case 'notify_klippy_ready':
         _subscribe();
+      case 'notify_filelist_changed':
+        // Only G-code files: saving printer.cfg also sends this, for root "config".
+        final item = params is List && params.isNotEmpty && params[0] is Map ? params[0]['item'] : null;
+        final root = item is Map ? item['root'] : null;
+        if (root == null || root == 'gcodes') {
+          lastDir.clear();
+          if (!_filesCtrl.isClosed) _filesCtrl.add(null);
+        }
       case 'notify_klippy_shutdown' || 'notify_klippy_disconnected':
         status.online = false;
         _emit();
+        _readKlippy();
     }
   }
 
@@ -994,6 +1132,9 @@ class MoonrakerClient {
   void _emit() {
     if (!_statusCtrl.isClosed) _statusCtrl.add(status);
   }
+
+  /// Sends the current [status] to listeners again (tests and measurements).
+  void debugEmit() => _emit();
 
   // --- Console --------------------------------------------------------------
 
@@ -1253,15 +1394,123 @@ class MoonrakerClient {
         headers: authHeaders));
   }
 
-  Future<void> upload(String name, Uint8List bytes, {String folder = ''}) async {
+  /// Uploads a print file. [onProgress] gets 0..1 as the bytes go out (on
+  /// the LAN); [cancel] stops it part-way (the upload then throws).
+  Future<void> upload(String name, Uint8List bytes,
+      {String folder = '', void Function(double)? onProgress, UploadCancel? cancel}) async {
+    // On the LAN each upload gets its own client, so cancelling closes only it.
+    final own = viaRelay ? null : http.Client();
+    // Through the bridge the request is sealed whole before sending, so the
+    // chunks below don't show real progress and can't be stopped mid-way.
+    final report = viaRelay ? null : onProgress;
+    cancel?._onCancel = own?.close;
+    Stream<List<int>> chunks() async* {
+      const step = 64 * 1024;
+      for (var i = 0; i < bytes.length; i += step) {
+        if (cancel?.cancelled ?? false) throw MoonrakerError('Upload cancelled');
+        yield bytes.sublist(i, i + step > bytes.length ? bytes.length : i + step);
+        report?.call((i + step).clamp(0, bytes.length) / bytes.length);
+      }
+    }
     final req = http.MultipartRequest('POST', _uri(['server', 'files', 'upload']))
       ..headers.addAll(authHeaders)
       ..fields['root'] = 'gcodes'
       ..fields['path'] = folder
-      ..files.add(http.MultipartFile.fromBytes('file', bytes, filename: name));
-    final res = await _http.send(req);
-    if (res.statusCode >= 300) {
-      throw MoonrakerError('Upload failed (HTTP ${res.statusCode})');
+      ..files.add(http.MultipartFile('file', chunks(), bytes.length, filename: name));
+    try {
+      final res = await (own ?? _http).send(req);
+      if (res.statusCode >= 300) {
+        throw MoonrakerError('Upload failed (HTTP ${res.statusCode})');
+      }
+    } catch (e) {
+      if (cancel?.cancelled ?? false) throw MoonrakerError('Upload cancelled');
+      rethrow;
+    } finally {
+      own?.close();
+    }
+  }
+
+  // --- Config files (read-only) ---------------------------------------------
+
+  /// The printer's config files (printer.cfg and the files it includes).
+  Future<List<GcodeFile>> listConfigFiles() async {
+    final r = await _http.get(_uri(['server', 'files', 'list'], {'root': 'config'}), headers: authHeaders);
+    _check(r);
+    return [
+      for (final f in (jsonDecode(r.body)['result'] as List?) ?? const [])
+        GcodeFile('${f['path']}', (f['size'] as num?)?.toInt() ?? 0,
+            DateTime.fromMillisecondsSinceEpoch((((f['modified'] as num?) ?? 0) * 1000).round())),
+    ];
+  }
+
+  /// One config file's text. Read-only: the app never writes config files.
+  Future<String> readConfigFile(String path) async {
+    final r = await _http
+        .get(_uri(['server', 'files', 'config', ...path.split('/')]), headers: authHeaders)
+        .timeout(const Duration(seconds: 30));
+    _check(r);
+    return utf8.decode(r.bodyBytes, allowMalformed: true);
+  }
+
+  double? _minExtrude;
+
+  /// Klipper's notes on its config, read-only: deprecated options
+  /// (section, option, message), whether calibration results wait for
+  /// SAVE_CONFIG, and the main MCU's firmware version.
+  Future<({List<(String, String, String)> warnings, bool savePending, String? mcuVersion})> configStatus() async {
+    final res = await _call('printer.objects.query', {
+      'objects': {
+        'configfile': ['warnings', 'save_config_pending'],
+        'mcu': ['mcu_version'],
+      }
+    });
+    final cf = (res?['status']?['configfile'] as Map?) ?? const {};
+    return (
+      warnings: [
+        for (final w in (cf['warnings'] as List?) ?? const [])
+          if (w is Map) ('${w['section'] ?? ''}', '${w['option'] ?? ''}', '${w['message'] ?? w}'),
+      ],
+      savePending: cf['save_config_pending'] == true,
+      mcuVersion: res?['status']?['mcu']?['mcu_version'] as String?,
+    );
+  }
+
+  /// Each endstop and whether it's triggered, read from the MCU. Nothing
+  /// moves, but Klipper flushes its motion queue to read them, so (like
+  /// Mainsail) this refuses while a print runs.
+  Future<Map<String, bool>> queryEndstops() async {
+    if (!status.online || status.state == 'printing' || status.state == 'paused') {
+      throw MoonrakerError('Endstops can be checked when no print is running');
+    }
+    final r = await _http.get(_uri(['printer', 'query_endstops', 'status']), headers: authHeaders);
+    _check(r);
+    final res = (jsonDecode(r.body)['result'] as Map?) ?? const {};
+    return {for (final e in res.entries) '${e.key}': '${e.value}'.toUpperCase() == 'TRIGGERED'};
+  }
+
+  Map? _cfgSettings; // Klipper's parsed config, read once for macro hints
+
+  /// The parameters a macro reads (`params.TEMP|default(200)`), from its
+  /// config: (name, default or null). Read-only.
+  Future<List<(String, String?)>> macroParams(String macro) async {
+    _cfgSettings ??= (await _call('printer.objects.query', {
+      'objects': {'configfile': ['settings']}
+    }))?['status']?['configfile']?['settings'] as Map?;
+    return macroParamsIn('${_cfgSettings?['gcode_macro ${macro.toLowerCase()}']?['gcode'] ?? ''}');
+  }
+
+  /// Klipper's min_extrude_temp for the extruder (default 170), read once
+  /// from its config. Null when it can't be read.
+  Future<double?> minExtrudeTemp() async {
+    if (_minExtrude != null) return _minExtrude;
+    try {
+      final res = await _call('printer.objects.query', {
+        'objects': {'configfile': ['settings']}
+      });
+      final ex = (res?['status']?['configfile']?['settings']?['extruder'] as Map?) ?? const {};
+      return _minExtrude = (ex['min_extrude_temp'] as num?)?.toDouble() ?? 170;
+    } catch (_) {
+      return null;
     }
   }
 
@@ -1396,7 +1645,10 @@ class MoonrakerClient {
   Future<dynamic> dbGet(String key) async {
     final r = await _http.get(_uri(['server', 'database', 'item'], {'namespace': 'printer_hub', 'key': key}),
         headers: authHeaders);
-    if (r.statusCode != 200) return null;
+    // 404: nothing stored yet. Any other failure is an error, not "empty":
+    // callers would otherwise save over data they couldn't read.
+    if (r.statusCode == 404) return null;
+    _check(r);
     final dynamic j = jsonDecode(r.body);
     return j['result']?['value'];
   }
@@ -1411,7 +1663,8 @@ class MoonrakerClient {
   Future<List<Map<String, dynamic>>> rules() async {
     final r = await _http.get(_uri(['server', 'database', 'item'], {'namespace': 'printer_hub', 'key': 'rules'}),
         headers: authHeaders);
-    if (r.statusCode != 200) return [];
+    if (r.statusCode == 404) return []; // no rules saved yet
+    _check(r); // a failed read throws, so nobody saves "[] + new rule" over them
     return [
       for (final x in (jsonDecode(r.body)['result']?['value'] as List?) ?? const [])
         Map<String, dynamic>.from(x as Map),
@@ -1489,6 +1742,36 @@ class MoonrakerClient {
     if (pinfo != null) {
       rows.add(('Klipper', '${pinfo['software_version'] ?? '?'}'));
       if (pinfo['state'] != 'ready') problems.add('Klipper: ${pinfo['state_message'] ?? pinfo['state']}');
+    }
+    try {
+      final cs = await configStatus();
+      final host = pinfo?['software_version'] as String?;
+      if (cs.mcuVersion case final mcu?) {
+        rows.add(('MCU firmware', mcu));
+        if (host != null && sameKlipperBuild(host, mcu) == false) {
+          problems.add('MCU firmware ($mcu) is a different build from Klipper ($host). Reflash it if you see protocol errors.');
+        }
+      }
+      if (cs.savePending) problems.add('Calibration results wait for SAVE_CONFIG (it restarts Klipper; run it when idle).');
+      for (final (sec, opt, msg) in cs.warnings) {
+        problems.add('Config${sec.isEmpty ? '' : ' [$sec]'}${opt.isEmpty ? '' : ' $opt'}: $msg');
+      }
+      // MCU load as Mainsail shows it: average task time plus spread, of the 2.5 ms budget.
+      final st = await _call('printer.objects.query', {
+        'objects': {'mcu': ['last_stats']}
+      }, const Duration(seconds: 4));
+      if (mcuLoad(st?['status']?['mcu']?['last_stats']) case final load?) {
+        rows.add(('MCU load', '${(load * 100).round()}%'));
+        if (load > 0.8) problems.add('The MCU is busy (${(load * 100).round()}% load): lower speeds or microsteps if you see "Timer too close"');
+      }
+    } catch (_) {
+      // Not connected over the websocket: the rest of the panel still shows.
+    }
+    // Moonraker's own news (breaking changes, security notices), not dismissed.
+    if (await get(['server', 'announcements', 'list']) case {'entries': final List entries}) {
+      for (final e in entries) {
+        if (e is Map && e['dismissed'] != true) problems.add('Moonraker news: ${e['title'] ?? ''}');
+      }
     }
     if (info != null) {
       rows.add(('Moonraker', '${info['moonraker_version'] ?? '?'}'));
@@ -1588,7 +1871,9 @@ class MoonrakerClient {
   Future<List<(String, int, DateTime)>> timelapses() async {
     final r = await _http.get(_uri(['server', 'files', 'list'], {'root': 'timelapse'}),
         headers: authHeaders);
-    if (r.statusCode >= 300) return const [];
+    // No timelapse plugin: Moonraker doesn't know the root. Anything else is a real error.
+    if (r.statusCode == 400 || r.statusCode == 404) return const [];
+    _check(r);
     final out = [
       for (final f in (jsonDecode(r.body)['result'] as List?) ?? const [])
         if ('${f['path']}'.endsWith('.mp4'))
@@ -1637,12 +1922,19 @@ class MoonrakerClient {
   }
 
   Future<void> screenTouch(String action, int x, int y) async {
-    await _http.post(_screen('touch', {'a': action, 'x': '$x', 'y': '$y'}),
-        headers: authHeaders);
+    final r = await _http.post(_screen('touch', {'a': action, 'x': '$x', 'y': '$y'}), headers: authHeaders);
+    if (r.statusCode >= 300) {
+      throw MoonrakerError(viaRelay && r.statusCode == 404
+          ? 'Update the home bridge to touch the screen from away.'
+          : 'The printer didn\'t take the touch (HTTP ${r.statusCode})');
+    }
   }
 
   /// Camera stream URLs registered in Moonraker (standard Klipper setups).
-  Future<List<String>> webcams() async {
+  Future<List<String>> webcams() async => [for (final w in await webcamList()) w.url];
+
+  /// Moonraker's cameras with how its web UI shows them.
+  Future<List<WebcamInfo>> webcamList() async {
     final r = await _http.get(_uri(['server', 'webcams', 'list']),
         headers: authHeaders);
     if (r.statusCode >= 300) return const [];
@@ -1650,22 +1942,32 @@ class MoonrakerClient {
     return [
       for (final w in cams)
         if (w['enabled'] != false && '${w['stream_url'] ?? ''}'.isNotEmpty)
-          '${w['stream_url']}'.startsWith('http')
-              ? '${w['stream_url']}'
-              : 'http://$host${w['stream_url']}',
+          WebcamInfo(
+            '${w['name'] ?? ''}',
+            '${w['stream_url']}'.startsWith('http') ? '${w['stream_url']}' : 'http://$host${w['stream_url']}',
+            flipX: w['flip_horizontal'] == true,
+            flipY: w['flip_vertical'] == true,
+            quarterTurns: (((w['rotation'] as num?) ?? 0) / 90).round() % 4,
+            aspect: WebcamInfo.parseAspect('${w['aspect_ratio'] ?? ''}'),
+            snapshotUrl: snapshotFor('${w['snapshot_url'] ?? ''}', host),
+          ),
     ];
   }
 
   // --- History --------------------------------------------------------------
 
-  Future<List<PrintJob>> history({int start = 0, int limit = 40}) async {
+  Future<List<PrintJob>> history({int start = 0, int limit = 40}) async => (await _historyPage(start, limit)).$1;
+
+  /// One page of jobs, newest first, and how many jobs Moonraker has in all.
+  Future<(List<PrintJob>, int?)> _historyPage(int start, int limit) async {
     final r = await _http.get(
         _uri(['server', 'history', 'list'],
             {'start': '$start', 'limit': '$limit', 'order': 'desc'}),
         headers: authHeaders);
     _check(r);
-    final jobs = (jsonDecode(r.body)['result']?['jobs'] as List?) ?? const [];
-    return [
+    final res = jsonDecode(r.body)['result'];
+    final jobs = (res?['jobs'] as List?) ?? const [];
+    return ([
       for (final j in jobs)
         PrintJob(
           '${j['filename']}',
@@ -1681,7 +1983,7 @@ class MoonrakerClient {
           id: j['job_id'] == null ? null : '${j['job_id']}',
           estimate: ((j['metadata'] as Map?)?['estimated_time'] as num?)?.toDouble(),
         ),
-    ];
+    ], (res?['count'] as num?)?.toInt());
   }
 
   /// Removes one job from Moonraker's print history (not the file).
@@ -1694,10 +1996,27 @@ class MoonrakerClient {
   final lastDir = <String, (List<String>, List<GcodeFile>)>{};
 
   /// Warm the Files and History tabs once per connection, off the UI path.
+  DateTime? _prefetchedAt;
+
+  /// The top folder and the history, loaded in the background after a
+  /// connect: at most every 5 minutes (Klipper restarts and bridge
+  /// reconnects come often), and a little apart for each printer so many
+  /// printers don't all ask at once.
   void _prefetch() {
-    directory('').ignore();
-    historyAndTotals().ignore();
+    final now = DateTime.now();
+    // (Never skipped while there's no history yet.)
+    if (lastHistory != null && _prefetchedAt != null && now.difference(_prefetchedAt!) < const Duration(minutes: 5)) return;
+    final wait = prefetchSpread.inMilliseconds <= 0 ? 0 : math.Random().nextInt(prefetchSpread.inMilliseconds);
+    Future.delayed(Duration(milliseconds: wait), () {
+      if (_closed) return;
+      directory('').ignore();
+      // The 5 minutes count from a refresh that worked.
+      historyAndTotals().then((_) => _prefetchedAt = DateTime.now()).ignore();
+    });
   }
+
+  /// How far apart printers' background refreshes are spread (tests: zero).
+  static Duration prefetchSpread = const Duration(milliseconds: 2500);
 
   /// Jobs and totals fetched together; also refreshes [lastHistory].
   Future<(List<PrintJob>, HistoryTotals)> historyAndTotals() async {
@@ -1711,9 +2030,21 @@ class MoonrakerClient {
     return lastHistory = (jobs, totals);
   }
 
-  /// Every job, newest first.
+  /// Every job, newest first. With history already loaded, only the newest
+  /// page is fetched and joined to what's known; Moonraker's job count
+  /// tells when that isn't enough (jobs deleted elsewhere), then all again.
   Future<List<PrintJob>> allHistory() async {
-    final all = <PrintJob>[];
+    final (first, count) = await _historyPage(0, 100);
+    if (first.length < 100) return first;
+    final known = lastHistory?.$1;
+    if (known != null && count != null && first.last.id != null) {
+      final at = known.indexWhere((j) => j.id == first.last.id);
+      if (at >= 0) {
+        final merged = [...first, ...known.skip(at + 1)];
+        if (merged.length == count) return merged;
+      }
+    }
+    final all = [...first];
     while (true) {
       final page = await history(start: all.length, limit: 100);
       all.addAll(page);
@@ -1738,7 +2069,13 @@ class MoonrakerClient {
       final r = await _http.get(_uri(['printer', 'gcode', 'help']),
           headers: authHeaders);
       final res = jsonDecode(r.body)['result'];
-      if (res is Map) commands = {for (final k in res.keys) '$k'.toUpperCase()};
+      if (res is Map) {
+        commands = {for (final k in res.keys) '$k'.toUpperCase()};
+        commandHelp = {
+          for (final e in res.entries)
+            if ('${e.value}'.trim() case final d when d.isNotEmpty && d != 'G-Code macro') '${e.key}'.toUpperCase(): d,
+        };
+      }
     } catch (_) {}
   }
 
@@ -1845,15 +2182,29 @@ class MoonrakerClient {
   // --- Folders --------------------------------------------------------------
 
   /// Sub-folders and files of a folder under gcodes ("" = top level).
+  bool _noExtended = false; // this Moonraker doesn't know directory?extended
+
   Future<(List<String>, List<GcodeFile>)> directory(String path) async {
-    final r = await _http
+    Future<http.Response> get(bool extended) => _http
         .get(
             _uri(['server', 'files', 'directory'],
-                {'path': path.isEmpty ? 'gcodes' : 'gcodes/$path'}),
+                {'path': path.isEmpty ? 'gcodes' : 'gcodes/$path', if (extended) 'extended': 'true'}),
             headers: authHeaders)
         .timeout(const Duration(seconds: 15));
+    // extended=true adds each file's slicer details (bigger answers: at home
+    // only); an older Moonraker refuses it, so it's asked once.
+    final ext = !viaRelay && !_noExtended;
+    var r = await get(ext);
+    if (ext && r.statusCode == 400) {
+      _noExtended = true;
+      r = await get(false);
+    }
     _check(r);
     final res = jsonDecode(r.body)['result'];
+    if (res['disk_usage'] case {'free': final num free, 'total': final num total}) {
+      diskFree = free.toInt();
+      diskTotal = total.toInt();
+    }
     final prefix = path.isEmpty ? '' : '$path/';
     final dirs = [
       for (final d in (res['dirs'] as List?) ?? const [])
@@ -1866,6 +2217,9 @@ class MoonrakerClient {
           (f['size'] as num?)?.toInt() ?? 0,
           DateTime.fromMillisecondsSinceEpoch(
               (((f['modified'] as num?) ?? 0) * 1000).round()),
+          estimate: (f['estimated_time'] as num?)?.toDouble(),
+          material: switch ('${f['filament_type'] ?? ''}'.split(';').first.trim()) { '' => null, final m => m },
+          grams: (f['filament_weight_total'] as num?)?.toDouble(),
         ),
     ];
     return lastDir[path] = (dirs, files);
@@ -1955,6 +2309,7 @@ class MoonrakerClient {
 
   void dispose() {
     _closed = true;
+    _stale?.cancel();
     _schedTimer?.cancel();
     _reconnect?.cancel();
     _resub?.cancel();
@@ -1962,6 +2317,7 @@ class MoonrakerClient {
     _closeTransport();
     _statusCtrl.close();
     _consoleCtrl.close();
+    _filesCtrl.close();
   }
 }
 
@@ -2041,4 +2397,125 @@ Map<String, dynamic> gcodeMeta(String text) {
   final changes = int.tryParse(kv['total toolchanges'] ?? kv['total filament change'] ?? '');
   if (changes != null) m['tool_changes'] = changes;
   return m;
+}
+
+/// Stops an [MoonrakerClient.upload] part-way.
+/// The parameters a macro's G-code template reads: params.X or params['X'],
+/// with its |default(…) when given. Upper case, first use wins.
+List<(String, String?)> macroParamsIn(String gcode) {
+  final out = <String, String?>{};
+  for (final m in RegExp(r'''params(?:\.(\w+)|\[\s*['"](\w+)['"]\s*\])(?:\s*\|\s*default\(\s*([^)]*?)\s*\))?''').allMatches(gcode)) {
+    final name = (m[1] ?? m[2]!).toUpperCase();
+    final d = m[3]?.replaceAll(RegExp('''^['"]|['"]\$'''), '');
+    if (!out.containsKey(name) || (out[name] == null && d != null)) out[name] = d;
+  }
+  return [for (final e in out.entries) (e.key, e.value)];
+}
+
+/// The MCU's load from Klipper's mcu last_stats, 0–1+ (Mainsail's formula).
+double? mcuLoad(Object? stats) {
+  if (stats is! Map || stats['mcu_task_avg'] is! num || stats['mcu_task_stddev'] is! num) return null;
+  return ((stats['mcu_task_avg'] as num) + 3 * (stats['mcu_task_stddev'] as num)) / 0.0025;
+}
+
+/// A webcam snapshot URL as this device must ask for it: relative paths and
+/// "localhost" (as seen from the printer) point at the printer.
+String? snapshotFor(String url, String host) {
+  final u = url.trim();
+  if (u.isEmpty) return null;
+  if (!u.startsWith('http')) return 'http://$host${u.startsWith('/') ? '' : '/'}$u';
+  final p = Uri.tryParse(u);
+  if (p != null && (p.host == 'localhost' || p.host == '127.0.0.1')) return p.replace(host: host).toString();
+  return u;
+}
+
+/// A camera from Moonraker's list and its display settings.
+class WebcamInfo {
+  final String name, url;
+  final bool flipX, flipY;
+  final int quarterTurns;
+  final double? aspect; // width / height, null when not set
+  final String? snapshotUrl; // one still picture, when the camera serves one
+  const WebcamInfo(this.name, this.url,
+      {this.flipX = false, this.flipY = false, this.quarterTurns = 0, this.aspect, this.snapshotUrl});
+
+  /// "4:3" -> 1.33; anything else -> null.
+  static double? parseAspect(String s) {
+    final m = RegExp(r'^\s*(\d+(?:\.\d+)?)\s*[:/x]\s*(\d+(?:\.\d+)?)\s*$').firstMatch(s);
+    if (m == null) return null;
+    final w = double.parse(m[1]!), h = double.parse(m[2]!);
+    return w > 0 && h > 0 ? w / h : null;
+  }
+}
+
+/// How long to wait before reconnect attempt [failures]: quick at first,
+/// then every 15 s, every minute after 10 tries; ±30% ([r] in 0–1) so
+/// several printers don't all retry at the same moment.
+Duration reconnectDelay(int failures, double r) {
+  final base = failures <= 3 ? 3000 : failures <= 10 ? 15000 : 60000;
+  return Duration(milliseconds: (base * (0.7 + 0.6 * r)).round());
+}
+
+/// Back in the app after a while: reconnect home-network links that look
+/// online but have been quiet for over 20 s (connections only). Offline
+/// printers keep their own retry timer; bridge links have their own check.
+void reconnectQuiet() {
+  final now = DateTime.now();
+  for (final c in _clients.values) {
+    if (!c.viaRelay && c.status.online && c.lastSeen != null && now.difference(c.lastSeen!) > const Duration(seconds: 20)) {
+      c.reconnect();
+    }
+  }
+}
+
+/// Why a connection failed, in plain words, and never with the API key
+/// (the websocket address carries it as ?token=…).
+String linkReason(Object e) {
+  final m = hideSecrets('$e');
+  final l = m.toLowerCase();
+  // Network problems first: their text has a port number that could look like "401".
+  if (l.contains('refused')) return 'The printer refused the connection (is Moonraker running?)';
+  if (l.contains('timed out') || l.contains('timeout')) return 'No answer from the printer (timed out)';
+  if (l.contains('failed host lookup') || l.contains('nodename nor servname')) return 'Can\'t find that address on this network';
+  if (l.contains('network is unreachable') || l.contains('no route to host')) return 'This device can\'t reach that network';
+  if (RegExp(r'http status (401|403)\b|\b(401|403) (unauthorized|forbidden)').hasMatch(l)) {
+    return 'Moonraker turned the connection down (wrong or missing API key?)';
+  }
+  if (l.contains('not upgraded')) return 'Moonraker didn\'t accept the connection (check the API key and port)';
+  return m;
+}
+
+/// [s] with tokens, keys and passwords in addresses replaced by "…".
+String hideSecrets(String s) => s
+    .replaceAllMapped(
+        RegExp(r"([?&](?:token|api_key|apikey|key|access_token|oneshot_token|pwd|pass|passwd|password|secret|auth)=)[^&\s'\x22]+",
+            caseSensitive: false),
+        (m) => '${m[1]}…')
+    .replaceAll(RegExp(r'PHB1:[A-Za-z0-9_\-=+/]+'), 'PHB1:…')
+    .replaceAllMapped(RegExp(r'(\w+://)[^/@\s]+@'), (m) => '${m[1]}…@');
+
+/// A short name for a Klipper state when Moonraker answers but Klipper isn't ready.
+String klippyLabel(String state) => switch (state) {
+      'shutdown' => 'Klipper shut down',
+      'error' => 'Klipper error',
+      'startup' => 'Klipper is starting',
+      'disconnected' => 'Klipper not running',
+      _ => 'Klipper: $state',
+    };
+
+/// Whether two Klipper version strings are the same build ("v0.12.0-45-gabc"
+/// vs "v0.12.0-45-gabc-dirty"). Null when either can't be read.
+bool? sameKlipperBuild(String a, String b) {
+  String core(String v) => v.trim().replaceAll(RegExp(r'-dirty$'), '');
+  if (core(a).isEmpty || core(b).isEmpty || a == '?' || b == '?') return null;
+  return core(a) == core(b);
+}
+
+class UploadCancel {
+  bool cancelled = false;
+  void Function()? _onCancel;
+  void cancel() {
+    cancelled = true;
+    _onCancel?.call();
+  }
 }

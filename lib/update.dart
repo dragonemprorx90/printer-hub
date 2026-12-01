@@ -31,20 +31,24 @@ class UpdateInfo {
 
 /// True when [candidate] (e.g. "v1.2.0") is a later version than [current].
 bool isNewer(String candidate, String current) {
-  List<int> parts(String v) => v
-      .trim()
-      .replaceFirst(RegExp(r'^[vV]'), '')
-      .split('+')
-      .first
-      .split('.')
-      .map((e) => int.tryParse(e) ?? 0)
-      .toList();
-  final a = parts(candidate), b = parts(current);
+  // "release-1.31" and "v1.31.0-rc1" read as 1.31 / 1.31.0; a pre-release
+  // ("-beta", "-rc1") counts as just before the same version without one.
+  (List<int>, bool) parts(String v) {
+    final t = v.trim().split('+').first.replaceFirst(RegExp(r'^[^0-9]*'), '');
+    final dash = t.indexOf('-');
+    final core = dash < 0 ? t : t.substring(0, dash);
+    return (
+      [for (final e in core.split('.')) int.tryParse(RegExp(r'^\d+').stringMatch(e) ?? '') ?? 0],
+      dash >= 0,
+    );
+  }
+  final (a, aPre) = parts(candidate);
+  final (b, bPre) = parts(current);
   for (var i = 0; i < 3; i++) {
     final x = i < a.length ? a[i] : 0, y = i < b.length ? b[i] : 0;
     if (x != y) return x > y;
   }
-  return false;
+  return bPre && !aPre;
 }
 
 /// The release asset for this platform: .ipa on iPhone, .apk on Android,
@@ -83,6 +87,10 @@ Future<UpdateInfo?> checkForUpdate() async {
     throw UpdateError('Could not reach GitHub. Check your internet connection.');
   }
   if (r.statusCode == 404) throw UpdateError('No releases published for $repo yet');
+  // GitHub allows about 60 checks an hour without signing in.
+  if ((r.statusCode == 403 || r.statusCode == 429) && r.headers['x-ratelimit-remaining'] == '0') {
+    throw UpdateError('GitHub says too many checks from this network. Try again in an hour.');
+  }
   if (r.statusCode >= 300) throw UpdateError('GitHub returned ${r.statusCode}');
   settings.setNumber(
       'updateCheckedAt', DateTime.now().millisecondsSinceEpoch.toDouble());
@@ -109,8 +117,14 @@ Future<void> autoCheckForUpdate(BuildContext context) async {
     if (u == null || !context.mounted) return;
     if (settings.text('skipVersion') == u.version) return; // "Skip this version"; Check for updates still shows it
     if (Platform.isMacOS && u.downloadUrl != null) {
+      // Installed already, waiting for a restart: don't download it again every day.
+      if (settings.text('installedVersion') == u.version) {
+        if (context.mounted) await askRestart(context, u);
+        return;
+      }
       try {
         await installMacUpdate(u.downloadUrl!);
+        settings.setText('installedVersion', u.version);
         if (context.mounted) await askRestart(context, u);
         return;
       } catch (_) {} // fall back to the normal dialog
@@ -146,17 +160,22 @@ Future<void> installMacUpdate(String url, {void Function(double)? progress}) asy
   final mnt = '${tmp.path}/mnt';
   final client = http.Client();
   try {
-    final res = await client.send(http.Request('GET', Uri.parse(url)));
+    final res = await client.send(http.Request('GET', Uri.parse(url))).timeout(const Duration(seconds: 30));
     if (res.statusCode >= 300) throw UpdateError('Download failed (${res.statusCode})');
     final total = res.contentLength ?? 0;
     var got = 0;
     final sink = dmg.openWrite();
-    await for (final chunk in res.stream) {
-      sink.add(chunk);
-      got += chunk.length;
-      if (total > 0) progress?.call(got / total);
+    try {
+      // A download that stalls for 30 s fails instead of hanging forever.
+      await for (final chunk in res.stream.timeout(const Duration(seconds: 30),
+          onTimeout: (s) => s.addError(UpdateError('The download stalled. Check the connection and try again.')))) {
+        sink.add(chunk);
+        got += chunk.length;
+        if (total > 0) progress?.call(got / total);
+      }
+    } finally {
+      await sink.close();
     }
-    await sink.close();
 
     Future<void> sh(String exe, List<String> args) async {
       final r = await Process.run(exe, args);
@@ -291,7 +310,7 @@ Future<void> checkForUpdateNow(BuildContext context) async {
 Future<void> showUpdate(BuildContext context, UpdateInfo u) => showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('Update available: ${u.version}'),
+        title: Text('Update: $kAppVersion → ${u.version}'),
         content: SizedBox(
           width: 440,
           child: SingleChildScrollView(
