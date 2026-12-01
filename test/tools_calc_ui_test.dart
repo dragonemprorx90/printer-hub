@@ -120,8 +120,8 @@ void main() {
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     await t.pumpWidget(MaterialApp(home: CalcPage(calc: calcById('flow_wall')!)));
-    final fields = t.getTopLeft(find.text('WHAT YOU HAVE'));
-    final answer = t.getTopLeft(find.text('ANSWER'));
+    final fields = t.getTopLeft(find.textContaining(RegExp(r'^WHAT YOU HAVE$', caseSensitive: false)) /* panel titles are sentence case now */);
+    final answer = t.getTopLeft(find.textContaining(RegExp(r'^ANSWER$', caseSensitive: false)) /* panel titles are sentence case now */);
     expect(answer.dx, greaterThan(fields.dx + 300));
   });
 

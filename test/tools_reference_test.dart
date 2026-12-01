@@ -516,8 +516,8 @@ void main() {
       expect(find.text('Takes at least'), findsWidgets);
       expect(find.textContaining('[gcode_arcs]'), findsOneWidget);
       expect(find.byTooltip('Show the layers'), findsOneWidget);
-      expect(find.text('TIME PER LAYER'), findsOneWidget);
-      expect(find.text('CHANGES DURING THE PRINT'), findsOneWidget);
+      expect(find.textContaining(RegExp(r'^TIME PER LAYER$', caseSensitive: false)) /* panel titles are sentence case now */, findsOneWidget);
+      expect(find.textContaining(RegExp(r'^CHANGES DURING THE PRINT$', caseSensitive: false)) /* panel titles are sentence case now */, findsOneWidget);
       expect(find.byTooltip('Compare with another file'), findsOneWidget);
       expect(find.byTooltip('Save the report'), findsOneWidget);
       await t.enterText(find.widgetWithText(TextField, 'M600, SET_PRESSURE_ADVANCE, ;TYPE:Support…'), 'M600');

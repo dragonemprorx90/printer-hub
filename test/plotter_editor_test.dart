@@ -105,7 +105,7 @@ void main() {
 
     await t.tap(find.text('Spiral'));
     await t.pumpAndSettle();
-    expect(find.text('PATTERN 1 OF 1'), findsOneWidget);
+    expect(find.textContaining(RegExp(r'^PATTERN 1 OF 1$', caseSensitive: false)) /* panel titles are sentence case now */, findsOneWidget);
     expect(find.text('Turns'), findsOneWidget); // the form, from the catalog
     expect(find.text('Another one'), findsOneWidget); // it has a seed
     await t.tap(find.text('Tight'));
@@ -140,11 +140,11 @@ void main() {
     );
     await t.pumpAndSettle();
     expect(find.textContaining('doesn\'t offer patterns yet'), findsOneWidget);
-    expect(find.text('TRANSFORM'), findsNothing);
-    expect(find.text('PLOT OPTIONS'), findsNothing);
+    expect(find.textContaining(RegExp(r'^TRANSFORM$', caseSensitive: false)), findsNothing);
+    expect(find.textContaining(RegExp(r'^PLOT OPTIONS$', caseSensitive: false)), findsNothing);
     await t.tap(find.text('Text'));
     await t.pumpAndSettle();
-    expect(find.text('TEXT BOX 1 OF 1'), findsOneWidget);
+    expect(find.textContaining(RegExp(r'^TEXT BOX 1 OF 1$', caseSensitive: false)) /* panel titles are sentence case now */, findsOneWidget);
   });
 
   testWidgets('Duplicate, undo and redo; keyboard nudge; nothing reaches the plotter', (t) async {
@@ -162,13 +162,13 @@ void main() {
     await t.pump(const Duration(seconds: 1));
     await t.tap(find.byTooltip('Duplicate'));
     await t.pumpAndSettle();
-    expect(find.text('TEXT BOX 2 OF 2'), findsOneWidget);
+    expect(find.textContaining(RegExp(r'^TEXT BOX 2 OF 2$', caseSensitive: false)) /* panel titles are sentence case now */, findsOneWidget);
     await t.tap(find.byTooltip('Undo'));
     await t.pumpAndSettle();
-    expect(find.text('TEXT BOX 1 OF 1'), findsOneWidget);
+    expect(find.textContaining(RegExp(r'^TEXT BOX 1 OF 1$', caseSensitive: false)) /* panel titles are sentence case now */, findsOneWidget);
     await t.tap(find.byTooltip('Redo'));
     await t.pumpAndSettle();
-    expect(find.text('TEXT BOX 2 OF 2'), findsOneWidget);
+    expect(find.textContaining(RegExp(r'^TEXT BOX 2 OF 2$', caseSensitive: false)) /* panel titles are sentence case now */, findsOneWidget);
 
     double x() => ((jsonDecode(key.currentState!.designJson())['pages'][0] as List).last as Map)['x'] as double;
     await t.tap(find.bySemanticsLabel(RegExp('Page 1 preview')));
@@ -223,7 +223,7 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.byTooltip('New page'));
     await t.pumpAndSettle();
-    expect(find.text('PAGES (2)'), findsOneWidget);
+    expect(find.textContaining(RegExp(r'^PAGES \(2\)$', caseSensitive: false)) /* panel titles are sentence case now */, findsOneWidget);
     await t.enterText(find.byType(TextField).first, 'Page two');
     await t.pump(const Duration(seconds: 1));
     await t.tap(find.text('Send to the plotter'));
@@ -259,7 +259,7 @@ void main() {
     expect(find.text('That isn\'t a plotter design'), findsOneWidget);
     key.currentState!.loadDesign((await PlotStore.designs())['kid card']!);
     await t.pumpAndSettle();
-    expect(find.text('TEXT BOX 1 OF 2'), findsOneWidget);
+    expect(find.textContaining(RegExp(r'^TEXT BOX 1 OF 2$', caseSensitive: false)) /* panel titles are sentence case now */, findsOneWidget);
   });
 
   testWidgets('History reopens a design in its tab; the Make tab is there', (t) async {

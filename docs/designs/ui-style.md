@@ -22,6 +22,32 @@ An audit of `lib/` and the plugin (grep for radii, font sizes, raw colours and s
 
 The fix is two small static token classes, `R` and `T`, plus one shared `StateView` widget. Static classes match how `C` already works and keep each change a one-word edit. `ThemeExtension`/`TextTheme` would need `Theme.of(context)` at every call site for no gain here.
 
+## 2026-12 refresh ("studio"): the current direction
+
+The user: the UI looks old next to the new features, and the same action sits on several screens. This section overrides the older notes below where they clash. No `/hub/*` change, no behaviour removed: a removed duplicate must stay reachable from its one home.
+
+**Look**
+- Palette (dark): bg `#08090C`, surface `#111318`, surfaceHi `#191C23`, border `#23272F`, muted `#8A93A3`. Light: bg `#F5F6F8`, surface `#FFFFFF`, surfaceHi `#EEF0F3`, border `#E1E4EA`.
+- Radii: `R.sm 8, R.md 12, R.lg 16, R.xl 20`. Panels 20 padding on wide screens, 16 on phones.
+- Depth stays flat, but a panel may carry one soft accent wash: a 1px top border in `accent @ 25%` for the panel that holds the screen's main thing (the job, the slice preview). One per screen.
+- Section titles: sentence case `T.title` (16/600) with a muted 18px icon, not uppercase labels. Uppercase `T.label` only for tiny stat captions.
+- Numbers: big values use `T.hero` with tabular figures; units in `C.muted` at 60% size.
+- Status: one `StatusPill` per printer, shown in the printer header only (the side list shows a coloured dot + text).
+- Icons: rounded set, 20 in toolbars, 18 in titles, always `C.muted` unless status.
+- Buttons: one filled button per panel at most. Groups of choices (preheat, speeds, materials) are a single-row `SegmentedButton`/chip row that scrolls sideways, never wraps into a lonely second line.
+- Empty camera area never shows a black box: show the live 3D view, or a `StateView.empty` with "No camera" and a Live 3D switch.
+- Temperatures: one "Temperatures" panel with the gauges side by side and the chart under them, not separate cards.
+- Lists: 56–64 px rows, leading icon in a 36 px rounded `surfaceHi` square, trailing chevron or value. No row has more than one trailing action; the rest go in its ⋯ menu.
+
+**One home per action (dedupe rules)**
+- Global things live in the app shell only: alerts bell, settings, search, add printer. Printer screens don't repeat the bell.
+- Navigation targets (Files, History, Tools, Workshop, Console) are reached from the rail/tab bar or the ⋯ menu. Panels don't repeat them as buttons (e.g. no "Files" button in the Job panel, no "Workshop" quick action).
+- Printer actions (Home, Motors off, E-stop, Preheat, Light, Pause/Resume/Cancel) live on the printer page: E-stop and Pause/Cancel in the header, motion on Control, preheat on Overview. Not again in quick-action grids.
+- Settings appear once, in Settings (searchable). Screens may link to their section but don't copy the switch.
+- When two screens do the same job (two calculators for the same thing, two exports of the same CSV, two ways to edit a printer), keep the better one, delete the other, and point its old entry at the kept one.
+- Each removal is listed in the area's improvements doc under "Removed duplicates" with where the action lives now.
+
+
 ## Tokens
 
 ### Spacing

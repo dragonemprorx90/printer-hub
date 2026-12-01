@@ -226,18 +226,18 @@ void main() {
     await t.enterText(find.byType(TextField).first, 'One');
     await t.pump(const Duration(seconds: 1));
     await _tap(t, find.byTooltip('Add a text box'));
-    expect(find.text('TEXT BOX 2 OF 2'), findsOneWidget);
+    expect(find.textContaining(RegExp(r'^TEXT BOX 2 OF 2$', caseSensitive: false)) /* panel titles are sentence case now */, findsOneWidget);
     await t.tap(find.byType(TextField).first);
     await t.sendKeyEvent(LogicalKeyboardKey.tab);
     await t.pumpAndSettle();
-    expect(find.text('TEXT BOX 2 OF 2'), findsOneWidget);
+    expect(find.textContaining(RegExp(r'^TEXT BOX 2 OF 2$', caseSensitive: false)) /* panel titles are sentence case now */, findsOneWidget);
     // With the page focused, Tab still goes to the next box.
     final page = t.getRect(_page1);
     await t.tapAt(page.bottomRight - const Offset(5, 5));
     await t.pumpAndSettle();
     await t.sendKeyEvent(LogicalKeyboardKey.tab);
     await t.pumpAndSettle();
-    expect(find.text('TEXT BOX 1 OF 2'), findsOneWidget);
+    expect(find.textContaining(RegExp(r'^TEXT BOX 1 OF 2$', caseSensitive: false)) /* panel titles are sentence case now */, findsOneWidget);
   });
 
   testWidgets('Bug: Centre on the paper ignored a locked box silently; size chips moved locked boxes', (t) async {

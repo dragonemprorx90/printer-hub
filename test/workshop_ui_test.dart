@@ -51,7 +51,7 @@ void main() {
       home: WorkshopPage(client: _Fake(), printer: const Printer(name: 'K2 Plus', host: 'fake.local')),
     ));
     await t.pumpAndSettle();
-    expect(find.textContaining('ODOMETER'), findsOneWidget);
+    expect(find.textContaining(RegExp('odometer', caseSensitive: false)), findsOneWidget);
     for (final tab in ['Maintenance', 'Filament', 'Notes', 'Quote', 'Calculators']) {
       await t.ensureVisible(find.text(tab)); // the tab bar scrolls on a phone
       await t.tap(find.text(tab));
@@ -126,7 +126,7 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('Currency'));
     await t.pumpAndSettle();
-    expect(find.text('COST ESTIMATE'), findsOneWidget);
+    expect(find.textContaining(RegExp(r'^COST ESTIMATE$', caseSensitive: false)) /* panel titles are sentence case now */, findsOneWidget);
     expect(t.takeException(), isNull);
   });
 
