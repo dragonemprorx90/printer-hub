@@ -285,6 +285,10 @@ class TwinPainter extends CustomPainter {
   /// [image]'s depth buffer (1/depth per pixel, 0 empty): part lines behind a
   /// solid surface are left out, so they don't show through covers.
   final Float32List? depth;
+
+  /// The camera [image] was drawn with. Lines on top (the part, the next moves)
+  /// use it too, so they stay on the printer while a newer frame is drawn.
+  final Camera? imageCamera;
   final List<double> _camAt; // the camera when made: it is changed in place
   static final _none = Float32List(0);
 
@@ -298,6 +302,7 @@ class TwinPainter extends CustomPainter {
     Float32List? upcoming,
     this.image,
     this.depth,
+    this.imageCamera,
     required this.frame,
     required this.bed,
     required this.metal,
@@ -434,7 +439,7 @@ class TwinPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final view = Projection(cam, size, halfFov: twinHalfFov);
+    final view = Projection(image != null && imageCamera != null ? imageCamera! : cam, size, halfFov: twinHalfFov);
     final img = image;
     if (img != null) {
       canvas.drawImageRect(
@@ -521,6 +526,7 @@ class TwinPainter extends CustomPainter {
       !identical(o.m, m) ||
       !identical(o.image, image) ||
       !identical(o.depth, depth) ||
+      !identical(o.imageCamera, imageCamera) ||
       o.pose.hx != pose.hx ||
       o.pose.hy != pose.hy ||
       o.pose.bedZ != pose.bedZ ||
@@ -645,8 +651,9 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
   bool _cutaway = false; // x-ray: covers go see-through (the glass door already shows the part)
   // Depth-tested frames from a background isolate (twin_raster.dart). Not under
   // `flutter test`, where the triangle fallback is drawn.
-  // Two workers draw frames at the same time; each keeps the still parts of the
-  // printer drawn, so the door swing only redraws the door (smooth and sharp).
+  // Workers draw strips of each frame at the same time (a frame is ~4x faster),
+  // each keeping its strip of the still parts, so dragging and the door swing
+  // stay smooth and sharp.
   List<TwinRasterWorker> _raster = const [];
   int _sent = 0, _shown = 0; // frame numbers: an older frame never replaces a newer one
 
@@ -665,6 +672,7 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
   bool _interacting = false;
   ui.Image? _img;
   Float32List? _depth;
+  Camera? _imgCam; // the camera [_img] was drawn with: lines on top use it too
   String? _wantKey;
   // The drawn part is rebuilt only when the job, Z or progress changes, not on
   // every status tick (temperatures, fans…).
@@ -755,9 +763,9 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
     final m = (id == null ? null : await TwinModel.load(id)) ?? TwinModel.plain(c.status.axisMax);
     if (!mounted || id != _modelId) return;
     if (!Platform.environment.containsKey('FLUTTER_TEST')) {
-      // ponytail: two workers; each keeps the still parts drawn and redraws only the
-      // door while it swings (~70 ms a frame), so two keep the swing smooth.
-      const n = 2;
+      // One strip of each frame per worker; each keeps its strip of the still parts
+      // drawn, so the door swing only redraws the door.
+      final n = (Platform.numberOfProcessors - 2).clamp(2, 4);
       Future.wait([for (var i = 0; i < n; i++) TwinRasterWorker.start(m.rasterGroups)]).then((ws) {
         if (!mounted || id != _modelId) {
           for (final w in ws) {
@@ -869,30 +877,32 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
     ];
     final key = [pw, ph, ...view, ...offsets, ...argb, ...turns, _cutaway].join(',');
     if (key == _wantKey) return;
-    // An idle worker takes it; if all are busy, the next finished frame rebuilds
-    // the view and asks again with whatever is newest then.
-    final w = _raster.where((w) => !w.busy).firstOrNull;
-    if (w == null) return;
+    // The frame is cut into one strip of rows per worker, drawn at the same time
+    // and joined. If a frame is still being drawn, the finished one rebuilds the
+    // view and this asks again with whatever is newest then.
+    if (_raster.any((w) => w.busy)) return;
     _wantKey = key;
     final seq = ++_sent;
+    final camAt = Camera(_cam.yaw, _cam.pitch, _cam.dist, _cam.tx, _cam.ty, _cam.tz);
     final frame = RasterFrame(pw, ph, view, offsets, argb, _cutaway, turns, m.hasDoor ? 4 : -1);
-    w.render(frame).then((r) {
-      if (r == null || !mounted || seq < _shown) return;
+    final n = _raster.length;
+    final cuts = [for (var i = 0; i <= n; i++) ph * i ~/ n];
+    Future.wait([for (var i = 0; i < n; i++) _raster[i].render(frame.strip(cuts[i], cuts[i + 1]))]).then((rs) {
+      if (!mounted || seq < _shown || rs.any((r) => r == null)) return;
       _shown = seq;
-      // Settled view: the other worker draws the still parts too (result unused), so
-      // a door swing starts at once on both.
-      if (!_interacting && !_door.isAnimating && m.hasDoor) {
-        for (final o in _raster) {
-          if (!identical(o, w) && !o.busy) o.render(frame);
-        }
+      final px = Uint8List(pw * ph * 4), depth = Float32List(pw * ph);
+      for (var i = 0; i < n; i++) {
+        final (p, d) = rs[i]!;
+        px.setAll(cuts[i] * pw * 4, p);
+        depth.setAll(cuts[i] * pw, d);
       }
-      final (px, depth) = r;
       ui.decodeImageFromPixels(px, pw, ph, ui.PixelFormat.rgba8888, (img) {
         if (!mounted || seq < _shown) return img.dispose(); // a newer frame got here first
         final old = _img;
         setState(() {
           _img = img;
           _depth = depth;
+          _imgCam = camAt;
         });
         old?.dispose();
       });
@@ -1022,6 +1032,7 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
                           now: Color.lerp(ink, Colors.white, 0.45)!,
                           image: _img,
                           depth: _depth,
+                          imageCamera: _imgCam,
                         ),
                       );
                     },

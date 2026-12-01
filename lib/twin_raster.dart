@@ -39,6 +39,12 @@ class RasterFrame {
   /// -1. Everything else is drawn once and kept (see [RasterCache]), so each
   /// frame only redraws this group: the swing stays smooth at full quality.
   final int late;
+
+  /// Only rows [y0, y1) are drawn (one strip of the picture per worker, so a frame
+  /// is drawn by several workers at once); the result holds just those rows.
+  final int y0;
+  final int? _y1;
+  int get y1 => _y1 ?? height;
   const RasterFrame(
     this.width,
     this.height,
@@ -48,7 +54,13 @@ class RasterFrame {
     this.cutaway, [
     this.turns = const [],
     this.late = -1,
-  ]);
+    this.y0 = 0,
+    int? y1,
+  ]) : _y1 = y1;
+
+  /// This frame, but only rows [from, to).
+  RasterFrame strip(int from, int to) =>
+      RasterFrame(width, height, view, offsets, groupColors, cutaway, turns, late, from, to);
 
   /// What the kept picture depends on: everything but the [late] group's turn.
   String get baseKey => [
@@ -59,11 +71,13 @@ class RasterFrame {
     ...groupColors,
     cutaway,
     late,
+    y0,
+    y1,
     for (var i = 0; i < turns.length; i++)
       if (i ~/ 3 != late) turns[i],
   ].join(',');
 
-  List<Object> toMessage() => [width, height, view, offsets, groupColors, cutaway, turns, late];
+  List<Object> toMessage() => [width, height, view, offsets, groupColors, cutaway, turns, late, y0, y1];
   static RasterFrame fromMessage(List m) => RasterFrame(
     m[0] as int,
     m[1] as int,
@@ -73,6 +87,8 @@ class RasterFrame {
     m[5] as bool,
     (m[6] as List).cast<double>(),
     m[7] as int,
+    m[8] as int,
+    m[9] as int,
   );
 }
 
@@ -86,7 +102,7 @@ class RasterCache {
 }
 
 (Uint8List, Float32List) rasterize(List<RasterGroup> groups, RasterFrame f, {RasterCache? cache}) {
-  final w = f.width, h = f.height, view = f.view;
+  final w = f.width, view = f.view;
   final ex = view[0], ey = view[1], ez = view[2], fx = view[3], fy = view[4], fz = view[5];
   final rx = view[6], ry = view[7], ux = view[8], uy = view[9], uz = view[10];
   final focal = view[11], cx = view[12], cy = view[13];
@@ -100,9 +116,11 @@ class RasterCache {
   final (lx, ly, lz) = unit(-fx + ux * 0.6 - rx * 0.3, -fy + uy * 0.6 - ry * 0.3, -fz + uz * 0.6);
   final (mx, my, mz) = unit(-fx * 0.5 + rx * 0.8 + ux * 0.2, -fy * 0.5 + ry * 0.8 + uy * 0.2, -fz * 0.5 + uz * 0.2);
 
-  final invDepth = Float32List(w * h); // 1/depth, 0 = nothing yet (larger is nearer)
-  final rgb = Float32List(w * h * 3);
-  final alpha = Float32List(w * h);
+  // Buffers hold only this frame's strip of rows: [top, bottom).
+  final top = f.y0, bottom = f.y1, bh = bottom - top;
+  final invDepth = Float32List(w * bh); // 1/depth, 0 = nothing yet (larger is nearer)
+  final rgb = Float32List(w * bh * 3);
+  final alpha = Float32List(w * bh);
   final sx = Float32List(3), sy = Float32List(3), sz = Float32List(3);
   final cr = Float32List(3), cg = Float32List(3), cb = Float32List(3);
   final glass = <(double, int, int, double)>[]; // (1/depth sum, group, index, alpha)
@@ -192,8 +210,8 @@ class RasterCache {
     if (area.abs() < 1e-9) return;
     final minX = math.max(0, math.min(x0, math.min(x1, x2)).floor());
     final maxX = math.min(w - 1, math.max(x0, math.max(x1, x2)).ceil());
-    final minY = math.max(0, math.min(y0, math.min(y1, y2)).floor());
-    final maxY = math.min(h - 1, math.max(y0, math.max(y1, y2)).ceil());
+    final minY = math.max(top, math.min(y0, math.min(y1, y2)).floor());
+    final maxY = math.min(bottom - 1, math.max(y0, math.max(y1, y2)).ceil());
     if (minX > maxX || minY > maxY) return;
     final inv = 1 / area;
     for (var y = minY; y <= maxY; y++) {
@@ -205,7 +223,7 @@ class RasterCache {
         final w2 = 1 - w0 - w1;
         if (w0 < 0 || w1 < 0 || w2 < 0) continue;
         final z = (w0 * sz[0] + w1 * sz[1] + w2 * sz[2]) * nudge;
-        final p = y * w + x;
+        final p = (y - top) * w + x;
         if (z <= invDepth[p]) continue;
         final r = w0 * cr[0] + w1 * cr[1] + w2 * cr[2];
         final g = w0 * cg[0] + w1 * cg[1] + w2 * cg[2];
@@ -297,10 +315,10 @@ class RasterCache {
     drawGroups([late]);
   }
 
-  _smoothEdges(rgb, alpha, w, h);
+  _smoothEdges(rgb, alpha, w, bh);
 
-  final out = Uint8List(w * h * 4);
-  for (var p = 0; p < w * h; p++) {
+  final out = Uint8List(w * bh * 4);
+  for (var p = 0; p < w * bh; p++) {
     final a = alpha[p];
     if (a <= 0) continue;
     // Colours are already 0..255 (shading clamps them); Uint8List truncates.

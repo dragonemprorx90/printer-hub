@@ -79,6 +79,20 @@ void main() {
     expect(px(rasterize([door], open).$1, 50, 55, 3), 0);
   });
 
+  test('strips drawn apart join into the same picture', () {
+    final g = [
+      RasterGroup(tri(0), null, Uint32List.fromList([0xFFFF0000])),
+      RasterGroup(tri(50), null, Uint32List.fromList([0xFF0000FF])),
+    ];
+    final f = frame(2);
+    final whole = rasterize(g, f).$1;
+    final top = rasterize(g, f.strip(0, 37)).$1, rest = rasterize(g, f.strip(37, 100)).$1;
+    expect(top.length, 100 * 37 * 4);
+    // Equal away from the cut (edge smoothing looks one row across it).
+    expect(top.sublist(0, 100 * 35 * 4), whole.sublist(0, 100 * 35 * 4));
+    expect(rest.sublist(100 * 2 * 4), whole.sublist(100 * 39 * 4));
+  });
+
   test('the background worker returns the same picture', () async {
     final g = [
       RasterGroup(tri(0), null, Uint32List.fromList([0xFFFF0000])),
