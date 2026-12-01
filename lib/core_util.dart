@@ -5,6 +5,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/widgets.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'moonraker.dart';
@@ -224,4 +226,74 @@ class ProgressAlerts {
   }
 
   static void cancel(String key) => _all.remove(key)?.$2.cancel();
+}
+
+
+/// Rebuilds [builder] when the printer sends a status update, like a
+/// StreamBuilder on [MoonrakerClient.stream], but not while it's out of
+/// sight (a hidden tab, a page covered by another): those updates are
+/// skipped and one rebuild catches up when it shows again. Status updates
+/// come several times a second while printing, so this keeps the page smooth.
+class StatusBuilder extends StatefulWidget {
+  final MoonrakerClient client;
+  final Widget Function(BuildContext context, PrinterStatus s) builder;
+  const StatusBuilder({super.key, required this.client, required this.builder});
+  @override
+  State<StatusBuilder> createState() => _StatusBuilderState();
+}
+
+class _StatusBuilderState extends State<StatusBuilder> {
+  StreamSubscription<PrinterStatus>? _sub;
+  ValueListenable<TickerModeData>? _mode;
+  bool _stale = false;
+
+  bool get _shown => _mode?.value.enabled ?? true;
+
+  void _listen() => _sub = widget.client.stream.listen((_) {
+        if (!mounted) return;
+        if (_shown) {
+          setState(() {});
+        } else {
+          _stale = true;
+        }
+      });
+
+  void _modeChanged() {
+    if (_shown && _stale && mounted) setState(() => _stale = false);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _listen();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final m = TickerMode.getValuesNotifier(context);
+    if (!identical(m, _mode)) {
+      _mode?.removeListener(_modeChanged);
+      _mode = m..addListener(_modeChanged);
+    }
+  }
+
+  @override
+  void didUpdateWidget(StatusBuilder old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.client, widget.client)) {
+      _sub?.cancel();
+      _listen();
+    }
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    _mode?.removeListener(_modeChanged);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context, widget.client.status);
 }

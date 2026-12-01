@@ -1121,6 +1121,9 @@ class MoonrakerClient {
     if (!_statusCtrl.isClosed) _statusCtrl.add(status);
   }
 
+  /// Sends the current [status] to listeners again (tests and measurements).
+  void debugEmit() => _emit();
+
   // --- Console --------------------------------------------------------------
 
   Future<void> _loadConsole() async {

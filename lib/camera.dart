@@ -291,12 +291,17 @@ class PrinterCamera extends StatefulWidget {
   /// Set: with no camera at all, show a slim row instead of a black 16:9 box,
   /// and report it here (so the page can hide the video overlay).
   final ValueNotifier<bool>? missing;
+
+  /// Decode frames at the camera's full size (fullscreen, where you can zoom
+  /// in); otherwise at the size they're shown.
+  final bool fullSize;
   const PrinterCamera({
     super.key,
     required this.client,
     this.cameraUrl,
     this.fit = BoxFit.cover,
     this.missing,
+    this.fullSize = false,
   });
 
   @override
@@ -454,7 +459,12 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
           _reconnects = 0;
           watch();
           _tick();
-          setState(() => _frame = frames.last);
+          // Out of sight (a hidden tab, a covered page): keep the frame, skip the rebuild.
+          if (TickerMode.getValuesNotifier(context).value.enabled) {
+            setState(() => _frame = frames.last);
+          } else {
+            _frame = frames.last;
+          }
         }
       },
       onError: (Object e) => _mjpegLost(gen, '$e'),
@@ -571,6 +581,7 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
     WidgetsBinding.instance.removeObserver(this);
     if (_litByUs) widget.client.setLed(false).catchError((_) {});
     _teardown();
+    _shown?.evict(); // the last frame needn't stay in the image cache
     super.dispose();
   }
 
@@ -643,7 +654,7 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
       _Mode.mjpeg =>
         _frame == null
             ? const Center(child: CircularProgressIndicator())
-            : Image.memory(_frame!, gaplessPlayback: true, fit: widget.fit),
+            : _frameView(),
       _Mode.webrtc => RTCVideoView(
         _renderer!,
         objectFit: widget.fit == BoxFit.contain
@@ -711,6 +722,24 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
 
   /// The camera URL in use (null over the relay or before the probe).
   String? _url;
+
+  ImageProvider? _shown; // the frame on screen, dropped from the image cache once replaced
+
+  /// The latest MJPEG frame, decoded at the size it's shown (not the camera's
+  /// full size) and kept out of the image cache once the next one is up:
+  /// many frames a second otherwise fill the cache and make the page hitch.
+  Widget _frameView() => LayoutBuilder(builder: (context, box) {
+        final dpr = MediaQuery.devicePixelRatioOf(context);
+        // Rounded up to 160 px steps, so resizing a window doesn't re-key every frame.
+        final w = !widget.fullSize && box.maxWidth.isFinite && box.maxWidth > 0 ? (box.maxWidth * dpr / 160).ceil() * 160 : null;
+        final p = ResizeImage.resizeIfNeeded(w, null, MemoryImage(_frame!));
+        if (_shown != p) {
+          final old = _shown;
+          _shown = p;
+          if (old != null) WidgetsBinding.instance.addPostFrameCallback((_) => old.evict());
+        }
+        return Image(image: p, gaplessPlayback: true, fit: widget.fit);
+      });
 
   /// Moonraker's flip/rotation/aspect, only for the very camera it describes
   /// (not a typed URL or a Creality camera on the same host).
@@ -953,6 +982,7 @@ class _CameraFullscreenState extends State<CameraFullscreen> {
             client: widget.client,
             cameraUrl: widget.cameraUrl,
             fit: BoxFit.contain,
+            fullSize: true, // zoom shows real detail
           ),
         ),
       ),

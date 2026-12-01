@@ -105,12 +105,16 @@ class _PrinterPageState extends State<PrinterPage> {
 
   String? _lastJob;
 
+  // Tools mounts on first visit: its panels rebuild on every status update.
+  late final _visited = <int>{_tab};
+
   void _markHistorySeen() {
     final last = _client.lastHistory?.$1.firstOrNull;
     if (last != null) settings.setText('failSeen.${widget.printer.key}', jobKey(last));
   }
 
   void _go(int i) {
+    _visited.add(i);
     if (i == 4) _markHistorySeen();
     settings.setNumber('lastTab.${widget.printer.key}', i.toDouble());
     setState(() => _tab = i);
@@ -130,7 +134,7 @@ class _PrinterPageState extends State<PrinterPage> {
     // All tabs stay mounted (they load in the background); the shown one
     // fades in and replays its content stagger.
     final body = IndexedStack(index: _tab, children: [
-      for (final (i, t) in tabs.indexed) _TabPane(active: i == _tab, child: t),
+      for (final (i, t) in tabs.indexed) _TabPane(active: i == _tab, child: i == 3 && !_visited.contains(3) ? const SizedBox.shrink() : t),
     ]);
     // Keyboard: Ctrl+Tab / Ctrl+Shift+Tab switch tabs, Ctrl+1…5 jump, Esc goes back.
     return CallbackShortcuts(
@@ -351,7 +355,11 @@ class _TabPaneState extends State<_TabPane> with SingleTickerProviderStateMixin 
   }
 
   @override
-  Widget build(BuildContext context) => RevealScope(
+  // A hidden tab stops its animations and skips status updates
+  // (StatusBuilder), so only the tab on screen rebuilds as the printer reports.
+  Widget build(BuildContext context) => TickerMode(
+        enabled: widget.active,
+        child: RevealScope(
         epoch: _epoch,
         child: AnimatedBuilder(
           animation: _a,
@@ -360,6 +368,7 @@ class _TabPaneState extends State<_TabPane> with SingleTickerProviderStateMixin 
             child: Transform.translate(offset: Offset(0, 8 * (1 - _a.value)), child: child),
           ),
           child: widget.child,
+        ),
         ),
       );
 }
@@ -449,8 +458,9 @@ class _OverviewTabState extends State<OverviewTab> {
 
   @override
   Widget build(BuildContext context) {
-    // Built outside the status stream so the video never restarts.
-    final camera = Stack(children: [
+    // Built outside the status stream so the video never restarts; its own
+    // layer, so a new frame doesn't repaint the panels around it.
+    final camera = RepaintBoundary(child: Stack(children: [
       GestureDetector(
         onDoubleTap: _fullscreen, // double-tap the picture for fullscreen
         child: PrinterCamera(key: _cam, client: c, cameraUrl: widget.printer.cameraUrl, missing: _camMissing),
@@ -458,11 +468,10 @@ class _OverviewTabState extends State<OverviewTab> {
       Positioned.fill(
         child: ValueListenableBuilder(
           valueListenable: _camMissing,
-          builder: (context, missing, _) => missing ? const SizedBox.shrink() : StreamBuilder<PrinterStatus>(
-          stream: c.stream,
-          initialData: c.status,
-          builder: (context, snap) => _CameraOverlay(
-            s: snap.data!,
+          builder: (context, missing, _) => missing ? const SizedBox.shrink() : StatusBuilder(
+          client: c,
+          builder: (context, s) => _CameraOverlay(
+            s: s,
             onFullscreen: _fullscreen,
             onSnapshot: _snapshot,
             onLight: (on) => run(context, () => c.setLed(on)),
@@ -471,13 +480,12 @@ class _OverviewTabState extends State<OverviewTab> {
           ),
         ),
       ),
-    ]);
-    final chart = _TempHistory(client: c);
-    return StreamBuilder<PrinterStatus>(
-      stream: c.stream,
-      initialData: c.status,
-      builder: (context, snap) {
-        final s = snap.data!;
+    ]));
+    // Redraws every second: on its own layer too.
+    final chart = RepaintBoundary(child: _TempHistory(client: c));
+    return StatusBuilder(
+      client: c,
+      builder: (context, s) {
         final job = _JobPanel(
             name: widget.printer.name,
             s: s, client: c, onBrowseFiles: widget.onBrowseFiles, onHistory: widget.onHistory, onControl: widget.onControl);
@@ -486,7 +494,16 @@ class _OverviewTabState extends State<OverviewTab> {
           _CfsPanel(boxes: s.cfs, client: c),
           if (s.dragon != null) HeaterPanel(s: s, client: c),
         ]);
-        final actions = _Actions(s: s, client: c, printer: widget.printer);
+        // The buttons change only with these; their taps read the live status.
+        final actions = _Memo(
+          (
+            s.state, s.online, s.led, s.homedAxes.isNotEmpty, s.filename, s.jobMeta['layer_height'] != null,
+            s.hotendTarget > 0 || s.bedTarget > 0 || (s.chamberHeatable && s.chamberTarget > 0),
+            c.canPauseAtLayer, settings.favourites('macros.${widget.printer.key}').join('|'),
+            C.dark, C.accent, // its colours come from the theme
+          ),
+          (_) => _Actions(s: s, client: c, printer: widget.printer),
+        );
         const gap = SizedBox(height: 16, width: 16);
         // A note you pinned to this printer (Workshop → Notes), e.g. "0.6 mm nozzle fitted".
         final pin = settings.text('pinNote.${widget.printer.key}');
@@ -543,6 +560,30 @@ class _OverviewTabState extends State<OverviewTab> {
         });
       },
     );
+  }
+}
+
+/// Builds its child again only when [value] changes (records compare by
+/// their fields); otherwise reuses the last one.
+class _Memo extends StatefulWidget {
+  final Object? value;
+  final WidgetBuilder builder;
+  const _Memo(this.value, this.builder);
+  @override
+  State<_Memo> createState() => _MemoState();
+}
+
+class _MemoState extends State<_Memo> {
+  Object? _value;
+  Widget? _child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (_child == null || _value != widget.value) {
+      _value = widget.value;
+      _child = widget.builder(context);
+    }
+    return _child!;
   }
 }
 

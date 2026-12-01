@@ -3,6 +3,7 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 
 import 'core_materials.dart';
+import 'core_util.dart';
 import 'moonraker.dart';
 import 'settings.dart';
 import 'ui.dart';
@@ -67,11 +68,9 @@ class _ControlTabState extends State<ControlTab> {
 
   @override
   Widget build(BuildContext context) {
-    return StreamBuilder<PrinterStatus>(
-      stream: c.stream,
-      initialData: c.status,
-      builder: (context, snap) {
-        final s = snap.data!;
+    return StatusBuilder(
+      client: c,
+      builder: (context, s) {
         final busy = s.state == 'printing' || s.state == 'paused';
         final move = _movePanel(s, busy);
         final extruder = _extruderPanel(s, busy);

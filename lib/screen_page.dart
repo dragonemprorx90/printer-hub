@@ -18,6 +18,24 @@ import 'ui.dart';
   return w > 0 && h > 0 && w < 10000 && h < 10000 ? (w, h) : null;
 }
 
+/// Whether two pictures are the same bytes (the screen didn't change).
+bool samePicture(Uint8List? a, Uint8List b) {
+  if (a == null || a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
+/// How long to wait before asking for the next picture: quick for a few
+/// seconds after the screen changed or was touched (a menu opening, the
+/// clock turning over), else [normal].
+Duration nextScreenPoll(DateTime now, DateTime busyUntil, Duration normal, {required bool relay}) {
+  if (!now.isBefore(busyUntil)) return normal;
+  final fast = Duration(milliseconds: relay ? 150 : 50);
+  return fast < normal ? fast : normal;
+}
+
 /// The printer's own touchscreen, mirrored and touchable (U1 extended firmware).
 class ScreenPage extends StatefulWidget {
   final MoonrakerClient client;
@@ -28,7 +46,13 @@ class ScreenPage extends StatefulWidget {
 
 class _ScreenPageState extends State<ScreenPage> with WidgetsBindingObserver {
   Uint8List? _frame;
+  // The picture alone rebuilds for a new frame, not the whole page.
+  final _picture = ValueNotifier<Uint8List?>(null);
   DateTime? _frameAt; // when the last picture arrived
+  DateTime _busyUntil = DateTime(0); // poll quickly until then
+  Completer<void>? _wake; // a touch cuts the wait short
+  bool _staleShown = false; // "Last picture … ago" is on screen
+  DateTime _burstStart = DateTime(0);
   bool _background = false, _down = false;
   (int, int) _size = (480, 320);
   String? _error;
@@ -47,6 +71,7 @@ class _ScreenPageState extends State<ScreenPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     _alive = false;
+    _picture.dispose();
     Awake.release('printer-screen');
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -72,18 +97,41 @@ class _ScreenPageState extends State<ScreenPage> with WidgetsBindingObserver {
       try {
         final f = await widget.client.screenFrame();
         if (!_alive) return;
-        setState(() {
+        _frameAt = DateTime.now();
+        if (!samePicture(_frame, f)) {
+          final old = _frame, size = pngSize(f) ?? _size;
+          // More may follow (a menu animating): look quickly for a moment, but
+          // a screen that never stops changing (a clock with seconds) gets
+          // at most 6 s of it, and Saver none.
+          final now = DateTime.now();
+          if (settings.text('screenRate') != 'saver' && !widget.client.viaRelay) {
+            if (!now.isBefore(_busyUntil)) _burstStart = now;
+            if (now.difference(_burstStart) < const Duration(seconds: 6)) _busyUntil = now.add(const Duration(seconds: 2));
+          }
           _frame = f;
-          _frameAt = DateTime.now();
-          _size = pngSize(f) ?? _size;
-          _error = null;
-        });
+          _picture.value = f;
+          if (old != null) WidgetsBinding.instance.addPostFrameCallback((_) => MemoryImage(old).evict());
+          // The page itself only when its layout or messages change.
+          if (old == null || size != _size || _error != null || _staleShown) {
+            setState(() {
+              _size = size;
+              _error = null;
+            });
+          }
+        } else if (_error != null || _staleShown) {
+          setState(() => _error = null); // clears "Last picture … ago" too
+        }
       } catch (e) {
         if (!_alive) return;
         setState(() => _error = '$e');
         await Future.delayed(const Duration(seconds: 2));
       }
-      await Future.delayed(gap);
+      final wait = nextScreenPoll(DateTime.now(), _busyUntil, gap, relay: widget.client.viaRelay);
+      if (wait > Duration.zero) {
+        _wake = Completer<void>();
+        await Future.any([Future<void>.delayed(wait), _wake!.future]);
+        _wake = null;
+      }
     }
   }
 
@@ -99,6 +147,10 @@ class _ScreenPageState extends State<ScreenPage> with WidgetsBindingObserver {
       _down = false;
     }
     _last = p;
+    // Touching: the screen is about to change, so look again right away and keep looking.
+    _busyUntil = DateTime.now().add(const Duration(seconds: 3));
+    _burstStart = DateTime.now();
+    if (a == 'up' && !(_wake?.isCompleted ?? true)) _wake!.complete();
     final x = (p.dx / box.width * _size.$1).round().clamp(0, _size.$1 - 1);
     final y = (p.dy / box.height * _size.$2).round().clamp(0, _size.$2 - 1);
     widget.client.screenTouch(a, x, y).catchError((_) {});
@@ -107,6 +159,8 @@ class _ScreenPageState extends State<ScreenPage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final f = _frame;
+    // "Last picture … ago": remembered, so the next picture knows to clear it.
+    final stale = _staleShown = _error != null || (_frameAt != null && !_paused && DateTime.now().difference(_frameAt!).inSeconds > 5);
     return Scaffold(
       appBar: AppBar(title: const Text('Printer screen'), actions: [
         IconButton(
@@ -177,10 +231,15 @@ class _ScreenPageState extends State<ScreenPage> with WidgetsBindingObserver {
                     },
                     onPanEnd: (_) => _touch('up', _last, box),
                     child: Stack(fit: StackFit.expand, children: [
-                      Image.memory(f, gaplessPlayback: true, fit: BoxFit.fill),
+                      RepaintBoundary(
+                        child: ValueListenableBuilder<Uint8List?>(
+                          valueListenable: _picture,
+                          builder: (_, pic, _) => Image.memory(pic ?? f, gaplessPlayback: true, fit: BoxFit.fill),
+                        ),
+                      ),
                       // Once a picture has arrived, a later error would otherwise
                       // leave an old picture looking live.
-                      if (_error != null || (_frameAt != null && !_paused && DateTime.now().difference(_frameAt!).inSeconds > 5))
+                      if (stale)
                         Positioned(
                           left: 8,
                           top: 8,

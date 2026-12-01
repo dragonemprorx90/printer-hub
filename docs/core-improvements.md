@@ -2,7 +2,7 @@
 
 What changed in Printer Hub's core screens in this round: the printer page, Control, Files, History, the console, Settings, notifications, the home screen and printer list, the Wall, the camera, the U1 panels and printer screen, updates, and the shared widgets. Everything is on branch `core-2000`. Nothing here moves or heats a printer by itself: every action still needs your tap, and actions that move, heat or stop a printer ask first as before (more of them now ask during a print).
 
-**2210 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 192 code features (items 2019–2210).** The bugs found and fixed are listed in the audit below; they aren't counted.
+**2219 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 201 code features (items 2019–2219).** The bugs found and fixed are listed in the audit below; they aren't counted.
 
 ## How this list counts
 
@@ -2504,6 +2504,15 @@ The round stopped short of the planned two halves of about 250. The ideas left f
 2208. [tool] Alerts: optional camera picture with "print finished" and "print failed" alerts (off by default; at most 3 seconds' wait, sent without it otherwise)
 2209. [tool] Camera pictures for alerts work from away too (through the home bridge) and with cameras whose snapshot address says localhost
 2210. [tool] History: after the first load, only the newest page is fetched and joined to what's known (much less over the bridge); a full reload when jobs were deleted elsewhere
+2211. [tool] Printer page: hidden tabs no longer rebuild on every status update (about 1,800 widgets per update on a phone before, about 360 now; 2,350 → 330 on a desktop)
+2212. [tool] Printer page: the Tools tab is built the first time you open it, not on every status update before that
+2213. [tool] Printer page: quick-action buttons rebuild only when what they show changes
+2214. [tool] Printer page: the camera and the 1-second temperature chart draw on their own layers, so neither repaints the rest of the page
+2215. [tool] Printer page: a page covered by another (Console, Workshop, fullscreen camera) stops rebuilding and catches up once when you come back
+2216. [tool] Camera: frames are decoded at the size they're shown and dropped from memory as soon as the next is up (fullscreen keeps full detail for zooming)
+2217. [tool] Camera: a hidden camera keeps its stream but stops redrawing
+2218. [tool] Printer screen: an unchanged screen costs nothing (4,160 widgets rebuilt over 30 identical pictures before, 8 now)
+2219. [tool] Printer screen: looks again quickly for a few seconds after the screen changes or you touch it, so menus and the clock show without delay (not in Saver or from away; at most 6 s while the screen keeps changing)
 Bug fixed along the way (not counted): a refused websocket handshake no longer raises an uncaught error; its reason shows as the link error
 Bug fixed in the audit (not counted): upload progress and Cancel over the home bridge were not real; there it now shows "Uploading · Stop after this file" and stops the rest of a batch
 Bug fixed in the audit (not counted): tapping Retry now twice could open a second, leaked websocket
