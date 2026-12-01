@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -231,5 +233,31 @@ void main() {
     await t.pump();
     expect(sent(), ['SDCARD_RESET_FILE']); // resets the finished file only: no motion, no heat
     await t.pumpAndSettle(const Duration(seconds: 1));
+  });
+
+  test('spools take the colour of the filament loaded in their slot', () {
+    // Frame runs: 2 shell faces, a spool fed into T1 (3 faces), 1 plain face.
+    final runs = [
+      [2, 'EEEEEB', 's'],
+      [3, '3DBE5B', 'f1'],
+      [1, '6A6E75', ''],
+    ];
+    expect(parseFilamentRuns(runs), [(2, 3, 1)]);
+    final tris = Float32List(6 * 9);
+    final m = TwinModel(tris, Float32List(0), Float32List(0), Float32List(0), [100, 100, 100], 50,
+        frameTint: partTints(runs, 6), filamentRuns: parseFilamentRuns(runs));
+    final painted = m.withFilamentColors([null, 0xE72F1D, null, null]);
+    expect(painted.frameTint!.sublist(2, 5), everyElement(0xFFE72F1D)); // the spool: T1's red
+    expect(painted.frameTint!.sublist(0, 2), m.frameTint!.sublist(0, 2)); // shell untouched
+    expect(painted.frameTint![5], m.frameTint![5]);
+    expect(m.frameTint![2], 0xFF3DBE5B); // the shared model itself is not changed
+    // An empty or unknown slot keeps the model's own colour.
+    expect(m.withFilamentColors([null, null, null, null]).frameTint!.sublist(2, 5), everyElement(0xFF3DBE5B));
+  });
+
+  test('the bundled U1 marks its four spools T0..T3', () {
+    final meta = File('assets/printers/u1/meta.json').readAsStringSync();
+    final runs = (jsonDecode(meta) as Map)['parts']['static'] as List;
+    expect([for (final r in parseFilamentRuns(runs)) r.$3]..sort(), [0, 1, 2, 3]);
   });
 }
