@@ -1305,7 +1305,7 @@ class _PrinterCard extends StatelessWidget {
             for (final (icon, label, tab) in const [
               (Icons.dashboard_outlined, 'Overview (pause, light, heaters)', 0),
               (Icons.folder_outlined, 'Files', 2),
-              (Icons.handyman_outlined, 'Tools and Workshop', 3),
+              (Icons.build_outlined, 'Tools', 3),
               (Icons.history, 'History', 4),
             ])
               ListTile(

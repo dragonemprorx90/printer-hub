@@ -265,6 +265,8 @@ class _PrinterPageState extends State<PrinterPage> {
                     HelpPage.open(context, client: _client);
                   case 'parts':
                     openPrinterParts(context, _client, widget.printer.key);
+                  case 'workshop':
+                    Navigator.push(context, MaterialPageRoute(builder: (_) => WorkshopPage(client: _client, printer: widget.printer)));
                   case 'mute':
                     _mute();
                 }
@@ -273,6 +275,8 @@ class _PrinterPageState extends State<PrinterPage> {
                 const PopupMenuItem(value: 'console', child: ListTile(leading: Icon(Icons.terminal), title: Text('Console'))),
                 if (_client.hasScreen)
                   const PopupMenuItem(value: 'screen', child: ListTile(leading: Icon(Icons.touch_app_rounded), title: Text('Printer screen'))),
+                // Workshop's one home (notes, maintenance, spare parts).
+                const PopupMenuItem(value: 'workshop', child: ListTile(leading: Icon(Icons.handyman_outlined), title: Text('Workshop'))),
                 const PopupMenuItem(value: 'parts', child: ListTile(leading: Icon(Icons.tune_rounded), title: Text('Printer parts'))),
                 const PopupMenuItem(value: 'help', child: ListTile(leading: Icon(Icons.help_outline_rounded), title: Text('Help'))),
                 PopupMenuItem(
