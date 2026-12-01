@@ -195,4 +195,33 @@ void main() {
     expect(macroParamsIn(g), [('BED', '60'), ('EXTRUDER', '200'), ('CHAMBER', null)]);
     expect(macroParamsIn('G28'), isEmpty);
   });
+
+  test('file list carries slicer details, and works on an older Moonraker', () async {
+    var old = false;
+    final seen = <String>[];
+    final srv = await HttpServer.bind('127.0.0.1', 0);
+    srv.listen((r) async {
+      seen.add('${r.uri}');
+      r.response.statusCode = old && r.uri.queryParameters.containsKey('extended') ? 400 : 200;
+      r.response.write(jsonEncode({
+        'result': {
+          'dirs': [],
+          'files': [
+            {'filename': 'a.gcode', 'size': 10, 'modified': 1, 'estimated_time': 3600, 'filament_type': 'PLA;PLA', 'filament_weight_total': 12.4},
+          ]
+        }
+      }));
+      await r.response.close();
+    });
+    final c = MoonrakerClient(host: '127.0.0.1', port: srv.port);
+    final f = (await c.directory('')).$2.single;
+    expect((f.estimate, f.material, f.grams), (3600.0, 'PLA', 12.4));
+    old = true;
+    expect((await c.directory('')).$2.single.name, 'a.gcode');
+    expect(seen.last, isNot(contains('extended')));
+    final n = seen.length;
+    await c.directory('');
+    expect(seen.length, n + 1); // not asked with extended again
+    await srv.close(force: true);
+  });
 }

@@ -22,7 +22,7 @@ import 'u1_panels.dart';
 import 'ui.dart';
 import 'workshop_page.dart';
 
-enum _Sort { newest, oldest, name, nameDesc, size, smallest, popular, lastPrinted }
+enum _Sort { newest, oldest, name, nameDesc, size, smallest, popular, lastPrinted, quickest, longest }
 
 const _gcodeExt = ['gcode', 'g', 'gco', '3mf'];
 final _isDesktop = !kIsWeb && (Platform.isMacOS || Platform.isWindows || Platform.isLinux);
@@ -429,6 +429,11 @@ class _FilesTabState extends State<FilesTab> {
         list.sort((a, b) => a.modified.compareTo(b.modified));
       case _Sort.smallest:
         list.sort((a, b) => a.size.compareTo(b.size));
+      // Files without a slicer estimate go last.
+      case _Sort.quickest:
+        list.sort((a, b) => (a.estimate ?? double.infinity).compareTo(b.estimate ?? double.infinity));
+      case _Sort.longest:
+        list.sort((a, b) => (b.estimate ?? -1).compareTo(a.estimate ?? -1));
       case _Sort.lastPrinted:
         // Most recently printed first; never-printed files after, newest first.
         final last = <String, DateTime>{};
@@ -742,6 +747,8 @@ class _FilesTabState extends State<FilesTab> {
             PopupMenuItem(value: _Sort.smallest, child: Text('Smallest first')),
             PopupMenuItem(value: _Sort.popular, child: Text('Printed most')),
             PopupMenuItem(value: _Sort.lastPrinted, child: Text('Printed most recently')),
+            PopupMenuItem(value: _Sort.quickest, child: Text('Quickest print first')),
+            PopupMenuItem(value: _Sort.longest, child: Text('Longest print first')),
           ],
         ),
         PopupMenuButton<String>(
@@ -1076,7 +1083,14 @@ class _FilesTabState extends State<FilesTab> {
                           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                             Text(f.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: T.small),
                             Text(
-                                '${DateTime.now().difference(f.modified).inHours < 24 ? 'new · ' : ''}${fmtBytes(f.size)} · ${fmtAgo(f.modified)}',
+                                [
+                                  if (DateTime.now().difference(f.modified).inHours < 24) 'new',
+                                  // The slicer's numbers, when Moonraker sent them.
+                                  if (f.estimate case final e? when e > 0) fmtDuration(e),
+                                  if ([?f.material, if (f.grams case final g? when g > 0) '${g.round()} g'] case final m when m.isNotEmpty) m.join(' '),
+                                  fmtBytes(f.size),
+                                  fmtAgo(f.modified),
+                                ].join(' · '),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: T.caption.copyWith(color: C.muted)),

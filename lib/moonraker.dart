@@ -586,7 +586,12 @@ class GcodeFile {
   final String path;
   final int size;
   final DateTime modified;
-  GcodeFile(this.path, this.size, this.modified);
+
+  /// From the slicer, when Moonraker sends file details with the list.
+  final double? estimate; // seconds
+  final String? material;
+  final double? grams;
+  GcodeFile(this.path, this.size, this.modified, {this.estimate, this.material, this.grams});
   String get name => path.split('/').last;
   String get dir =>
       path.contains('/') ? path.substring(0, path.lastIndexOf('/')) : '';
@@ -2109,13 +2114,23 @@ class MoonrakerClient {
   // --- Folders --------------------------------------------------------------
 
   /// Sub-folders and files of a folder under gcodes ("" = top level).
+  bool _noExtended = false; // this Moonraker doesn't know directory?extended
+
   Future<(List<String>, List<GcodeFile>)> directory(String path) async {
-    final r = await _http
+    Future<http.Response> get(bool extended) => _http
         .get(
             _uri(['server', 'files', 'directory'],
-                {'path': path.isEmpty ? 'gcodes' : 'gcodes/$path'}),
+                {'path': path.isEmpty ? 'gcodes' : 'gcodes/$path', if (extended) 'extended': 'true'}),
             headers: authHeaders)
         .timeout(const Duration(seconds: 15));
+    // extended=true adds each file's slicer details (bigger answers: at home
+    // only); an older Moonraker refuses it, so it's asked once.
+    final ext = !viaRelay && !_noExtended;
+    var r = await get(ext);
+    if (ext && r.statusCode == 400) {
+      _noExtended = true;
+      r = await get(false);
+    }
     _check(r);
     final res = jsonDecode(r.body)['result'];
     if (res['disk_usage'] case {'free': final num free, 'total': final num total}) {
@@ -2134,6 +2149,9 @@ class MoonrakerClient {
           (f['size'] as num?)?.toInt() ?? 0,
           DateTime.fromMillisecondsSinceEpoch(
               (((f['modified'] as num?) ?? 0) * 1000).round()),
+          estimate: (f['estimated_time'] as num?)?.toDouble(),
+          material: switch ('${f['filament_type'] ?? ''}'.split(';').first.trim()) { '' => null, final m => m },
+          grams: (f['filament_weight_total'] as num?)?.toDouble(),
         ),
     ];
     return lastDir[path] = (dirs, files);
