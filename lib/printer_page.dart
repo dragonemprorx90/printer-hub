@@ -19,6 +19,7 @@ import 'core_util.dart';
 import 'moonraker.dart';
 import 'notify.dart';
 import 'plotter_page.dart';
+import 'printer_parts.dart';
 import 'printer_twin.dart';
 import 'screen_page.dart';
 import 'settings.dart';
@@ -262,6 +263,8 @@ class _PrinterPageState extends State<PrinterPage> {
                     Navigator.push(context, MaterialPageRoute(builder: (_) => ScreenPage(client: _client)));
                   case 'help':
                     HelpPage.open(context, client: _client);
+                  case 'parts':
+                    openPrinterParts(context, _client, widget.printer.key);
                   case 'mute':
                     _mute();
                 }
@@ -270,6 +273,7 @@ class _PrinterPageState extends State<PrinterPage> {
                 const PopupMenuItem(value: 'console', child: ListTile(leading: Icon(Icons.terminal), title: Text('Console'))),
                 if (_client.hasScreen)
                   const PopupMenuItem(value: 'screen', child: ListTile(leading: Icon(Icons.touch_app_rounded), title: Text('Printer screen'))),
+                const PopupMenuItem(value: 'parts', child: ListTile(leading: Icon(Icons.tune_rounded), title: Text('Printer parts'))),
                 const PopupMenuItem(value: 'help', child: ListTile(leading: Icon(Icons.help_outline_rounded), title: Text('Help'))),
                 PopupMenuItem(
                   value: 'mute',
@@ -1375,7 +1379,7 @@ class _Temps extends StatelessWidget {
         if (s.otherTemps.isNotEmpty || s.filamentSensors.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 10),
-            child: Wrap(spacing: 14, runSpacing: 6, children: [
+            child: Wrap(spacing: 14, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
               for (final (name, t, target) in s.otherTemps)
                 Text('$name ${Units.deg(t, unit: true)}${target != null && target > 0 ? ' → ${Units.deg(target, unit: true)}' : ''}',
                     style: T.small.copyWith(color: C.muted)),
@@ -1387,6 +1391,13 @@ class _Temps extends StatelessWidget {
                   Text('${name.replaceAll('_', ' ')}: ${!on ? 'sensor off' : has ? 'filament in' : 'no filament'}',
                       style: T.small.copyWith(color: !on || has ? C.muted : C.ink(C.warn))),
                 ]),
+              // Rename, hide or add these (heaters, sensors, fans).
+              IconButton(
+                tooltip: 'Printer parts',
+                visualDensity: VisualDensity.compact,
+                icon: Icon(Icons.tune_rounded, size: 18, color: C.muted),
+                onPressed: () => openPrinterParts(context, client, '${client.host}:${client.port}'),
+              ),
             ]),
           ),
         // Printing: the nozzle far outside the material guide's range for the file's filament.
