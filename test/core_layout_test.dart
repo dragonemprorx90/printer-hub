@@ -7,6 +7,7 @@ import 'package:printer_hub/console_page.dart';
 import 'package:printer_hub/control_page.dart';
 import 'package:printer_hub/files_page.dart';
 import 'package:printer_hub/history_page.dart';
+import 'package:printer_hub/u1_panels.dart';
 import 'package:printer_hub/charts.dart';
 import 'package:printer_hub/core_help_page.dart';
 import 'package:printer_hub/wall_page.dart';
@@ -48,6 +49,10 @@ class _Fake extends MoonrakerClient {
       : path == 'macros/mine.cfg'
           ? '[gcode_macro HELLO]\ngcode:\n  M117 hi\n'
           : '# my printer\n[printer]\nkinematics: cartesian\nmax_velocity: 300\n';
+
+  @override
+  Future<String> logTail(String name, {int bytes = 24000}) async =>
+      'Start printer at Mon\nold line\nStart printer at Tue\nStats 1\nMCU error: Lost communication with MCU \'mcu\'\nStats 2';
 
   @override
   Future<({List<(String, String, String)> warnings, bool savePending, String? mcuVersion})> configStatus() async =>
@@ -408,5 +413,24 @@ void main() {
       expect((d.weekday, d.hour), (DateTime.monday, 0));
     }
     expect(w.last.$1, DateTime(2026, 3, 30));
+  });
+
+  testWidgets('log page: newest first, filters, tap explains', (t) async {
+    t.view.physicalSize = const Size(400, 800);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(MaterialApp(home: LogPage(client: _Fake(), name: 'klippy.log')));
+    await t.pumpAndSettle();
+    expect(find.text('old line'), findsOneWidget);
+    await t.tap(find.text('Since last restart'));
+    await t.pumpAndSettle();
+    expect(find.text('old line'), findsNothing);
+    await t.tap(find.text('Problems only'));
+    await t.pumpAndSettle();
+    expect(find.text('Stats 2'), findsNothing);
+    await t.tap(find.textContaining('Lost communication'));
+    await t.pumpAndSettle();
+    expect(find.text('Copy line'), findsOneWidget);
+    expect(t.takeException(), isNull);
   });
 }

@@ -2,7 +2,7 @@
 
 What changed in Printer Hub's core screens in this round: the printer page, Control, Files, History, the console, Settings, notifications, the home screen and printer list, the Wall, the camera, the U1 panels and printer screen, updates, and the shared widgets. Everything is on branch `core-2000`. Nothing here moves or heats a printer by itself: every action still needs your tap, and actions that move, heat or stop a printer ask first as before (more of them now ask during a print).
 
-**2162 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 144 code features (items 2019–2162).** The bugs found and fixed are listed in the audit below; they aren't counted.
+**2170 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 152 code features (items 2019–2170).** The bugs found and fixed are listed in the audit below; they aren't counted.
 
 ## How this list counts
 
@@ -2456,6 +2456,14 @@ The round stopped short of the planned two halves of about 250. The ideas left f
 2160. [tool] Config viewer: the SAVE_CONFIG block is coloured, and its marker line explains what it is
 2161. [tool] Config viewer: compare a file with another one (e.g. a backup) as a line diff with context
 2162. [tool] Config viewer: line height grows with the system text size
+2163. [tool] Printer logs: "Problems only" shows just errors, warnings, shutdowns and lost-communication lines
+2164. [tool] Printer logs: "Since last restart" hides everything before Klipper or Moonraker last started
+2165. [tool] Printer logs: tap a line for its plain-language explanation (when the app knows it) and Copy line
+2166. [tool] Printer logs: "Load older" fetches more of the log, up to 1 MB
+2167. [tool] Printer logs: copy all the lines shown, oldest first
+2168. [tool] Printer logs: shows how many lines and how much of the log is shown; errors have Retry
+2169. [tool] Files, Tidy up: shows the printer's free space
+2170. [tool] Files: an upload bigger than the printer's free space is refused before sending, with the sizes
 Bug fixed along the way (not counted): a refused websocket handshake no longer raises an uncaught error; its reason shows as the link error
 Bug fixed in the audit (not counted): upload progress and Cancel over the home bridge were not real; there it now shows "Uploading · Stop after this file" and stops the rest of a batch
 Bug fixed in the audit (not counted): tapping Retry now twice could open a second, leaked websocket

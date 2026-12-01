@@ -8,6 +8,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'insights.dart';
+import 'core_errors.dart';
 import 'core_util.dart';
 import 'moonraker.dart';
 import 'scan.dart';
@@ -957,7 +958,7 @@ class _HealthPanelState extends State<HealthPanel> {
                     ActionChip(
                       avatar: const Icon(Icons.article_outlined, size: 16),
                       label: Text(l),
-                      onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => _LogPage(client: widget.client, name: l))),
+                      onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => LogPage(client: widget.client, name: l))),
                     ),
                 ]),
               ),
@@ -1717,26 +1718,78 @@ Color _onColor(int? argb) {
 }
 
 /// The end of a printer log, newest at the top, with a search box.
-class _LogPage extends StatefulWidget {
+class LogPage extends StatefulWidget {
   final MoonrakerClient client;
   final String name;
-  const _LogPage({required this.client, required this.name});
+  const LogPage({super.key, required this.client, required this.name});
   @override
-  State<_LogPage> createState() => _LogPageState();
+  State<LogPage> createState() => _LogPageState();
 }
 
-class _LogPageState extends State<_LogPage> {
-  late Future<String> _text = widget.client.logTail(widget.name);
+/// Log lines that read as trouble.
+final logProblem = RegExp(r'error|shutdown|exception|traceback|warning|lost communication|timeout', caseSensitive: false);
+
+/// Where Klipper or Moonraker last (re)started in a log, as a line index.
+int? lastStart(List<String> lines) {
+  for (var i = lines.length - 1; i >= 0; i--) {
+    if (RegExp(r'Start printer at|Starting Moonraker|Restarting printer').hasMatch(lines[i])) return i;
+  }
+  return null;
+}
+
+class _LogPageState extends State<LogPage> {
+  int _bytes = 24000; // "Load older" fetches 4x more, up to 1 MB
+  late Future<String> _text = widget.client.logTail(widget.name, bytes: _bytes);
   String _find = '';
+  bool _problems = false, _sinceStart = false;
+  List<String> _shown = const [];
+
+  void _reload() => setState(() => _text = widget.client.logTail(widget.name, bytes: _bytes));
+
+  void _line(String l) {
+    final hint = explainError(l.replaceFirst(RegExp(r'^[\d\-: ,.\[\]]+'), ''));
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => ListView(shrinkWrap: true, padding: const EdgeInsets.fromLTRB(16, 0, 16, 24), children: [
+        SelectableText(l, style: mono.copyWith(fontSize: 12)),
+        const SizedBox(height: 12),
+        if (hint != null) ...[
+          Text(hint.title, style: T.title),
+          const SizedBox(height: 4),
+          Text(hint.fix),
+        ] else
+          Text('No explanation for this line in the app yet.', style: TextStyle(color: C.muted)),
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            icon: const Icon(Icons.copy_rounded, size: 18),
+            label: const Text('Copy line'),
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: l));
+              Navigator.pop(ctx);
+              toast(context, 'Copied');
+            },
+          ),
+        ),
+      ]),
+    );
+  }
 
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: Text(widget.name), actions: [
           IconButton(
-            tooltip: 'Refresh',
-            icon: const Icon(Icons.refresh_rounded),
-            onPressed: () => setState(() => _text = widget.client.logTail(widget.name)),
+            tooltip: 'Copy the lines shown',
+            icon: const Icon(Icons.copy_rounded),
+            onPressed: () {
+              // Oldest first, like the file.
+              Clipboard.setData(ClipboardData(text: _shown.reversed.join('\n')));
+              toast(context, 'Copied ${_shown.length} lines');
+            },
           ),
+          IconButton(tooltip: 'Refresh', icon: const Icon(Icons.refresh_rounded), onPressed: _reload),
         ]),
         body: Column(children: [
           Padding(
@@ -1746,23 +1799,60 @@ class _LogPageState extends State<_LogPage> {
               onChanged: (v) => setState(() => _find = v.toLowerCase()),
             ),
           ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Wrap(spacing: 8, runSpacing: 4, children: [
+              FilterChip(label: const Text('Problems only'), selected: _problems, onSelected: (v) => setState(() => _problems = v)),
+              FilterChip(label: const Text('Since last restart'), selected: _sinceStart, onSelected: (v) => setState(() => _sinceStart = v)),
+            ]),
+          ),
           Expanded(
             child: FutureBuilder<String>(
               future: _text,
               builder: (_, snap) {
-                if (snap.hasError) return StateView.error('${snap.error}');
+                if (snap.hasError) return StateView.error('${snap.error}', onRetry: _reload);
                 if (!snap.hasData) return const Center(child: CircularProgressIndicator());
-                final lines = [
-                  for (final l in snap.data!.split('\n').reversed)
-                    if (l.trim().isNotEmpty && (_find.isEmpty || l.toLowerCase().contains(_find))) l,
+                final all = snap.data!.split(RegExp(r'\r?\n'));
+                final from = _sinceStart ? (lastStart(all) ?? 0) : 0;
+                final lines = _shown = [
+                  for (final l in all.sublist(from).reversed)
+                    if (l.trim().isNotEmpty &&
+                        (_find.isEmpty || l.toLowerCase().contains(_find)) &&
+                        (!_problems || logProblem.hasMatch(l)))
+                      l,
                 ];
+                final more = snap.data!.length >= _bytes * 0.9 && _bytes < 1000000 && !(_sinceStart && lastStart(all) != null);
                 return ListView.builder(
                   padding: const EdgeInsets.all(16),
-                  itemCount: lines.length,
-                  itemBuilder: (_, i) => SelectableText(lines[i],
-                      style: mono.copyWith(
-                          fontSize: 12,
-                          color: RegExp('error|shutdown|exception', caseSensitive: false).hasMatch(lines[i]) ? C.ink(C.danger) : null)),
+                  itemCount: lines.length + 2,
+                  itemBuilder: (_, i) {
+                    if (i == 0) {
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Text(
+                            '${lines.length} lines · newest first · last ${fmtBytes(snap.data!.length)} of the log'
+                            '${_sinceStart && lastStart(all) == null ? ' · no restart in this part' : ''}',
+                            style: T.caption.copyWith(color: C.muted)),
+                      );
+                    }
+                    if (i == lines.length + 1) {
+                      return more
+                          ? Center(child: TextButton(onPressed: () {
+                              _bytes = (_bytes * 4).clamp(0, 1000000);
+                              _reload();
+                            }, child: const Text('Load older')))
+                          : const SizedBox.shrink();
+                    }
+                    final l = lines[i - 1];
+                    final bad = logProblem.hasMatch(l);
+                    return InkWell(
+                      onTap: () => _line(l),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Text(l, style: mono.copyWith(fontSize: 12, color: bad ? C.ink(C.danger) : null)),
+                      ),
+                    );
+                  },
                 );
               },
             ),

@@ -245,6 +245,8 @@ class _FilesTabState extends State<FilesTab> {
         Wrap(spacing: 24, runSpacing: 12, children: [
           StatTile(label: 'Files', value: '${all.length}'),
           StatTile(label: 'Space used', value: fmtBytes(totalSize(all))),
+          if (c.diskFree case final free?)
+            StatTile(label: 'Space free', value: '${fmtBytes(free)}${c.diskTotal == null ? '' : ' of ${fmtBytes(c.diskTotal!)}'}'),
           StatTile(label: 'Copies', value: '${dups.fold(0, (a, g) => a + g.length - 1)}'),
           StatTile(label: 'Older than $days days', value: '${old.length}'),
         ]),
@@ -489,6 +491,11 @@ class _FilesTabState extends State<FilesTab> {
       final base = name.replaceAll(RegExp(r'(\.gcode)?\.3mf$', caseSensitive: false), '');
       name = '${base}_plate$plate.gcode';
       bytes = plates[plate]!;
+    }
+    // Don't send what can't fit: Moonraker would fail only at the end.
+    if (c.diskFree case final free? when bytes.length > free) {
+      toast(context, 'Not enough space on the printer for $name: needs ${fmtBytes(bytes.length)}, ${fmtBytes(free)} free', error: true);
+      return false;
     }
     final cancel = _cancel = UploadCancel();
     setState(() {

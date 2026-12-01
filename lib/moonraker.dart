@@ -616,6 +616,9 @@ class MoonrakerClient {
   /// When the printer was last heard from (null: never in this run).
   DateTime? lastSeen;
 
+  /// Free and total space where G-code files live, from the last folder read.
+  int? diskFree, diskTotal;
+
   /// Every G-code command the printer accepts (upper case).
   Set<String> commands = const {};
 
@@ -1987,6 +1990,10 @@ class MoonrakerClient {
         .timeout(const Duration(seconds: 15));
     _check(r);
     final res = jsonDecode(r.body)['result'];
+    if (res['disk_usage'] case {'free': final num free, 'total': final num total}) {
+      diskFree = free.toInt();
+      diskTotal = total.toInt();
+    }
     final prefix = path.isEmpty ? '' : '$path/';
     final dirs = [
       for (final d in (res['dirs'] as List?) ?? const [])

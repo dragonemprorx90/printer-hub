@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:printer_hub/moonraker.dart';
+import 'package:printer_hub/u1_panels.dart';
 import 'package:printer_hub/ui.dart';
 
 /// A fake Moonraker on localhost that records every request path.
@@ -90,5 +91,23 @@ void main() {
     await first;
     expect(c.connectionFailures, greaterThanOrEqualTo(1));
     c.dispose();
+  });
+
+  test('a folder read keeps the free space', () async {
+    final (s, _) = await _server((_) => 200, (_) => jsonEncode({
+          'result': {'dirs': [], 'files': [], 'disk_usage': {'free': 5e9, 'total': 3.2e10, 'used': 1}}
+        }));
+    final c = MoonrakerClient(host: '127.0.0.1', port: s.port);
+    expect(c.diskFree, isNull);
+    await c.directory('');
+    expect((c.diskFree, c.diskTotal), (5000000000, 32000000000));
+    await s.close(force: true);
+  });
+
+  test('log helpers: problems and the last restart', () {
+    final log = ['Start printer at Mon', 'ok', 'MCU error: Lost communication', 'Start printer at Tue', 'Stats 1'];
+    expect(lastStart(log), 3);
+    expect(lastStart(['x']), isNull);
+    expect(log.where(logProblem.hasMatch).toList(), ['MCU error: Lost communication']);
   });
 }
