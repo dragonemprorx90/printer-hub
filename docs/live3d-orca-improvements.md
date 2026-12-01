@@ -104,3 +104,4 @@ Dev only (nothing released). Each item is real, working and checked: `flutter an
 45u. Looks like the approved renders: a narrow lens (about 30°) from further back instead of a wide-angle one that bent the printer, full sharpness when the view is still (lower resolution only while dragging or the door swings), smoothed edges, and two lights with a little shine.
 45v. Door button: the U1 door (with the Bullet Bill knob) and the K2 door swing open and shut on their hinges, animated.
 45w. "Removed from bed" clears the printer's finished state after a confirmation (SDCARD_RESET_FILE: back to Ready, nothing moves or heats).
+45x. Drawn on the GPU on Mac and iPhone (packages/twin3d: SceneKit on Metal, shown as a Flutter Texture): dragging, zooming and the door swing follow your hand at full sharpness. The CPU renderer (45o) stays as the fallback on other platforms.
