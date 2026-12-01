@@ -36,7 +36,7 @@ class TwinModel {
   /// Smooth-shading normals per triangle corner (int8 x 9, scaled by 127), from
   /// the export's `.nrm` files. Null: flat shading.
   final Int8List? frameNormals, bedNormals, gantryNormals, headNormals;
-  static const shellA = 0xFE, glassA = 0x40, insideA = 0xFD; // insideA: only drawn in the cutaway view
+  static const shellA = 0xFE, glassA = 0x40, insideA = 0xFD, decalA = 0xFC; // insideA: only drawn in the cutaway view
   const TwinModel(
     this.frame,
     this.bed,
@@ -119,7 +119,9 @@ Uint32List? partTints(List? runs, int tris) {
     final n = (r[0] as num).toInt();
     final hex = r[1] as String?;
     final f = r.length > 2 ? r[2] as String : '';
-    final a = f.contains('g')
+    final a = f.contains('d')
+        ? TwinModel.decalA
+        : f.contains('g')
         ? TwinModel.glassA
         : f.contains('s')
         ? TwinModel.shellA
@@ -303,6 +305,12 @@ class TwinPainter extends CustomPainter {
           final f = nl == 0 ? 0.5 : ((nx * lx + ny * ly + nz * lz) / nl).abs();
           shade.fillRange(t * 3, t * 3 + 3, f);
         }
+        // Flat parts sit flush on the covers (logo, screen, door frame): sorting by
+        // triangle centre alone flips them in and out. Covers sort a little behind,
+        // decals a little in front, so what's mounted on a cover always shows.
+        // (dd is the sum of 3 depths, in mm: 45 = 15 mm.)
+        if (mat == TwinModel.shellA) dd += 45;
+        if (mat == TwinModel.decalA) dd -= 30;
         depth[t] = dd;
         if (dd < dMin) dMin = dd;
         if (dd > dMax) dMax = dd;
