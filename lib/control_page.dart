@@ -613,8 +613,13 @@ class _ControlTabState extends State<ControlTab> {
     // Remember what was run, and with which parameters, for "Recent".
     final recent = settings.strings('macros.recent.${widget.printer.key}').where((x) => x != script).toList()..insert(0, script);
     settings.setStrings('macros.recent.${widget.printer.key}', recent.take(6).toList());
-    run(context, () => c.gcode(script), done: '$m finished');
+    // A spinner on its chip until it's done (long macros say nothing for a while).
+    setState(() => _runningMacros.add(m));
+    await run(context, () => c.gcode(script), done: '$m finished');
+    if (mounted) setState(() => _runningMacros.remove(m));
   }
+
+  final _runningMacros = <String>{};
 
   Future<void> _rerunEdited(String r, bool busy) async {
                   final edited = await askText(context, 'Run again with', initial: r, action: 'Run');
@@ -776,15 +781,15 @@ class _ControlTabState extends State<ControlTab> {
                         const CustomSemanticsAction(label: 'Options'): () => _macroMenu(m, _busy),
                       },
                       child: ActionChip(
-                        avatar: Icon(
-                          favs.contains(m)
-                              ? Icons.star_rounded
-                              : Icons.play_arrow_rounded,
-                          size: 16,
-                          color: favs.contains(m) ? C.warn : C.accent,
-                        ),
+                        avatar: _runningMacros.contains(m)
+                            ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                            : Icon(
+                                favs.contains(m) ? Icons.star_rounded : Icons.play_arrow_rounded,
+                                size: 16,
+                                color: favs.contains(m) ? C.warn : C.accent,
+                              ),
                         label: Text(m),
-                        tooltip: '${c.helpFor(m) ?? 'Run $m'} (long-press for options)',
+                        tooltip: _runningMacros.contains(m) ? '$m is running' : '${c.helpFor(m) ?? 'Run $m'} (long-press for options)',
                         onPressed: () => _runMacro(m, _busy),
                       ),
                     ),

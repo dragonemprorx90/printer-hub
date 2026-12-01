@@ -1954,6 +1954,23 @@ class _LogPageState extends State<LogPage> {
               toast(context, 'Copied ${_shown.length} lines');
             },
           ),
+          // The whole log (its last 20 MB), for a bug report: more than this page loads.
+          IconButton(
+            tooltip: 'Save the whole log',
+            icon: const Icon(Icons.download_rounded),
+            onPressed: () async {
+              try {
+                final text = await widget.client.logTail(widget.name, bytes: 20000000);
+                final saved = await FilePicker.saveFile(
+                  fileName: '${widget.name.replaceAll('.log', '')}-${fmtDate(DateTime.now())}.log',
+                  bytes: Uint8List.fromList(utf8.encode(text)),
+                );
+                if (saved != null && context.mounted) toast(context, 'Log saved');
+              } catch (e) {
+                if (context.mounted) toast(context, 'Could not save the log: ${cleanError('$e')}', error: true);
+              }
+            },
+          ),
           IconButton(tooltip: 'Refresh', icon: const Icon(Icons.refresh_rounded), onPressed: _reload),
         ]),
         body: Column(children: [
