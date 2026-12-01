@@ -6,6 +6,10 @@ import 'update.dart';
 
 /// Release notes shown once after an update. Add the new version at the top.
 const kWhatsNew = <(String, List<String>)>[
+  ('1.31.1', [
+    'U1 spools in the Live 3D view show the filament loaded in each toolhead, and repaint when you change filament.',
+    'U1 toolheads sit where they really are: all four docked at the back after a print, and the one in use on the carriage while printing.',
+  ]),
   ('1.31.0', [
     'Live 3D view: a 3D twin of your K2 Plus or U1 that moves with the printer and grows the part from the G-code as it prints, with see-through covers, views, follow-the-nozzle and full screen. Pen plotters draw the picture as it plots.',
     'Real printers in 3D: full-detail, coloured K2 Plus and U1 models (silver frame and black walls on the K2, white with true blacks on the U1), green textured plates, and no colour breaking at any angle.',

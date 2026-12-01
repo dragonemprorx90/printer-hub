@@ -3,6 +3,11 @@
 Every release of Printer Hub (app, home bridge, relay and Orca plugin ship together).
 Downloads: [GitHub releases](https://github.com/dragonemprorx90/printer-hub/releases).
 
+## 1.31.1 — 2026-12-01
+
+- U1 spools in the Live 3D view show the filament loaded in each toolhead, and repaint when you change filament.
+- U1 toolheads sit where they really are: all four docked at the back after a print, and the one in use on the carriage while printing.
+
 ## 1.31.0 — 2026-12-01
 
 - Live 3D view: a 3D twin of your K2 Plus or U1 that moves with the printer and grows the part from the G-code as it prints, with see-through covers, views, follow-the-nozzle and full screen. Pen plotters draw the picture as it plots.
