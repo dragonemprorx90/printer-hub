@@ -802,7 +802,7 @@ class _ControlTabState extends State<ControlTab> {
                   mounted &&
                   await confirmAway(context, c.viaRelay, 'restart Klipper') &&
                   mounted) {
-                run(context, c.restartKlipper);
+                run(context, c.restartKlipper, done: 'Klipper is restarting');
               }
             },
             icon: const Icon(Icons.refresh_rounded),
@@ -818,7 +818,7 @@ class _ControlTabState extends State<ControlTab> {
                   mounted &&
                   await confirmAway(context, c.viaRelay, 'restart the firmware') &&
                   mounted) {
-                run(context, c.firmwareRestart);
+                run(context, c.firmwareRestart, done: 'Firmware restarting');
               }
             },
             icon: const Icon(Icons.restart_alt_rounded),

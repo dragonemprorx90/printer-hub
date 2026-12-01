@@ -8,6 +8,7 @@ import 'core_errors.dart';
 import 'core_help_page.dart';
 import 'core_gcode_ref.dart';
 import 'moonraker.dart';
+import 'core_util.dart';
 import 'settings.dart';
 import 'ui.dart';
 
@@ -62,13 +63,18 @@ class CommandHistory {
 }
 
 /// Console on its own screen (opened from the app bar or Tools).
+/// This printer's name in your list, or null.
+String? consolePrinterName(MoonrakerClient c) =>
+    loadPrinters().where((p) => p.host == c.host && p.port == c.port).firstOrNull?.name;
+
 class ConsolePage extends StatelessWidget {
   final MoonrakerClient client;
   const ConsolePage({super.key, required this.client});
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Console'), actions: [
+        // Which printer: the console opens from several places.
+        appBar: AppBar(title: Text(switch (consolePrinterName(client)) { null => 'Console', final n => 'Console · $n' }, overflow: TextOverflow.ellipsis), actions: [
           IconButton(
             tooltip: 'What errors mean',
             icon: const Icon(Icons.help_outline_rounded),
@@ -144,7 +150,7 @@ class _ConsoleTabState extends State<ConsoleTab> {
     final text = lines.map((l) => '${fmtClock(l.time)}  ${l.kind == ConsoleKind.sent ? '> ' : ''}${l.text}').join('\n');
     try {
       final saved = await FilePicker.saveFile(
-          fileName: 'console-${fmtDate(DateTime.now())}.txt', bytes: Uint8List.fromList(utf8.encode(text)));
+          fileName: 'console-${(consolePrinterName(widget.client) ?? widget.client.host).replaceAll(RegExp(r'[^\w.-]+'), '_')}-${fmtDate(DateTime.now())}-${DateTime.now().toIso8601String().substring(11, 16).replaceAll(':', '')}.txt', bytes: Uint8List.fromList(utf8.encode(text)));
       if (saved != null && mounted) toast(context, 'Console saved');
     } catch (e) {
       if (mounted) toast(context, 'Could not save: $e', error: true);
@@ -183,7 +189,8 @@ class _ConsoleTabState extends State<ConsoleTab> {
   void _copy() {
     final lines = _filter(widget.client.console);
     if (lines.isEmpty) return toast(context, 'Nothing to copy');
-    Clipboard.setData(ClipboardData(text: lines.map((l) => l.text).join('\n')));
+    // Like the screen and the saved file: what you typed keeps its "> ".
+    Clipboard.setData(ClipboardData(text: lines.map((l) => '${l.kind == ConsoleKind.sent ? '> ' : ''}${l.text}').join('\n')));
     toast(context, 'Copied ${lines.length} line${lines.length == 1 ? '' : 's'}');
   }
 
@@ -418,7 +425,8 @@ class _ConsoleTabState extends State<ConsoleTab> {
             builder: (context, snap) {
               final all = snap.data!;
               final lines = _filter(all);
-              final errors = all.where((l) => l.kind == ConsoleKind.error).length;
+              // Errors still in view (not the ones cleared away).
+              final errors = all.where((l) => l.kind == ConsoleKind.error && (_clearedAt == null || l.time.isAfter(_clearedAt!))).length;
               return LayoutBuilder(builder: (context, box) {
                 final narrow = box.maxWidth < 640;
                 return Column(children: [
@@ -469,6 +477,7 @@ class _ConsoleTabState extends State<ConsoleTab> {
                                         onPressed: () => setState(() {
                                           _findCtl.clear();
                                           _errorsOnly = false;
+                                          _sentOnly = false; // "Mine" too, or the button would do nothing
                                           _clearedAt = null;
                                         }),
                                         child: const Text('Show everything'),

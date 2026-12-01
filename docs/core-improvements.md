@@ -2,7 +2,7 @@
 
 What changed in Printer Hub's core screens in this round: the printer page, Control, Files, History, the console, Settings, notifications, the home screen and printer list, the Wall, the camera, the U1 panels and printer screen, updates, and the shared widgets. Everything is on branch `core-2000`. Nothing here moves or heats a printer by itself: every action still needs your tap, and actions that move, heat or stop a printer ask first as before (more of them now ask during a print).
 
-**2287 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 269 code features (items 2019–2287).** The bugs found and fixed are listed in the audit below; they aren't counted.
+**2295 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 277 code features (items 2019–2295).** The bugs found and fixed are listed in the audit below; they aren't counted.
 
 ## How this list counts
 
@@ -2581,6 +2581,14 @@ The round stopped short of the planned two halves of about 250. The ideas left f
 2285. [tool] Alerts and the Mac menu bar: durations written like the rest of the app ("1h 5m")
 2286. [tool] Files and History: searching long lists waits for a pause in typing instead of re-sorting on every key
 2287. [tool] Print again and send-and-print: the same checks as printing from Files everywhere (material, nozzle, CFS and temperature warnings, clear plate, your preflight checklist)
+2288. [tool] Alert rules: a change saves only if the rules on the printer are still as shown; otherwise it refreshes and asks you to try again (it could overwrite or wipe them before)
+2289. [tool] Alert rules: Undo after removing a rule puts it back on the rules as they are now, and says if it couldn't
+2290. [tool] Alert rules: Copy to all printers carries on past printers it can't reach and names them
+2291. [tool] Mesh history: a failed read shows Retry instead of an empty list, and saving re-reads first, so the history can't be wiped
+2292. [tool] Mesh history: shows each saved mesh's profile, compares only with the same profile, and one tap saves one mesh
+2293. [tool] Control: Restart Klipper and Firmware restart say they're restarting
+2294. [tool] Console: the title and the saved file name say which printer (and the time)
+2295. [tool] Console: Show everything also turns off Mine; the error count leaves out cleared lines; copied lines keep the "> " on what you typed
 Bug fixed along the way (not counted): a refused websocket handshake no longer raises an uncaught error; its reason shows as the link error
 Bug fixed in the audit (not counted): upload progress and Cancel over the home bridge were not real; there it now shows "Uploading · Stop after this file" and stops the rest of a batch
 Bug fixed in the audit (not counted): tapping Retry now twice could open a second, leaked websocket

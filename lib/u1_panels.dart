@@ -1107,6 +1107,19 @@ class _RulesPanelState extends State<RulesPanel> {
   /// The printer's rules right now, for changing and saving them. A failed
   /// read throws (so "[] + the new rule" is never saved over the others).
   Future<List<Map<String, dynamic>>> _fresh() => widget.client.rules();
+
+  /// Saves [next], made from [based] (the rules as shown). Reads the rules
+  /// again first and refuses if they changed meanwhile (another device, a
+  /// rule that ran once and removed itself) or couldn't be read: saving
+  /// would otherwise overwrite or wipe them.
+  Future<void> _saveOn(List<Map<String, dynamic>> based, List<Map<String, dynamic>> next) async {
+    final now = await _fresh();
+    if (jsonEncode(now) != jsonEncode(based)) {
+      if (mounted) setState(() => _rules = Future.value(now));
+      throw MoonrakerError('The rules changed on the printer since they were shown. They\'re up to date now: try again.');
+    }
+    await widget.client.setRules(next);
+  }
   // When each rule last ran, written by the home bridge.
   late Future<Map> _ran = widget.client.dbGet('rules_ran').then((v) => v is Map ? v : const {}).catchError((_) => const {});
 
@@ -1322,7 +1335,7 @@ class _RulesPanelState extends State<RulesPanel> {
     final c = widget.client;
     switch (v) {
       case 'off' || 'on':
-        await run(context, () => c.setRules([for (final r in rules) {...r, 'off': v == 'off'}]),
+        await run(context, () => _saveOn(rules, [for (final r in rules) {...r, 'off': v == 'off'}]),
             done: v == 'off' ? 'Every rule is off' : 'Every rule is on');
       case 'copy':
         Clipboard.setData(ClipboardData(text: jsonEncode(rules)));
@@ -1333,7 +1346,7 @@ class _RulesPanelState extends State<RulesPanel> {
         try {
           final added = [for (final r in jsonDecode(t) as List) Map<String, dynamic>.from(r as Map)];
           if (added.any((r) => r['on'] is! String || r['do'] is! String)) throw const FormatException();
-          await run(context, () => c.setRules([...rules, ...added]), done: 'Added ${added.length} rules');
+          await run(context, () => _saveOn(rules, [...rules, ...added]), done: 'Added ${added.length} rules');
         } on FormatException {
           if (mounted) toast(context, 'That isn\'t a list of Printer Hub rules', error: true);
           return;
@@ -1379,7 +1392,7 @@ class _RulesPanelState extends State<RulesPanel> {
     if (win.$2.isNotEmpty) r['days'] = win.$2;
     if (win.$3.isNotEmpty) r.addAll({'from': win.$3, 'to': win.$4});
     final list = [...all]..[i] = r;
-    await run(context, () => widget.client.setRules(list), done: 'Rule changed');
+    await run(context, () => _saveOn(all, list), done: 'Rule changed');
     if (mounted) setState(() => _rules = widget.client.rules());
   }
 
@@ -1388,14 +1401,14 @@ class _RulesPanelState extends State<RulesPanel> {
     final g = await askText(context, 'G-code to run', initial: '${all[i]['do'] ?? ''}', action: 'Save');
     if (g == null || g.trim().isEmpty || !mounted) return;
     final list = [...all]..[i] = {...all[i], 'do': g.trim(), 'label': g.trim()};
-    await run(context, () => widget.client.setRules(list), done: 'Rule changed');
+    await run(context, () => _saveOn(all, list), done: 'Rule changed');
     if (mounted) setState(() => _rules = widget.client.rules());
   }
 
   Future<void> _remove(List<Map<String, dynamic>> all, int i) async {
     final removed = all[i];
     final list = [...all]..removeAt(i);
-    if (!await run(context, () => widget.client.setRules(list)) || !mounted) return;
+    if (!await run(context, () => _saveOn(all, list)) || !mounted) return;
     setState(() => _rules = widget.client.rules());
     // Undo puts it back where it was.
     ScaffoldMessenger.of(context)
@@ -1405,8 +1418,15 @@ class _RulesPanelState extends State<RulesPanel> {
         action: SnackBarAction(
           label: 'Undo',
           onPressed: () async {
-            final now = [...list]..insert(i.clamp(0, list.length), removed);
-            await widget.client.setRules(now).catchError((_) {});
+            // On top of the rules as they are now (another rule may have
+            // changed meanwhile), where it was, unless it's already back.
+            if (mounted) {
+              await run(context, () async {
+                final now = await _fresh();
+                if (now.any((x) => jsonEncode(x) == jsonEncode(removed))) return;
+                await widget.client.setRules([...now]..insert(i.clamp(0, now.length), removed));
+              }, done: 'Rule back');
+            }
             if (mounted) setState(() => _rules = widget.client.rules());
           },
         ),
@@ -1416,7 +1436,7 @@ class _RulesPanelState extends State<RulesPanel> {
   Future<void> _toggle(List<Map<String, dynamic>> all, int i, bool on) async {
     final list = [...all];
     list[i] = {...list[i], 'off': !on};
-    await run(context, () => widget.client.setRules(list));
+    await run(context, () => _saveOn(all, list));
     if (mounted) setState(() => _rules = widget.client.rules());
   }
 
@@ -1425,15 +1445,22 @@ class _RulesPanelState extends State<RulesPanel> {
     final others = loadPrinters().map(clientFor).where((c) => c != widget.client).toList();
     if (others.isEmpty) return toast(context, 'You have only one printer');
     var copied = 0;
-    final ok = await run(context, () async {
-      for (final c in others) {
+    final failed = <String>[];
+    // One printer that's off doesn't stop the others; say which ones it missed.
+    for (final c in others) {
+      try {
         final list = await c.rules();
         if (list.any((r) => r['on'] == rule['on'] && r['at'] == rule['at'] && r['do'] == rule['do'])) continue;
         await c.setRules([...list, rule]);
         copied++;
+      } catch (_) {
+        failed.add(loadPrinters().where((p) => clientFor(p) == c).firstOrNull?.name ?? c.host);
       }
-    });
-    if (ok && mounted) toast(context, 'Copied to $copied printer${copied == 1 ? '' : 's'}');
+    }
+    if (mounted) {
+      toast(context, 'Copied to $copied printer${copied == 1 ? '' : 's'}${failed.isEmpty ? '' : '; couldn\'t reach ${failed.join(', ')}'}',
+          error: failed.isNotEmpty);
+    }
   }
 
   @override
@@ -1513,7 +1540,7 @@ class _RulesPanelState extends State<RulesPanel> {
                       icon: const Icon(Icons.control_point_duplicate_rounded),
                       onPressed: () async {
                         final list = [...rules, Map<String, dynamic>.from(r)..remove('off')];
-                        await run(context, () => widget.client.setRules(list), done: 'Rule duplicated');
+                        await run(context, () => _saveOn(rules, list), done: 'Rule duplicated');
                         if (mounted) setState(() => _rules = widget.client.rules());
                       },
                     ),
@@ -1542,7 +1569,7 @@ class _RulesPanelState extends State<RulesPanel> {
                           if (v == 'edit') {
                             _editGcode(rules, i);
                           } else if (v == 'dup') {
-                            await run(context, () => widget.client.setRules([...rules, Map<String, dynamic>.from(r)..remove('off')]),
+                            await run(context, () => _saveOn(rules, [...rules, Map<String, dynamic>.from(r)..remove('off')]),
                                 done: 'Rule duplicated');
                             if (mounted) setState(() => _rules = widget.client.rules());
                           } else if (v == 'copy') {
@@ -1580,28 +1607,44 @@ class MeshHistory extends StatefulWidget {
 class _MeshHistoryState extends State<MeshHistory> {
   late Future<List<Map>> _list = _load();
 
-  Future<List<Map>> _load() async =>
-      List<Map>.from(((await widget.client.dbGet('meshes').catchError((_) => null)) as List?) ?? const []);
+  // Nothing saved yet reads as an empty list; a failed read is an error
+  // (saving over it would wipe the history).
+  Future<List<Map>> _load() async => List<Map>.from(((await widget.client.dbGet('meshes')) as List?) ?? const []);
+
+  bool _saving = false; // a double tap saves one mesh, not two
 
   Future<void> _save() async {
-    final list = [
-      ...await _list,
-      {'at': DateTime.now().toIso8601String(), 'range': widget.range, 'profile': widget.profile},
-    ];
-    // ponytail: keep the last 20; plenty to see a trend.
-    final kept = list.length > 20 ? list.sublist(list.length - 20) : list;
-    if (!mounted) return;
-    await run(context, () => widget.client.dbSet('meshes', kept), done: 'Mesh saved to history');
+    setState(() => _saving = true);
+    await run(context, () async {
+      // Read again right before writing, so nothing saved meanwhile is lost.
+      final list = [
+        ...await _load(),
+        {'at': DateTime.now().toIso8601String(), 'range': widget.range, 'profile': widget.profile},
+      ];
+      // ponytail: keep the last 20; plenty to see a trend.
+      await widget.client.dbSet('meshes', list.length > 20 ? list.sublist(list.length - 20) : list);
+    }, done: 'Mesh saved to history');
     if (!mounted) return; // left the page meanwhile
-    setState(() => _list = _load());
+    setState(() {
+      _saving = false;
+      _list = _load();
+    });
   }
 
   @override
   Widget build(BuildContext context) => FutureBuilder<List<Map>>(
         future: _list,
         builder: (context, snap) {
+          if (snap.hasError) {
+            return Row(children: [
+              Expanded(child: Text('Couldn\'t read the mesh history.', style: TextStyle(color: C.muted, fontSize: 13))),
+              TextButton(onPressed: () => setState(() => _list = _load()), child: const Text('Retry')),
+            ]);
+          }
           final list = (snap.data ?? const []).reversed.take(5).toList();
-          final drift = list.isNotEmpty && meshDrifted((list.first['range'] as num).toDouble(), widget.range);
+          // Compared only with a mesh of the same profile (different plates differ).
+          final same = list.where((m) => '${m['profile'] ?? ''}' == widget.profile).firstOrNull;
+          final drift = same != null && meshDrifted((same['range'] as num).toDouble(), widget.range);
           return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             const SizedBox(height: 8),
             if (drift)
@@ -1612,7 +1655,7 @@ class _MeshHistoryState extends State<MeshHistory> {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text('The bed is more uneven than the mesh you saved on '
-                        '${fmtDate(DateTime.parse('${list.first['at']}'))}. Check the bed screws and that the plate sits flat.'),
+                        '${fmtDate(DateTime.parse('${same['at']}'))}. Check the bed screws and that the plate sits flat.'),
                   ),
                 ]),
               ),
@@ -1620,7 +1663,7 @@ class _MeshHistoryState extends State<MeshHistory> {
               Text('History', style: TextStyle(color: C.muted, fontSize: 12)),
               const Spacer(),
               TextButton.icon(
-                onPressed: _save,
+                onPressed: _saving || !snap.hasData ? null : _save,
                 icon: const Icon(Icons.bookmark_add_outlined, size: 18),
                 label: const Text('Save this mesh'),
               ),
@@ -1630,7 +1673,7 @@ class _MeshHistoryState extends State<MeshHistory> {
                 final r = (m['range'] as num).toDouble();
                 final d = widget.range - r;
                 return Text(
-                  '${fmtDate(DateTime.parse('${m['at']}'))}: range ${r.toStringAsFixed(3)} mm'
+                  '${fmtDate(DateTime.parse('${m['at']}'))}${'${m['profile'] ?? ''}'.isEmpty ? '' : ' (${m['profile']})'}: range ${r.toStringAsFixed(3)} mm'
                   '${d.abs() < 0.0005 ? '' : ' (now ${d > 0 ? '+' : ''}${d.toStringAsFixed(3)})'}',
                   style: TextStyle(fontSize: 13, color: d > 0.05 ? C.warn : null),
                 );
