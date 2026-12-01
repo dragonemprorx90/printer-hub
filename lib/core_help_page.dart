@@ -58,6 +58,28 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
 
   @override
   Widget build(BuildContext context) {
+    // Worked out here, so each tab can show how many matches it has.
+    final glossary = [for (final t in searchGlossary(q)) (t.term, t.meaning)];
+    final best = explainError(q.trim().length > 6 ? q : '');
+    final errors = [
+      // A pasted error message: the explanation that fits it, first (and not again below).
+      if (best != null) ('Best match: ${best.title}', best.fix),
+      for (final h in errorHints)
+        if (h != best && _has(q, [h.title, h.fix, h.pattern])) (h.title, h.fix),
+    ];
+    final config = [
+      for (final s in configSections)
+        if (_has(q, [s.name, s.summary, s.file])) ('[${s.name}]  ·  ${s.file}', s.summary),
+      // Then single settings, shown as section: option.
+      for (final o in searchConfigOptions(q)) ('[${o.section}] ${o.option}', o.meaning),
+    ];
+    final tipRows = [
+      // Today's tip first.
+      if (_has(q, [tipOfTheDay()])) ('Today', tipOfTheDay()),
+      for (final t in tips)
+        if (t != tipOfTheDay() && _has(q, [t])) ('', t),
+    ];
+    String label(String name, List<Object> rows) => q.trim().isEmpty ? name : '$name (${rows.length})';
     return Scaffold(
       appBar: AppBar(
         title: const Text('Help'),
@@ -77,14 +99,14 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
           controller: _tabs,
           isScrollable: true,
           tabAlignment: TabAlignment.start,
-          tabs: const [
+          tabs: [
             Tab(text: 'Print problems'),
             Tab(text: 'Guides'),
             Tab(text: 'Materials'),
-            Tab(text: 'Glossary'),
-            Tab(text: 'Errors'),
-            Tab(text: 'Config'),
-            Tab(text: 'Tips'),
+            Tab(text: label('Glossary', glossary)),
+            Tab(text: label('Errors', errors)),
+            Tab(text: label('Config', config)),
+            Tab(text: label('Tips', tipRows)),
           ],
         ),
       ),
@@ -112,25 +134,10 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
                 _problems(),
                 _guides(),
                 _materials(),
-                _list([for (final t in searchGlossary(q)) (t.term, t.meaning)], Icons.menu_book_outlined),
-                _list([
-                  // A pasted error message: the explanation that fits it, first.
-                  if (explainError(q.trim().length > 6 ? q : '') case final best?) ('Best match: ${best.title}', best.fix),
-                  for (final h in errorHints)
-                    if (_has(q, [h.title, h.fix, h.pattern])) (h.title, h.fix),
-                ], Icons.error_outline_rounded),
-                _list([
-                  for (final s in configSections)
-                    if (_has(q, [s.name, s.summary, s.file])) ('[${s.name}]  ·  ${s.file}', s.summary),
-                  // Then single settings, shown as section: option.
-                  for (final o in searchConfigOptions(q)) ('[${o.section}] ${o.option}', o.meaning),
-                ], Icons.settings_suggest_outlined, monoTitle: true),
-                _list([
-                  // Today's tip first.
-                  if (_has(q, [tipOfTheDay()])) ('Today', tipOfTheDay()),
-                  for (final t in tips)
-                    if (t != tipOfTheDay() && _has(q, [t])) ('', t),
-                ], Icons.lightbulb_outline_rounded),
+                _list(glossary, Icons.menu_book_outlined),
+                _list(errors, Icons.error_outline_rounded),
+                _list(config, Icons.settings_suggest_outlined, monoTitle: true),
+                _list(tipRows, Icons.lightbulb_outline_rounded),
               ]),
             ),
           ]),
@@ -151,6 +158,16 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
 
   Widget _list(List<(String, String)> rows, IconData icon, {bool monoTitle = false}) {
     if (rows.isEmpty) return _empty();
+    // Searching: rows whose title matches come before ones that match only in
+    // the text (the "Best match" and "Today" rows stay first).
+    final s = q.trim().toLowerCase();
+    if (s.isNotEmpty) {
+      int rank((String, String) r) =>
+          r.$1.startsWith('Best match') || r.$1 == 'Today' ? 0 : r.$1.toLowerCase().contains(s) ? 1 : 2;
+      final ordered = [for (final (i, r) in rows.indexed) (i, r)]
+        ..sort((a, b) => rank(a.$2) != rank(b.$2) ? rank(a.$2) - rank(b.$2) : a.$1 - b.$1);
+      rows = [for (final e in ordered) e.$2];
+    }
     return ListView.separated(
       padding: const EdgeInsets.fromLTRB(8, 4, 8, 24),
       itemCount: rows.length + 1,

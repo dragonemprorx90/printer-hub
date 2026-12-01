@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -394,20 +395,41 @@ List<(String, String)> lineDiff(List<String> a, List<String> b) {
   return out;
 }
 
-class _ConfigDiff extends StatelessWidget {
+class _ConfigDiff extends StatefulWidget {
   final MoonrakerClient client;
   final String a, b;
   const _ConfigDiff({required this.client, required this.a, required this.b});
+  @override
+  State<_ConfigDiff> createState() => _ConfigDiffState();
+}
+
+/// Both files, compared away from the screen's thread (big files take a moment).
+Future<List<(String, String)>> _diffFiles(MoonrakerClient c, String a, String b) async {
+  final t = await Future.wait([c.readConfigFile(a), c.readConfigFile(b)]);
+  List<(String, String)> diff(List<String> t) => lineDiff(t[0].split(RegExp(r'\r?\n')), t[1].split(RegExp(r'\r?\n')));
+  // ponytail: small files (most configs) right here; big ones on a background isolate.
+  final lines = '\n'.allMatches(t[0]).length + '\n'.allMatches(t[1]).length;
+  return lines < 2000 ? diff(t) : compute(diff, t);
+}
+
+class _ConfigDiffState extends State<_ConfigDiff> {
+  // Loaded once (it was read again on every redraw).
+  late var _diff = _diffFiles(widget.client, widget.a, widget.b);
+  String get a => widget.a;
+  String get b => widget.b;
 
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: const Text('Compare config')),
-        body: FutureBuilder<List<String>>(
-          future: Future.wait([client.readConfigFile(a), client.readConfigFile(b)]),
+        body: FutureBuilder<List<(String, String)>>(
+          future: _diff,
           builder: (context, snap) {
-            if (snap.hasError) return StateView.error('${snap.error}');
+            if (snap.hasError) {
+              return StateView.error('${snap.error}',
+                  onRetry: () => setState(() => _diff = _diffFiles(widget.client, widget.a, widget.b)));
+            }
             if (!snap.hasData) return const Center(child: CircularProgressIndicator());
-            final d = lineDiff(snap.data![0].split(RegExp(r'\r?\n')), snap.data![1].split(RegExp(r'\r?\n')));
+            final d = snap.data!;
             // Only changed lines, with one line of context around each run.
             final keep = <int>{};
             for (var i = 0; i < d.length; i++) {

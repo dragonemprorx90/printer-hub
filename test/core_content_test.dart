@@ -216,8 +216,10 @@ void contentTests() {
     await t.enterText(find.byType(TextField), 'warping');
     await t.pumpAndSettle();
     expect(find.textContaining('Corners lift'), findsWidgets);
-    await t.ensureVisible(find.text('Errors'));
-    await t.tap(find.text('Errors'));
+    // While searching, tabs show their count ("Errors (2)").
+    final errorsTab = find.descendant(of: find.byType(Tab), matching: find.textContaining('Errors'));
+    await t.ensureVisible(errorsTab);
+    await t.tap(errorsTab);
     await t.pumpAndSettle();
     await t.enterText(find.byType(TextField), '!! Must home axis first: 10.000 10.000 5.000');
     await t.pumpAndSettle();
