@@ -17,6 +17,7 @@ import 'gcode.dart';
 import 'insights.dart';
 import 'files_page.dart' show confirmPrint;
 import 'moonraker.dart';
+import 'printer_parts.dart';
 import 'notify.dart';
 import 'orca_link.dart';
 import 'printer_page.dart';
@@ -1703,6 +1704,15 @@ class _PrinterDialogState extends State<PrinterDialog> {
                   onPressed: () => setState(() => _more = true),
                   icon: const Icon(Icons.expand_more_rounded, size: 18),
                   label: const Text('More options: API key, camera, connection'),
+                ),
+              ),
+            if (widget.initial case final p? when widget.editing)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () => openPrinterParts(context, clientFor(p), p.key),
+                  icon: const Icon(Icons.tune_rounded, size: 18),
+                  label: const Text('Printer parts: temperatures, heaters, fans'),
                 ),
               ),
             if (_error != null) Text(_error!, style: TextStyle(color: C.ink(C.danger))),

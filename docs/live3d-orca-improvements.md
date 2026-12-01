@@ -81,3 +81,14 @@ Dev only (nothing released). Each item is real, working and checked: `flutter an
 53. Settings checks every row before saving: half-filled rows, bad addresses or ports, and the same address listed twice are named and outlined in red (they used to be dropped silently).
 54. Nozzle, bed and chamber tiles show a small graph of the last few minutes (while the page is open).
 55. Checked in the browser: a print ending while the page is open turns the sidebar line green with "Finished <time>".
+45j. Real colours: the U1 has white covers, black trim, its four coloured spools, a glass door you see the part through and orange toolhead marks; the K2 Plus has a dark frame, black panels and grey parts (colours per part in meta.json, from the CAD part names).
+45k. Fixed the broken look: thin covers no longer show their inside faces (back faces of solid parts are skipped) and the U1's inner frame no longer sorts over the closed covers; covers aren't decimated into holes.
+45l. "See through the covers" (was cutaway) fades the covers instead of slicing triangles off, so nothing looks torn; the closed printer is the default.
+45m. Brighter lighting so colours read as colours, not greys.
+
+## Printer parts (`lib/printer_parts.dart`, Edit printer → Printer parts)
+56. Set up a printer's extra temperatures, heaters and fans in the app, no code changes: every one Klipper reports is listed with its live value.
+57. Rename any of them (tap), or remove one from the printer page (switch); removed ones can be switched back.
+58. Pick the chamber heater and chamber temperature from the printer's own heaters and sensors, or None, or Automatic (the app's guess).
+59. Add a Klipper object by name when the printer has one the app doesn't pick up; added ones can be deleted again.
+60. Reset puts everything back to the app's defaults. Saved per printer on this device; nothing is sent to the printer.
