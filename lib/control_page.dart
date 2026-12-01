@@ -132,7 +132,10 @@ class _ControlTabState extends State<ControlTab> {
           duration: M.fast,
           child: const Padding(padding: EdgeInsets.only(bottom: 6), child: LinearProgressIndicator(minHeight: 2)),
         ),
-        Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+        // Narrow phones: the whole pad shrinks to fit instead of overflowing.
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
           Column(children: [
             jog('Y', 1, Icons.keyboard_arrow_up_rounded),
             Row(mainAxisSize: MainAxisSize.min, children: [
@@ -161,6 +164,7 @@ class _ControlTabState extends State<ControlTab> {
             caption('Closer'),
           ]),
         ]),
+        ),
         const SizedBox(height: 16),
         SegmentedButton<double>(
           showSelectedIcon: false,

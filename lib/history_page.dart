@@ -530,12 +530,15 @@ class _StatsPanel extends StatelessWidget {
        const SizedBox(height: 18),
        Text('Filament per week (g)', style: TextStyle(color: C.muted, fontSize: 12)),
        const SizedBox(height: 6),
-       Builder(builder: (_) {
+       LayoutBuilder(builder: (_, box) {
          final weeks = gramsPerWeek(jobs, DateTime.now());
+         // Phones: just the day, so the labels fit under the bars.
+         final narrow = box.maxWidth < 420;
          return BarChart(
            values: [for (final w in weeks) w.$2],
-           labels: [for (final w in weeks) '${w.$1.day}/${w.$1.month}'],
-           format: (v) => '${v.round()} g',
+           labels: [for (final w in weeks) narrow ? '${w.$1.day}' : '${w.$1.day}/${w.$1.month}'],
+           // The title already says grams; phones drop the unit so the numbers fit.
+           format: (v) => narrow ? '${v.round()}' : '${v.round()} g',
          );
        }),
       ]),
@@ -563,7 +566,10 @@ class _MonthlyPanel extends StatelessWidget {
     return Panel(
       title: 'Prints per month',
       icon: Icons.bar_chart_rounded,
-      child: BarChart(values: buckets, labels: labels),
+      // Phones: one letter per month so twelve labels fit.
+      child: LayoutBuilder(
+        builder: (_, box) => BarChart(values: buckets, labels: [for (final l in labels) box.maxWidth < 420 ? l.substring(0, 1) : l]),
+      ),
     );
   }
 }
