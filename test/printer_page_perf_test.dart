@@ -178,7 +178,7 @@ void main() {
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     final printers = [for (var i = 0; i < 4; i++) Printer(name: 'P$i', host: '127.0.0.1', port: 9200 + i)];
-    SharedPreferences.setMockInitialValues({'printers': [for (final p in printers) jsonEncode(p.toJson())]});
+    SharedPreferences.setMockInitialValues({'printers': [for (final p in printers) jsonEncode(p.toJson())], 'orcaLink': false});
     await settings.load();
     for (final p in printers) {
       clientFor(p).status

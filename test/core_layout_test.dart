@@ -220,6 +220,7 @@ void main() {
       SharedPreferences.setMockInitialValues({
         'printers': [for (final p in ps) jsonEncode(p.toJson())],
         'seenVersion': '99.0.0',
+        'orcaLink': false, // no local Orca server (its idle timer outlives the test)
       });
       await settings.load();
       final errors = <FlutterErrorDetails>[];
@@ -282,6 +283,7 @@ void main() {
     SharedPreferences.setMockInitialValues({
       'printers': [jsonEncode(p.toJson())],
       'seenVersion': '99.0.0',
+      'orcaLink': false, // no local Orca server (its idle timer outlives the test)
     });
     await settings.load();
     final errors = <FlutterErrorDetails>[];
