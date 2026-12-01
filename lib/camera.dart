@@ -359,6 +359,8 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
       }
     } catch (e) {
       if (!_live(gen)) return;
+      // A reconnect that failed: wait and try again, so "Reconnecting…" stays true.
+      if (_reconnects > 0) return _mjpegLost(gen, '$e');
       _error = '$e';
       _set(_Mode.error);
     }
@@ -627,7 +629,7 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
       _Mode.error => _msg(
         Icons.error_outline_rounded,
         // While it retries on its own, say which attempt this is.
-        _reconnects > 0 ? 'Reconnecting… (attempt $_reconnects)' : 'Camera unavailable',
+        _retry?.isActive == true ? 'Reconnecting… (attempt $_reconnects)' : 'Camera unavailable',
         detail: _error,
         retry: true,
       ),
@@ -776,7 +778,7 @@ class _CameraFullscreenState extends State<CameraFullscreen> {
     if (bytes == null || cam == null) return toast(context, 'No picture yet', error: true);
     try {
       final saved = await FilePicker.saveFile(
-          fileName: '${widget.title}-${fmtDate(DateTime.now())}-${fmtClock(DateTime.now()).replaceAll(':', '')}.${cam.snapshotExtension}',
+          fileName: '${widget.title.replaceAll(RegExp(r'[^\w.-]'), '_')}-${fmtDate(DateTime.now())}-${fmtClock(DateTime.now()).replaceAll(':', '')}.${cam.snapshotExtension}',
           bytes: bytes);
       if (saved != null && mounted) toast(context, 'Snapshot saved');
     } catch (e) {
@@ -881,6 +883,7 @@ class _CameraFullscreenState extends State<CameraFullscreen> {
       // Progress over the picture, so fullscreen still tells you how it's going.
       Positioned(
         left: 12,
+        right: 12, // long lines wrap instead of running off a phone screen
         bottom: 12,
         child: StreamBuilder<PrinterStatus>(
           stream: widget.client.stream,

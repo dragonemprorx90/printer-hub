@@ -630,13 +630,13 @@ class _ConsoleTabState extends State<ConsoleTab> {
 /// [text] as spans with every case-insensitive match of [find] in [hit] style.
 TextSpan highlightSpans(String text, String find, TextStyle base, TextStyle hit) {
   if (find.isEmpty) return TextSpan(text: text, style: base);
-  final lower = text.toLowerCase(), f = find.toLowerCase();
+  // Matched on the text itself (lowercasing can change lengths and shift indices).
   final spans = <TextSpan>[];
   var at = 0;
-  for (var i = lower.indexOf(f); i >= 0; i = lower.indexOf(f, at)) {
-    if (i > at) spans.add(TextSpan(text: text.substring(at, i), style: base));
-    spans.add(TextSpan(text: text.substring(i, i + f.length), style: hit));
-    at = i + f.length;
+  for (final m in RegExp(RegExp.escape(find), caseSensitive: false).allMatches(text)) {
+    if (m.start > at) spans.add(TextSpan(text: text.substring(at, m.start), style: base));
+    spans.add(TextSpan(text: m[0], style: hit));
+    at = m.end;
   }
   if (at < text.length) spans.add(TextSpan(text: text.substring(at), style: base));
   return TextSpan(children: spans, style: base);

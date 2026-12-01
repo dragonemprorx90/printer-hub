@@ -62,7 +62,16 @@ class _PrinterPageState extends State<PrinterPage> {
     super.initState();
     open = widget.printer.key;
     awakeOff = false;
+    if (_tab == 4) _markHistorySeen(); // opened straight on History
     _kind = _client.stream.listen((s) {
+      // A new print in the history (e.g. one just failed): redraw the tab dot.
+      final last = _client.lastHistory?.$1.firstOrNull;
+      final key = last == null ? null : jobKey(last);
+      if (key != _lastJob) {
+        _lastJob = key;
+        if (_tab == 4) _markHistorySeen();
+        if (mounted) setState(() {});
+      }
       final now = plotterNow(s, was: _plotter);
       if (now == _plotter) return;
       settings.setFlag('plotter.${widget.printer.key}', now);
@@ -94,11 +103,15 @@ class _PrinterPageState extends State<PrinterPage> {
     return Badge(isLabelVisible: unseen, smallSize: 8, backgroundColor: C.dangerFill, child: icon);
   }
 
+  String? _lastJob;
+
+  void _markHistorySeen() {
+    final last = _client.lastHistory?.$1.firstOrNull;
+    if (last != null) settings.setText('failSeen.${widget.printer.key}', jobKey(last));
+  }
+
   void _go(int i) {
-    if (i == 4) {
-      final last = _client.lastHistory?.$1.firstOrNull;
-      if (last != null) settings.setText('failSeen.${widget.printer.key}', jobKey(last));
-    }
+    if (i == 4) _markHistorySeen();
     settings.setNumber('lastTab.${widget.printer.key}', i.toDouble());
     setState(() => _tab = i);
   }
@@ -231,11 +244,13 @@ class _PrinterPageState extends State<PrinterPage> {
                 MaterialPageRoute(builder: (_) => ConsolePage(client: _client)),
               ),
             ),
-            IconButton(
-              tooltip: 'Help',
-              icon: const Icon(Icons.help_outline_rounded),
-              onPressed: () => HelpPage.open(context, client: _client),
-            ),
+            // Phones: no room in the title bar (Help is also in Settings → About).
+            if (MediaQuery.sizeOf(context).width >= 600)
+              IconButton(
+                tooltip: 'Help',
+                icon: const Icon(Icons.help_outline_rounded),
+                onPressed: () => HelpPage.open(context, client: _client),
+              ),
             const SizedBox(width: 4),
             StreamBuilder<PrinterStatus>(
               stream: _client.stream,
@@ -888,6 +903,7 @@ class _JobPanel extends StatelessWidget {
                   ),
                   _AwakeChip(),
                   // One-off: an alert when the print reaches a percentage.
+                  if (s.progress < 0.99)
                   StatefulBuilder(builder: (context, set) {
                     final key = '${client.host}:${client.port}';
                     final at = ProgressAlerts.at(key);

@@ -125,6 +125,9 @@ void main() {
       final s = highlightSpans('Probe hit, probe done', 'PROBE', base, hit);
       expect([for (final c in s.children!) (c as TextSpan).text], ['Probe', ' hit, ', 'probe', ' done']);
       expect(highlightSpans('x', '', base, hit).text, 'x');
+      // Lowercasing İ changes its length; matching must not shift or throw.
+      final t = highlightSpans('İİ probe', 'probe', base, hit);
+      expect([for (final c in t.children!) (c as TextSpan).text], ['İİ ', 'probe']);
     });
 
     test('filters: cleared, errors only, temps, find', () {

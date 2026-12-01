@@ -163,7 +163,10 @@ class _WallPageState extends State<WallPage> {
             isSelected: _cycle,
             icon: const Icon(Icons.slideshow_outlined),
             selectedIcon: Icon(Icons.slideshow_rounded, color: C.accent),
-            onPressed: () => setState(() => settings.setFlag('wallCycle', !_cycle)),
+            onPressed: () => setState(() {
+              settings.setFlag('wallCycle', !_cycle);
+              _hover = false; // the hovered tile may be gone
+            }),
           ),
           if (_cycle)
             PopupMenuButton<int>(
@@ -199,6 +202,7 @@ class _WallPageState extends State<WallPage> {
         final cols = _cols > 0 ? _cols : (c.maxWidth / 520).floor().clamp(1, 4);
         final order = _order;
         if (order.isEmpty) {
+          _hover = false; // the hovered tile is gone
           // Say which filter emptied the wall, and offer to turn it off.
           return StateView.empty(
             Icons.filter_alt_off_outlined,
@@ -260,8 +264,11 @@ class _WallTile extends StatelessWidget {
   final Printer printer;
   const _WallTile({super.key, required this.printer});
 
+  // Rebuilt when a setting changes (hiding the camera answers at once).
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(listenable: settings, builder: (context, _) => _tile(context));
+
+  Widget _tile(BuildContext context) {
     final client = clientFor(printer);
     return GestureDetector(
       onDoubleTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => PrinterPage(printer: printer))),

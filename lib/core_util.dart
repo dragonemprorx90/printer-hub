@@ -173,11 +173,15 @@ void carryOverFileMeta(String scope, String from, String to) {
 
 /// Paths with tags or a star in [scope] that aren't among [existing] files.
 Set<String> orphanFileMeta(String scope, Set<String> existing) => {
+      // Files in hidden (dot) folders aren't listed, so they don't count as deleted.
       for (final k in settings.keysWithPrefix('tags.$scope.'))
-        if (settings.text(k).isNotEmpty && !existing.contains(k.substring('tags.$scope.'.length))) k.substring('tags.$scope.'.length),
+        if (settings.text(k).isNotEmpty && !existing.contains(k.substring('tags.$scope.'.length)) && !_hidden(k.substring('tags.$scope.'.length)))
+          k.substring('tags.$scope.'.length),
       for (final p in settings.favourites(scope))
-        if (!existing.contains(p)) p,
+        if (!existing.contains(p) && !_hidden(p)) p,
     };
+
+bool _hidden(String path) => path.startsWith('.') || path.contains('/.');
 
 /// Drops the tags and star of [paths] in [scope].
 void forgetFileMeta(String scope, Set<String> paths) {
@@ -193,8 +197,9 @@ void forgetFileMeta(String scope, Set<String> paths) {
 bool? progressAlertDue(String state, double progress, int percent) {
   final reached = progress * 100 >= percent;
   if (state == 'printing' && reached) return false;
-  if (const {'complete', 'cancelled', 'error'}.contains(state)) return !reached;
-  return null;
+  if (state == 'printing' || state == 'paused') return null;
+  // Anything else (complete, cancelled, error, or standby after a restart) ends it.
+  return !reached;
 }
 
 /// One-off "tell me when it reaches N%" alerts, one per printer, kept while

@@ -187,8 +187,9 @@ void main() {
   test('tags and stars of deleted files are found and forgotten', () async {
     SharedPreferences.setMockInitialValues({'tags.s.a.gcode': 'x', 'tags.s.gone.gcode': 'y', 'tags.s.empty.gcode': '', 'fav.s': ['a.gcode', 'old.gcode']});
     await settings.load();
+    settings.setText('tags.s..hidden/x.gcode', 'z');
     final o = orphanFileMeta('s', {'a.gcode'});
-    expect(o, {'gone.gcode', 'old.gcode'});
+    expect(o, {'gone.gcode', 'old.gcode'}, reason: 'files in dot folders are not listed, so not "deleted"');
     forgetFileMeta('s', o);
     expect(settings.has('tags.s.gone.gcode'), isFalse);
     expect(settings.favourites('s'), {'a.gcode'});
@@ -213,6 +214,7 @@ void main() {
     expect(progressAlertDue('paused', 0.80, 50), isNull, reason: 'paused: wait');
     expect(progressAlertDue('cancelled', 0.30, 50), isTrue);
     expect(progressAlertDue('complete', 1.0, 90), isFalse);
+    expect(progressAlertDue('standby', 0.4, 90), isTrue, reason: 'a firmware restart ends it too');
   });
 
   test('presets from the material guide start with off and are sorted', () {

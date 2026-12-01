@@ -263,6 +263,7 @@ Future<void> showWhatsNewIfUpdated(BuildContext context, {required bool freshIns
 }
 
 /// Every release's notes, newest first (Settings → About).
+// Each visit starts with an empty search (the query resets on close).
 void showAllNotes(BuildContext context) => Navigator.push(
       context,
       MaterialPageRoute(
@@ -271,7 +272,7 @@ void showAllNotes(BuildContext context) => Navigator.push(
           body: StatefulBuilder(builder: (context, set) => _notesBody(context, set)),
         ),
       ),
-    );
+    ).whenComplete(() => _notesQuery = '');
 
 String _notesQuery = '';
 

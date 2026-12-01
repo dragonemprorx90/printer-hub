@@ -834,7 +834,7 @@ class _JobTile extends StatelessWidget {
           ),
           if (!jobOk(job) && job.status != 'in_progress')
             TextButton.icon(
-              onPressed: () => HelpPage.open(ctx, client: client),
+              onPressed: () => HelpPage.open(ctx, tab: HelpTab.problems, client: client),
               icon: const Icon(Icons.help_outline_rounded, size: 18),
               label: const Text('What went wrong?'),
             ),

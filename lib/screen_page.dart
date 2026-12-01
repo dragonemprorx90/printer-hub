@@ -60,11 +60,11 @@ class _ScreenPageState extends State<ScreenPage> with WidgetsBindingObserver {
   Future<void> _loop() async {
     while (_alive) {
       // Refresh speed: Fast / Normal / Saver (relay is always gentler).
-      final gap = Duration(milliseconds: (widget.client.viaRelay ? 400 : 150) * switch (settings.text('screenRate')) {
-            'fast' => 1,
+      final gap = Duration(milliseconds: ((widget.client.viaRelay ? 400 : 150) * switch (settings.text('screenRate')) {
+            'fast' => 0.5,
             'saver' => 6,
-            _ => 2,
-          });
+            _ => 1, // the speed it always had
+          }).round());
       if (_paused || _background) {
         await Future.delayed(const Duration(milliseconds: 300));
         continue;

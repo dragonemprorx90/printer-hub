@@ -119,7 +119,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       subtitle: const Text('Search the help instead'),
                       onTap: () {
                         Navigator.pop(ctx);
-                        HelpPage.open(context, query: q);
+                        HelpPage.open(context, tab: HelpTab.problems, query: q);
                       },
                     ),
                 ]),
@@ -176,9 +176,13 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           validator: (v) => rangeError(v ?? '', min: min, max: max, optional: optional),
           onChanged: (v) {
-            if (optional && v.trim().isEmpty) return settings.remove(key);
+            if (optional && v.trim().isEmpty) {
+              settings.remove(key);
+              return _refresh();
+            }
             if (rangeError(v, min: min, max: max) != null) return;
             settings.setNumber(key, double.parse(v.trim().replaceAll(',', '.')));
+            _refresh(); // shows the "back to default" button
           },
         ),
       );
@@ -319,7 +323,7 @@ class _SettingsPageState extends State<SettingsPage> {
       // Say what's in it before replacing anything.
       final printers = (m['printers'] is List) ? (m['printers'] as List).length : 0;
       if (!await confirm(context, 'Restore this backup?',
-              message: 'It has $printers printer${printers == 1 ? '' : 's'} and ${m.length} settings. '
+              message: 'It has $printers printer${printers == 1 ? '' : 's'} and ${m.length - 1} settings. '
                   'It replaces your printers and settings.',
               action: 'Restore', danger: true) ||
           !mounted) {
