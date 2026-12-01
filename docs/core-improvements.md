@@ -2,7 +2,7 @@
 
 What changed in Printer Hub's core screens in this round: the printer page, Control, Files, History, the console, Settings, notifications, the home screen and printer list, the Wall, the camera, the U1 panels and printer screen, updates, and the shared widgets. Everything is on branch `core-2000`. Nothing here moves or heats a printer by itself: every action still needs your tap, and actions that move, heat or stop a printer ask first as before (more of them now ask during a print).
 
-**2295 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 277 code features (items 2019–2295).** The bugs found and fixed are listed in the audit below; they aren't counted.
+**2303 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 285 code features (items 2019–2303).** The bugs found and fixed are listed in the audit below; they aren't counted.
 
 ## How this list counts
 
@@ -2589,6 +2589,14 @@ The round stopped short of the planned two halves of about 250. The ideas left f
 2293. [tool] Control: Restart Klipper and Firmware restart say they're restarting
 2294. [tool] Console: the title and the saved file name say which printer (and the time)
 2295. [tool] Console: Show everything also turns off Mine; the error count leaves out cleared lines; copied lines keep the "> " on what you typed
+2296. [tool] Printer screen: says when a touch didn't reach the printer (and to update the home bridge if that's why)
+2297. [tool] Printer screen: a View only badge on the picture, and screenshots named with the time
+2298. [tool] Timelapses: a failed read shows Retry (with a spinner while retrying) instead of hiding the panel; no timelapse plugin still hides it
+2299. [tool] Colour pickers for lanes and spools: screen readers hear each colour's name and which is chosen
+2300. [tool] Alert rules: Days and hours… in each rule's menu (it was a long-press only); the on/off switch is labelled
+2301. [tool] Console: a double tap on a quick command sends it once
+2302. [tool] Console: Explain is a full-size button; screen readers can copy a line
+2303. [tool] Control: pressure advance ± takes one step at a time, so a quick second tap isn't lost
 Bug fixed along the way (not counted): a refused websocket handshake no longer raises an uncaught error; its reason shows as the link error
 Bug fixed in the audit (not counted): upload progress and Cancel over the home bridge were not real; there it now shows "Uploading · Stop after this file" and stops the rest of a batch
 Bug fixed in the audit (not counted): tapping Retry now twice could open a second, leaked websocket

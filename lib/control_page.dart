@@ -452,17 +452,14 @@ class _ControlTabState extends State<ControlTab> {
         const SizedBox(height: 10),
         Wrap(spacing: 8, runSpacing: 8, children: [
           OutlinedButton(
-            onPressed: s.online && pa > 0
-                ? () => run(context,
-                    () => c.setPressureAdvance((pa - 0.005).clamp(0, 1)))
-                : null,
+            // One step at a time: a second tap before the printer reports
+            // back would send the same value again.
+            onPressed: s.online && pa > 0 && !_paBusy ? () => _stepPa(() => c.setPressureAdvance((pa - 0.005).clamp(0, 1))) : null,
             child: const Text('− 0.005'),
           ),
           OutlinedButton(
             // Real values sit well under 1; past that is a typo, not a tune.
-            onPressed: s.online && pa + 0.005 <= 1
-                ? () => run(context, () => c.setPressureAdvance(pa + 0.005))
-                : null,
+            onPressed: s.online && pa + 0.005 <= 1 && !_paBusy ? () => _stepPa(() => c.setPressureAdvance(pa + 0.005)) : null,
             child: const Text('+ 0.005'),
           ),
           TextButton(
@@ -669,6 +666,16 @@ class _ControlTabState extends State<ControlTab> {
     } else {
       _runMacro(m, busy, withParams: choice == 'params');
     }
+  }
+
+  bool _paBusy = false;
+
+  Future<void> _stepPa(Future<void> Function() set) async {
+    setState(() => _paBusy = true);
+    await run(context, set);
+    // Until the next status shows the new value.
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    if (mounted) setState(() => _paBusy = false);
   }
 
   /// Whether a print is running, read when a macro is tapped (the panel

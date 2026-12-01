@@ -1871,7 +1871,9 @@ class MoonrakerClient {
   Future<List<(String, int, DateTime)>> timelapses() async {
     final r = await _http.get(_uri(['server', 'files', 'list'], {'root': 'timelapse'}),
         headers: authHeaders);
-    if (r.statusCode >= 300) return const [];
+    // No timelapse plugin: Moonraker doesn't know the root. Anything else is a real error.
+    if (r.statusCode == 400 || r.statusCode == 404) return const [];
+    _check(r);
     final out = [
       for (final f in (jsonDecode(r.body)['result'] as List?) ?? const [])
         if ('${f['path']}'.endsWith('.mp4'))
@@ -1920,8 +1922,12 @@ class MoonrakerClient {
   }
 
   Future<void> screenTouch(String action, int x, int y) async {
-    await _http.post(_screen('touch', {'a': action, 'x': '$x', 'y': '$y'}),
-        headers: authHeaders);
+    final r = await _http.post(_screen('touch', {'a': action, 'x': '$x', 'y': '$y'}), headers: authHeaders);
+    if (r.statusCode >= 300) {
+      throw MoonrakerError(viaRelay && r.statusCode == 404
+          ? 'Update the home bridge to touch the screen from away.'
+          : 'The printer didn\'t take the touch (HTTP ${r.statusCode})');
+    }
   }
 
   /// Camera stream URLs registered in Moonraker (standard Klipper setups).

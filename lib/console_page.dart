@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 
 import 'core_errors.dart';
@@ -275,6 +276,8 @@ class _ConsoleTabState extends State<ConsoleTab> {
   }
 
   bool get _busy => const {'printing', 'paused'}.contains(widget.client.status.state);
+
+  final _chipBusy = <String>{}; // quick commands still being sent
 
   Future<void> _send([String? preset]) async {
     final text = (preset ?? _ctl.text).trim();
@@ -553,7 +556,17 @@ class _ConsoleTabState extends State<ConsoleTab> {
                             child: ActionChip(
                               label: Text(q, style: mono),
                               tooltip: lookupGcode(q)?.summary ?? 'Send $q',
-                              onPressed: () => _send(q),
+                              // A double tap sends it once (G28 twice would home twice).
+                              onPressed: _chipBusy.contains(q)
+                                  ? null
+                                  : () async {
+                                      setState(() => _chipBusy.add(q));
+                                      try {
+                                        await _send(q);
+                                      } finally {
+                                        if (mounted) setState(() => _chipBusy.remove(q));
+                                      }
+                                    },
                             ),
                           ),
                         ActionChip(
@@ -697,11 +710,15 @@ class _Line extends StatelessWidget {
       ConsoleKind.response => info ? C.muted : C.text,
     };
     final hint = line.kind == ConsoleKind.error ? explainError(line.text) : null;
-    return GestureDetector(
-      onLongPress: () {
-        Clipboard.setData(ClipboardData(text: line.text));
-        toast(context, 'Line copied');
-      },
+    void copy() {
+      Clipboard.setData(ClipboardData(text: line.text));
+      toast(context, 'Line copied');
+    }
+    // Screen readers: the long-press as a named action.
+    return Semantics(
+      customSemanticsActions: {const CustomSemanticsAction(label: 'Copy line'): copy},
+      child: GestureDetector(
+      onLongPress: copy,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 2),
         child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -716,15 +733,14 @@ class _Line extends StatelessWidget {
                     mono.copyWith(color: color, fontSize: settings.number('console.size', 13), backgroundColor: C.warn.withValues(alpha: 0.35)))),
           ),
           if (hint != null)
-            SizedBox(
-              height: 24,
-              child: TextButton(
-                style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8), minimumSize: Size.zero),
-                onPressed: () => showKlipperHint(context, hint, line.text),
-                child: const Text('Explain'),
-              ),
+            // A full-size target (48 px), only on the error lines that have it.
+            TextButton(
+              style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8), minimumSize: const Size(48, 48)),
+              onPressed: () => showKlipperHint(context, hint, line.text),
+              child: const Text('Explain'),
             ),
         ]),
+      ),
       ),
     );
   }

@@ -187,7 +187,12 @@ Future<void> editLane(BuildContext context, MoonrakerClient client, CfsSlot slot
               const SizedBox(height: 8),
               Wrap(spacing: 8, runSpacing: 8, children: [
                 for (final c in _colors)
-                  InkWell(
+                  // Screen readers hear the colour's name and which is chosen.
+                  Semantics(
+                    button: true,
+                    selected: c == color,
+                    label: colorName(0xFF000000 | c),
+                    child: InkWell(
                     onTap: () => set(() => color = c),
                     customBorder: const CircleBorder(),
                     child: Container(
@@ -200,6 +205,7 @@ Future<void> editLane(BuildContext context, MoonrakerClient client, CfsSlot slot
                             color: c == color ? C.accent : C.border, width: c == color ? 3 : 1),
                       ),
                     ),
+                  ),
                   ),
               ]),
             ]),
@@ -268,7 +274,7 @@ class TimelapsePanel extends StatefulWidget {
 class _TimelapsePanelState extends State<TimelapsePanel> {
   bool _all = false; // more than 20: show every one
   late var _list =
-      widget.client.timelapses().catchError((_) => <(String, int, DateTime)>[]);
+      widget.client.timelapses();
 
   Future<void> _delete(String path) async {
     if (!await confirm(context, 'Delete this timelapse?',
@@ -278,7 +284,7 @@ class _TimelapsePanelState extends State<TimelapsePanel> {
     }
     await run(context, () => widget.client.deleteTimelapse(path), done: 'Deleted');
     if (!mounted) return; // left the page meanwhile
-    setState(() => _list = widget.client.timelapses().catchError((_) => <(String, int, DateTime)>[]));
+    setState(() => _list = widget.client.timelapses());
   }
   final _busy = <String>{};
 
@@ -295,10 +301,28 @@ class _TimelapsePanelState extends State<TimelapsePanel> {
     }
   }
 
+  bool _failed = false; // the last read failed (for the spinner while retrying)
+
   @override
   Widget build(BuildContext context) => FutureBuilder<List<(String, int, DateTime)>>(
         future: _list,
         builder: (context, snap) {
+          // Retrying after an error: keep the panel, with a spinner.
+          if (snap.connectionState == ConnectionState.waiting && _failed) {
+            return const Panel(title: 'Timelapses', icon: Icons.movie_outlined, child: LinearProgressIndicator());
+          }
+          _failed = snap.hasError;
+          // Couldn't read them (the printer is up): say so instead of hiding the panel.
+          if (snap.hasError && widget.client.status.online) {
+            return Panel(
+              title: 'Timelapses',
+              icon: Icons.movie_outlined,
+              child: Row(children: [
+                Expanded(child: Text('Couldn\'t read the timelapses: ${cleanError('${snap.error}')}', style: TextStyle(color: C.muted))),
+                TextButton(onPressed: () => setState(() => _list = widget.client.timelapses()), child: const Text('Retry')),
+              ]),
+            );
+          }
           final vids = snap.data ?? const [];
           if (vids.isEmpty) return const SizedBox.shrink();
           return Panel(
@@ -326,7 +350,7 @@ class _TimelapsePanelState extends State<TimelapsePanel> {
                           await widget.client.deleteTimelapse(v.$1);
                         }
                       }, done: 'Deleted ${old.length}');
-                      if (mounted) setState(() => _list = widget.client.timelapses().catchError((_) => <(String, int, DateTime)>[]));
+                      if (mounted) setState(() => _list = widget.client.timelapses());
                     },
                     child: const Text('Delete older than 30 days'),
                   ),
@@ -496,7 +520,12 @@ class _SpoolmanPanelState extends State<SpoolmanPanel> {
               const SizedBox(height: 12),
               Wrap(spacing: 8, runSpacing: 8, children: [
                 for (final c in _colors)
-                  InkWell(
+                  // Screen readers hear the colour's name and which is chosen.
+                  Semantics(
+                    button: true,
+                    selected: c == color,
+                    label: colorName(0xFF000000 | c),
+                    child: InkWell(
                     onTap: () => set(() => color = c),
                     customBorder: const CircleBorder(),
                     child: Container(
@@ -508,6 +537,7 @@ class _SpoolmanPanelState extends State<SpoolmanPanel> {
                         border: Border.all(color: c == color ? C.accent : C.border, width: c == color ? 3 : 1),
                       ),
                     ),
+                  ),
                   ),
               ]),
               const SizedBox(height: 12),
@@ -1509,7 +1539,11 @@ class _RulesPanelState extends State<RulesPanel> {
               for (final (i, r) in rules.indexed)
                 ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: Switch(value: r['off'] != true, onChanged: (on) => _toggle(rules, i, on)),
+                  // Screen readers: which rule this switch turns on or off.
+                  leading: Semantics(
+                    label: 'Rule on or off', // the rule itself is read from the row
+                    child: Switch(value: r['off'] != true, onChanged: (on) => _toggle(rules, i, on)),
+                  ),
                   title: Text(ruleText(r, _triggers)),
                   subtitle: FutureBuilder<Map>(
                     future: _ran,
@@ -1568,6 +1602,8 @@ class _RulesPanelState extends State<RulesPanel> {
                         onSelected: (v) async {
                           if (v == 'edit') {
                             _editGcode(rules, i);
+                          } else if (v == 'days') {
+                            _window(rules, i);
                           } else if (v == 'dup') {
                             await run(context, () => _saveOn(rules, [...rules, Map<String, dynamic>.from(r)..remove('off')]),
                                 done: 'Rule duplicated');
@@ -1580,6 +1616,8 @@ class _RulesPanelState extends State<RulesPanel> {
                         },
                         itemBuilder: (_) => [
                           if (!'${r['do'] ?? ''}'.startsWith('@')) const PopupMenuItem(value: 'edit', child: Text('Edit the G-code')),
+                          // (Also a long-press on the rule; phones need it here.)
+                          const PopupMenuItem(value: 'days', child: Text('Days and hours…')),
                           const PopupMenuItem(value: 'dup', child: Text('Duplicate')),
                           const PopupMenuItem(value: 'copy', child: Text('Copy to all printers')),
                           const PopupMenuItem(value: 'remove', child: Text('Remove')),

@@ -58,6 +58,7 @@ class _ScreenPageState extends State<ScreenPage> with WidgetsBindingObserver {
   String? _error;
   bool _alive = true, _paused = false, _viewOnly = false;
   DateTime _lastMove = DateTime(0);
+  DateTime _touchErrorAt = DateTime(0);
   Offset _last = Offset.zero;
 
   @override
@@ -153,7 +154,14 @@ class _ScreenPageState extends State<ScreenPage> with WidgetsBindingObserver {
     if (a == 'up' && !(_wake?.isCompleted ?? true)) _wake!.complete();
     final x = (p.dx / box.width * _size.$1).round().clamp(0, _size.$1 - 1);
     final y = (p.dy / box.height * _size.$2).round().clamp(0, _size.$2 - 1);
-    widget.client.screenTouch(a, x, y).catchError((_) {});
+    widget.client.screenTouch(a, x, y).catchError((Object e) {
+      // Say so (once a few seconds, not for every move of a drag).
+      final now = DateTime.now();
+      if (mounted && now.difference(_touchErrorAt).inSeconds >= 5) {
+        _touchErrorAt = now;
+        toast(context, 'Touch didn\'t reach the printer: ${cleanError('$e')}', error: true);
+      }
+    });
   }
 
   @override
@@ -197,7 +205,7 @@ class _ScreenPageState extends State<ScreenPage> with WidgetsBindingObserver {
               : () async {
                   try {
                     final saved = await FilePicker.saveFile(
-                        fileName: 'printer-screen-${fmtDate(DateTime.now())}.png', bytes: _frame!);
+                        fileName: 'printer-screen-${fmtDate(DateTime.now())}-${DateTime.now().toIso8601String().substring(11, 19).replaceAll(':', '')}.png', bytes: _frame!);
                     if (saved != null && context.mounted) toast(context, 'Screenshot saved');
                   } catch (e) {
                     if (context.mounted) toast(context, 'Could not save: $e', error: true);
@@ -239,6 +247,17 @@ class _ScreenPageState extends State<ScreenPage> with WidgetsBindingObserver {
                       ),
                       // Once a picture has arrived, a later error would otherwise
                       // leave an old picture looking live.
+                      // Taps do nothing in View only: say so on the picture.
+                      if (_viewOnly)
+                        Positioned(
+                          right: 8,
+                          top: 8,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(R.sm)),
+                            child: Text('View only', style: T.caption.copyWith(color: Colors.white)),
+                          ),
+                        ),
                       if (stale)
                         Positioned(
                           left: 8,
