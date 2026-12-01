@@ -2,7 +2,7 @@
 
 What changed in Printer Hub's core screens in this round: the printer page, Control, Files, History, the console, Settings, notifications, the home screen and printer list, the Wall, the camera, the U1 panels and printer screen, updates, and the shared widgets. Everything is on branch `core-2000`. Nothing here moves or heats a printer by itself: every action still needs your tap, and actions that move, heat or stop a printer ask first as before (more of them now ask during a print).
 
-**2185 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 167 code features (items 2019–2185).** The bugs found and fixed are listed in the audit below; they aren't counted.
+**2196 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 178 code features (items 2019–2196).** The bugs found and fixed are listed in the audit below; they aren't counted.
 
 ## How this list counts
 
@@ -2479,6 +2479,17 @@ The round stopped short of the planned two halves of about 250. The ideas left f
 2183. [tool] Home, first run: "Import its printers" from another device's code, next to Find printers
 2184. [tool] Search files on every printer: says which printers couldn't be searched instead of "No file"
 2185. [tool] Home cards and Wall tiles: a globe icon when the printer is connected from away through the home bridge
+2186. [tool] Alerts (Android): problems, finished prints and progress use separate notification channels, so each can have its own sound
+2187. [tool] Overview: "Flow now" uses your filament diameter setting instead of assuming 1.75 mm
+2188. [tool] Camera: uses the rotation, mirroring and aspect ratio set for the camera in the printer's web UI, until you adjust it in the app
+2189. [tool] Camera: Reset returns to the printer's own camera settings
+2190. [tool] Camera: a rotated (90°) camera keeps its proportions
+2191. [tool] Add printer: Test shows its result in the dialog with a progress bar, instead of a toast behind it
+2192. [tool] Add printer: Test fills an empty Name from the printer's host name
+2193. [tool] Add printer: the address field says host names work too ("IP address or name")
+2194. [tool] Add printer: API key, camera, connection and slicer are under "More options" (open when editing a printer that uses them)
+2195. [tool] Printer health: Moonraker's news (breaking changes, security notices) that aren't dismissed
+2196. [tool] Printer health: MCU load, with a warning when it's over 80%
 Bug fixed along the way (not counted): a refused websocket handshake no longer raises an uncaught error; its reason shows as the link error
 Bug fixed in the audit (not counted): upload progress and Cancel over the home bridge were not real; there it now shows "Uploading · Stop after this file" and stops the rest of a batch
 Bug fixed in the audit (not counted): tapping Retry now twice could open a second, leaked websocket
@@ -2493,3 +2504,7 @@ Bug fixed in the audit (not counted): a file-change notice during close could th
 Bug fixed in the audit (not counted): saving printer.cfg reloaded the Files list for nothing
 Bug fixed in the audit (not counted): Files kept listening to the old printer link after the printer was edited
 Bug fixed in the audit (not counted): last-seen saving rebuilt every settings listener once a minute per printer
+Bug fixed in the audit (not counted): Rotate and Mirror ignored the printer's camera defaults (the first tap jumped or did nothing)
+Bug fixed in the audit (not counted): camera defaults could apply to a typed or Creality camera on the same host
+Bug fixed in the audit (not counted): a Test result stayed on screen after the address was changed
+Bug fixed in the audit (not counted): the MCU load query could add up to 10 seconds to Printer health

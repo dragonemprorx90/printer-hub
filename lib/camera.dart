@@ -64,6 +64,7 @@ final _detectedAt = <String, DateTime>{};
 void forgetCamera(String host) {
   _detected.remove(host);
   _detectedAt.remove(host);
+  cameraDefaults.remove(host);
 }
 
 /// The camera to use for [client]: [typed] if set, else Creality's WebRTC
@@ -78,16 +79,24 @@ Future<String?> detectCamera(MoonrakerClient client, String? typed) async {
   }
   final creality = 'http://$host:8000/call/webrtc_local';
   // Both probes at once; Creality wins when it answers.
-  final cams = client.webcams().then<List<String>?>((v) => v).catchError((_) => null);
+  final cams = client.webcamList().then<List<WebcamInfo>?>((v) => v).catchError((_) => null);
   try {
     final r = await http.get(Uri.parse(creality)).timeout(const Duration(seconds: 3));
-    if (r.statusCode == 200) return _detected[host] = creality;
+    if (r.statusCode == 200) {
+      cameraDefaults.remove(host);
+      return _detected[host] = creality;
+    }
   } catch (_) {}
   final list = await cams;
   if (list == null) return null; // Moonraker unreachable: don't cache
   _detectedAt[host] = DateTime.now();
-  return _detected[host] = list.isEmpty ? null : list.first;
+  list.isEmpty ? cameraDefaults.remove(host) : cameraDefaults[host] = list.first;
+  return _detected[host] = list.isEmpty ? null : list.first.url;
 }
+
+/// How Moonraker's web UI shows each host's camera (flip, rotation, aspect),
+/// used until the picture is adjusted in the app.
+final cameraDefaults = <String, WebcamInfo>{};
 
 /// One WebRTC connection per camera, shared by every view of it and by the
 /// Orca panel's snapshot, and kept [linger] after the last user leaves.
@@ -351,6 +360,7 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
       final url = await detectCamera(widget.client, widget.cameraUrl);
       // Left the page (or restarted) during the probe: start nothing.
       if (!_live(gen)) return;
+      _url = url;
       if (url == null) return _set(_Mode.none);
       if (url.contains('webrtc')) {
         await _startWebRtc(url, gen);
@@ -646,10 +656,11 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
         retry: true,
       ),
     };
-    final turns = settings.number(_turnsKey, 0).toInt(), flip = settings.flag(_flipKey, false);
+    final dflt = _defaults;
+    final turns = _turns, flip = _flip;
     final bright = settings.number(_brightKey, 0), contrast = settings.number(_contrastKey, 1);
     final guide = settings.text(_guideKey, '');
-    Widget video = Transform.flip(flipX: flip, child: child);
+    Widget video = Transform.flip(flipX: flip, flipY: dflt?.flipY ?? false, child: child);
     if (bright != 0 || contrast != 1) {
       // Display only: the picture saved or sent in alerts is unchanged.
       final o = 128 * (1 - contrast) + bright * 255;
@@ -666,7 +677,8 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
     return ClipRRect(
       borderRadius: BorderRadius.circular(R.lg),
       child: AspectRatio(
-        aspectRatio: 16 / 9,
+        // Turned a quarter: the box is the other way round.
+        aspectRatio: switch (dflt?.aspect ?? 16 / 9) { final a => turns.isOdd ? 1 / a : a },
         child: ColoredBox(
           color: Colors.black,
           child: Stack(fit: StackFit.expand, children: [
@@ -684,6 +696,18 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
       ),
     );
   }
+
+  /// The camera URL in use (null over the relay or before the probe).
+  String? _url;
+
+  /// Moonraker's flip/rotation/aspect, only for the very camera it describes
+  /// (not a typed URL or a Creality camera on the same host).
+  WebcamInfo? get _defaults => switch (cameraDefaults[widget.client.host]) {
+        final d? when d.url == _url => d,
+        _ => null,
+      };
+  int get _turns => settings.number(_turnsKey, (_defaults?.quarterTurns ?? 0).toDouble()).toInt();
+  bool get _flip => settings.flag(_flipKey, _defaults?.flipX ?? false);
 
   String get _turnsKey => 'cam.turns.${widget.client.host}';
   String get _flipKey => 'cam.flip.${widget.client.host}';
@@ -726,9 +750,9 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
     );
     if (pick == null) return;
     setState(() {
-      if (pick == 'rotate') settings.setNumber(_turnsKey, ((settings.number(_turnsKey, 0) + 1) % 4));
-      if (pick == 'rotateLeft') settings.setNumber(_turnsKey, ((settings.number(_turnsKey, 0) + 3) % 4));
-      if (pick == 'flip') settings.setFlag(_flipKey, !settings.flag(_flipKey, false));
+      if (pick == 'rotate') settings.setNumber(_turnsKey, ((_turns + 1) % 4).toDouble());
+      if (pick == 'rotateLeft') settings.setNumber(_turnsKey, ((_turns + 3) % 4).toDouble());
+      if (pick == 'flip') settings.setFlag(_flipKey, !_flip);
       if (pick == 'brighter') settings.setNumber(_brightKey, (settings.number(_brightKey, 0) + 0.1).clamp(-0.5, 0.5));
       if (pick == 'darker') settings.setNumber(_brightKey, (settings.number(_brightKey, 0) - 0.1).clamp(-0.5, 0.5));
       if (pick == 'contrast') {
@@ -743,8 +767,9 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
       if (pick == 'fps') settings.setFlag(_fpsKey, !settings.flag(_fpsKey, false));
       if (pick == 'light') settings.setFlag(_lightKey, !settings.flag(_lightKey, false));
       if (pick == 'reset') {
-        settings.setNumber(_turnsKey, 0);
-        settings.setFlag(_flipKey, false);
+        // Back to how the printer's web UI shows it.
+        settings.setNumber(_turnsKey, (_defaults?.quarterTurns ?? 0).toDouble());
+        settings.setFlag(_flipKey, _defaults?.flipX ?? false);
         settings.setNumber(_brightKey, 0);
         settings.setNumber(_contrastKey, 1);
         settings.setText(_guideKey, '');

@@ -423,10 +423,14 @@ class PrinterStatus {
   /// Toolhead speed (mm/s) and volumetric flow (mm³/s, 1.75 mm filament)
   /// right now; null without motion_report (or away from home).
   double? get liveSpeed => (_f('motion_report', 'live_velocity') as num?)?.toDouble();
-  double? get liveFlow {
+  /// Live volumetric flow (mm³/s) for filament of [diameter] mm.
+  double? flowFor(double diameter) {
     final e = (_f('motion_report', 'live_extruder_velocity') as num?)?.toDouble();
-    return e == null ? null : e * 2.405; // π × 0.875²
+    return e == null ? null : e * math.pi * diameter * diameter / 4;
   }
+
+  /// [flowFor] 1.75 mm filament.
+  double? get liveFlow => flowFor(1.75);
 
   /// Print volume (x, y, z in mm) from Klipper's axis limits, or null.
   List<double>? get buildVolume {
@@ -1707,8 +1711,22 @@ class MoonrakerClient {
       for (final (sec, opt, msg) in cs.warnings) {
         problems.add('Config${sec.isEmpty ? '' : ' [$sec]'}${opt.isEmpty ? '' : ' $opt'}: $msg');
       }
+      // MCU load as Mainsail shows it: average task time plus spread, of the 2.5 ms budget.
+      final st = await _call('printer.objects.query', {
+        'objects': {'mcu': ['last_stats']}
+      }, const Duration(seconds: 4));
+      if (mcuLoad(st?['status']?['mcu']?['last_stats']) case final load?) {
+        rows.add(('MCU load', '${(load * 100).round()}%'));
+        if (load > 0.8) problems.add('The MCU is busy (${(load * 100).round()}% load): lower speeds or microsteps if you see "Timer too close"');
+      }
     } catch (_) {
       // Not connected over the websocket: the rest of the panel still shows.
+    }
+    // Moonraker's own news (breaking changes, security notices), not dismissed.
+    if (await get(['server', 'announcements', 'list']) case {'entries': final List entries}) {
+      for (final e in entries) {
+        if (e is Map && e['dismissed'] != true) problems.add('Moonraker news: ${e['title'] ?? ''}');
+      }
     }
     if (info != null) {
       rows.add(('Moonraker', '${info['moonraker_version'] ?? '?'}'));
@@ -1862,7 +1880,10 @@ class MoonrakerClient {
   }
 
   /// Camera stream URLs registered in Moonraker (standard Klipper setups).
-  Future<List<String>> webcams() async {
+  Future<List<String>> webcams() async => [for (final w in await webcamList()) w.url];
+
+  /// Moonraker's cameras with how its web UI shows them.
+  Future<List<WebcamInfo>> webcamList() async {
     final r = await _http.get(_uri(['server', 'webcams', 'list']),
         headers: authHeaders);
     if (r.statusCode >= 300) return const [];
@@ -1870,9 +1891,14 @@ class MoonrakerClient {
     return [
       for (final w in cams)
         if (w['enabled'] != false && '${w['stream_url'] ?? ''}'.isNotEmpty)
-          '${w['stream_url']}'.startsWith('http')
-              ? '${w['stream_url']}'
-              : 'http://$host${w['stream_url']}',
+          WebcamInfo(
+            '${w['name'] ?? ''}',
+            '${w['stream_url']}'.startsWith('http') ? '${w['stream_url']}' : 'http://$host${w['stream_url']}',
+            flipX: w['flip_horizontal'] == true,
+            flipY: w['flip_vertical'] == true,
+            quarterTurns: (((w['rotation'] as num?) ?? 0) / 90).round() % 4,
+            aspect: WebcamInfo.parseAspect('${w['aspect_ratio'] ?? ''}'),
+          ),
     ];
   }
 
@@ -2275,6 +2301,29 @@ Map<String, dynamic> gcodeMeta(String text) {
 }
 
 /// Stops an [MoonrakerClient.upload] part-way.
+/// The MCU's load from Klipper's mcu last_stats, 0–1+ (Mainsail's formula).
+double? mcuLoad(Object? stats) {
+  if (stats is! Map || stats['mcu_task_avg'] is! num || stats['mcu_task_stddev'] is! num) return null;
+  return ((stats['mcu_task_avg'] as num) + 3 * (stats['mcu_task_stddev'] as num)) / 0.0025;
+}
+
+/// A camera from Moonraker's list and its display settings.
+class WebcamInfo {
+  final String name, url;
+  final bool flipX, flipY;
+  final int quarterTurns;
+  final double? aspect; // width / height, null when not set
+  const WebcamInfo(this.name, this.url, {this.flipX = false, this.flipY = false, this.quarterTurns = 0, this.aspect});
+
+  /// "4:3" -> 1.33; anything else -> null.
+  static double? parseAspect(String s) {
+    final m = RegExp(r'^\s*(\d+(?:\.\d+)?)\s*[:/x]\s*(\d+(?:\.\d+)?)\s*$').firstMatch(s);
+    if (m == null) return null;
+    final w = double.parse(m[1]!), h = double.parse(m[2]!);
+    return w > 0 && h > 0 ? w / h : null;
+  }
+}
+
 /// A short name for a Klipper state when Moonraker answers but Klipper isn't ready.
 String klippyLabel(String state) => switch (state) {
       'shutdown' => 'Klipper shut down',

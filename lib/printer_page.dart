@@ -856,8 +856,8 @@ class _JobPanel extends StatelessWidget {
                   StatTile(label: 'Part fan', value: '${(f.value * 100).round()}%'),
                 if (active && s.liveSpeed != null)
                   StatTile(label: 'Speed now', value: '${s.liveSpeed!.round()} mm/s'),
-                if (active && (s.liveFlow ?? 0) > 0.1)
-                  StatTile(label: 'Flow now', value: '${s.liveFlow!.toStringAsFixed(1)} mm³/s'),
+                if (s.flowFor(settings.number('filamentDiameter', 1.75)) case final flow? when active && flow > 0.1)
+                  StatTile(label: 'Flow now', value: '${flow.toStringAsFixed(1)} mm³/s'),
                 if (active && s.position.length > 2)
                   StatTile(label: 'Height', value: '${s.position[2].toStringAsFixed(2)} mm'),
                 if (active && (s.currentLayer ?? 0) > 1)

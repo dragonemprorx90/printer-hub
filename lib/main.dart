@@ -1446,10 +1446,33 @@ class _PrinterDialogState extends State<PrinterDialog> {
       port: int.tryParse(_port.text.trim()) ?? 7125,
       apiKey: _key.text.trim().isEmpty ? null : _key.text.trim());
 
+  /// API key, camera, connection and slicer: hidden until needed.
+  late bool _more = _key.text.isNotEmpty || _cam.text.isNotEmpty || _slicer.text.isNotEmpty || _connection != Connection.auto;
+
+  /// The last Test result, shown in the dialog (a toast hides behind it on phones).
+  (bool, String)? _tested;
+  bool _testing = false;
+
+  void _report(bool ok, String msg) {
+    if (mounted) setState(() => _tested = (ok, msg));
+  }
+
   /// Asks Moonraker who it is, so a typo shows before you save.
   Future<void> _test() async {
+    setState(() {
+      _testing = true;
+      _tested = null;
+    });
+    try {
+      await _testOnce();
+    } finally {
+      if (mounted) setState(() => _testing = false);
+    }
+  }
+
+  Future<void> _testOnce() async {
     final a = parseAddress(_host.text, _port.text);
-    if (a.error != null) return toast(context, a.error!, error: true);
+    if (a.error != null) return _report(false, a.error!);
     try {
       final r = await http
           .get(Uri.parse('http://${a.host}:${a.port}/server/info'),
@@ -1457,18 +1480,28 @@ class _PrinterDialogState extends State<PrinterDialog> {
           .timeout(const Duration(seconds: 5));
       if (!mounted) return;
       if (r.statusCode == 401 || r.statusCode == 403) {
-        return toast(context, 'Moonraker is there but wants an API key (or this device added to trusted_clients).', error: true);
+        return _report(false, 'Moonraker is there but wants an API key (or this device added to trusted_clients).');
       }
       if (r.body.trimLeft().startsWith('<')) {
-        return toast(context, 'That\'s a web page, not Moonraker. Moonraker is usually on port 7125 (4408 on some Creality printers).',
-            error: true);
+        return _report(false, 'That\'s a web page, not Moonraker. Moonraker is usually on port 7125 (4408 on some Creality printers).');
       }
       final Object? body = r.statusCode == 200 ? jsonDecode(r.body) : null;
       final info = body is Map && body['result'] is Map ? body['result'] as Map : null;
-      if (info == null) return toast(context, 'It answered, but not like Moonraker (HTTP ${r.statusCode})', error: true);
-      toast(context, 'Found Moonraker ${info['moonraker_version'] ?? ''} · Klipper ${info['klippy_state'] ?? '?'}');
+      if (info == null) return _report(false, 'It answered, but not like Moonraker (HTTP ${r.statusCode})');
+      _report(true, 'Found Moonraker ${info['moonraker_version'] ?? ''} · Klipper ${info['klippy_state'] ?? '?'}');
+      // No name typed yet: use the printer's own host name.
+      if (_name.text.trim().isEmpty) {
+        try {
+          final pi = await http
+              .get(Uri.parse('http://${a.host}:${a.port}/printer/info'),
+                  headers: {if (_key.text.trim().isNotEmpty) 'X-Api-Key': _key.text.trim()})
+              .timeout(const Duration(seconds: 5));
+          final hn = (jsonDecode(pi.body) as Map?)?['result']?['hostname'];
+          if (mounted && hn is String && hn.isNotEmpty && _name.text.trim().isEmpty) setState(() => _name.text = hn);
+        } catch (_) {}
+      }
     } catch (e) {
-      if (mounted) toast(context, 'No answer from ${a.host}:${a.port}: $e', error: true);
+      if (mounted) _report(false, 'No answer from ${a.host}:${a.port}: ${cleanError('$e')}');
     }
   }
 
@@ -1486,7 +1519,12 @@ class _PrinterDialogState extends State<PrinterDialog> {
               for (final c in cams) SimpleDialogOption(onPressed: () => Navigator.pop(ctx, c), child: Text(c)),
             ]),
           );
-    if (pick != null && mounted) setState(() => _cam.text = pick);
+    if (pick != null && mounted) {
+      setState(() {
+        _cam.text = pick;
+        _more = true; // show the field it filled
+      });
+    }
   }
 
   late final _name = TextEditingController(text: widget.initial?.name ?? '');
@@ -1546,16 +1584,8 @@ class _PrinterDialogState extends State<PrinterDialog> {
         child: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             _field(_name, 'Name', hint: 'K2 Plus'),
-            _field(_host, 'IP address', hint: '192.168.1.50'),
+            _field(_host, 'IP address or name', hint: '192.168.1.50 or k2.local'),
             _field(_port, 'Moonraker port', number: true),
-            _field(_key, 'API key (optional)',
-                obscure: !_showKey,
-                suffix: IconButton(
-                  tooltip: _showKey ? 'Hide the key' : 'Show the key',
-                  icon: Icon(_showKey ? Icons.visibility_off_outlined : Icons.visibility_outlined),
-                  onPressed: () => setState(() => _showKey = !_showKey),
-                )),
-            _field(_cam, 'Camera URL (optional)', hint: 'Leave empty to auto-detect'),
             _field(_relay, 'Remote access code (optional)',
                 hint: 'PHB1:… from your home bridge, for use away from home',
                 suffix: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -1576,6 +1606,15 @@ class _PrinterDialogState extends State<PrinterDialog> {
                       onPressed: _scanRelay,
                     ),
                 ])),
+            if (_more) ...[
+            _field(_key, 'API key (optional)',
+                obscure: !_showKey,
+                suffix: IconButton(
+                  tooltip: _showKey ? 'Hide the key' : 'Show the key',
+                  icon: Icon(_showKey ? Icons.visibility_off_outlined : Icons.visibility_outlined),
+                  onPressed: () => setState(() => _showKey = !_showKey),
+                )),
+            _field(_cam, 'Camera URL (optional)', hint: 'Leave empty to auto-detect'),
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 6),
               child: DropdownButtonFormField<Connection>(
@@ -1591,13 +1630,33 @@ class _PrinterDialogState extends State<PrinterDialog> {
             ),
             _field(_slicer, 'Slicer address (optional)',
                 hint: 'e.g. 100.85.247.10:7070, to slice without the relay'),
+            ] else
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () => setState(() => _more = true),
+                  icon: const Icon(Icons.expand_more_rounded, size: 18),
+                  label: const Text('More options: API key, camera, connection'),
+                ),
+              ),
             if (_error != null) Text(_error!, style: const TextStyle(color: C.danger)),
+            if (_testing)
+              const Padding(padding: EdgeInsets.only(top: 8), child: LinearProgressIndicator())
+            else if (_tested case (final ok, final msg))
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Icon(ok ? Icons.check_circle_rounded : Icons.error_outline_rounded, size: 18, color: ok ? C.ink(C.accent) : C.ink(C.danger)),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text(msg, style: T.small.copyWith(color: ok ? null : C.ink(C.danger)))),
+                ]),
+              ),
           ]),
         ),
       ),
       actions: [
         TextButton.icon(
-          onPressed: _test,
+          onPressed: _testing ? null : _test,
           icon: const Icon(Icons.network_check_rounded, size: 18),
           label: const Text('Test'),
         ),
@@ -1635,6 +1694,12 @@ class _PrinterDialogState extends State<PrinterDialog> {
           enableSuggestions: !obscure,
           keyboardType: number ? TextInputType.number : null,
           decoration: InputDecoration(labelText: label, hintText: hint, suffixIcon: suffix),
+          // A Test result is for the address it was run on.
+          onChanged: identical(c, _host) || identical(c, _port) || identical(c, _key)
+              ? (_) {
+                  if (_tested != null) setState(() => _tested = null);
+                }
+              : null,
         ),
       );
 }

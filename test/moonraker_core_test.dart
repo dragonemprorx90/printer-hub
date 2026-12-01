@@ -153,4 +153,35 @@ void main() {
     expect(s.otherTemps.first.$3, 50.0);
     expect(wasLine(s), startsWith('printing benchy.gcode at '));
   });
+
+  test('flow, MCU load, camera aspect and alert channels', () {
+    final s = PrinterStatus()..applyDelta({'motion_report': {'live_extruder_velocity': 2.0}});
+    expect(s.flowFor(1.75)!, closeTo(4.81, 0.01));
+    expect(s.flowFor(2.85)!, closeTo(12.76, 0.01));
+    expect(mcuLoad({'mcu_task_avg': 0.0005, 'mcu_task_stddev': 0.0005}), closeTo(0.8, 1e-9));
+    expect(mcuLoad({'mcu_awake': 0.1}), isNull);
+    expect(WebcamInfo.parseAspect('4:3'), closeTo(1.333, 0.001));
+    expect(WebcamInfo.parseAspect('16x9'), closeTo(1.778, 0.001));
+    expect(WebcamInfo.parseAspect('wide'), isNull);
+    expect(alertChannel(urgent: true).$1, 'problems');
+    expect(alertChannel(progress: true).$1, 'progress');
+    expect(alertChannel().$1, 'prints');
+  });
+
+  test('webcam list keeps flip, rotation and aspect', () async {
+    final (s, _) = await _server((_) => 200, (_) => jsonEncode({
+          'result': {
+            'webcams': [
+              {'name': 'cam', 'stream_url': '/webcam/?action=stream', 'flip_horizontal': true, 'flip_vertical': false, 'rotation': 180, 'aspect_ratio': '4:3'},
+              {'name': 'off', 'stream_url': '/x', 'enabled': false},
+            ]
+          }
+        }));
+    final c = MoonrakerClient(host: '127.0.0.1', port: s.port);
+    final cams = await c.webcamList();
+    expect(cams.single.url, 'http://127.0.0.1/webcam/?action=stream');
+    expect((cams.single.flipX, cams.single.quarterTurns), (true, 2));
+    expect(await c.webcams(), ['http://127.0.0.1/webcam/?action=stream']);
+    await s.close(force: true);
+  });
 }

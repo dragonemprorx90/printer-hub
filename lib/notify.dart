@@ -107,7 +107,15 @@ Future<void> initNotifications() async {
   _setBar('');
 }
 
-Future<void> notify(String title, String body, {String? printerKey, int? replace}) async {
+/// Android channel per kind of alert, so each can have its own sound in the
+/// system settings: (id, name, importance).
+(String, String, Importance) alertChannel({bool urgent = false, bool progress = false}) => urgent
+    ? ('problems', 'Print problems', Importance.max)
+    : progress
+        ? ('progress', 'Print progress', Importance.low)
+        : ('prints', 'Print alerts', Importance.high);
+
+Future<void> notify(String title, String body, {String? printerKey, int? replace, bool urgent = false}) async {
   if (!_ready) return;
   await _plugin.show(
     // [replace]: the same id updates one alert instead of stacking (progress).
@@ -120,8 +128,10 @@ Future<void> notify(String title, String body, {String? printerKey, int? replace
       // threadIdentifier groups each printer's alerts together in Notification Center.
       macOS: DarwinNotificationDetails(presentSound: !settings.flag('notifySilent', false), threadIdentifier: printerKey),
       iOS: DarwinNotificationDetails(presentSound: !settings.flag('notifySilent', false), threadIdentifier: printerKey),
-      android: const AndroidNotificationDetails('prints', 'Print alerts',
-          importance: Importance.high, priority: Priority.high),
+      android: switch (alertChannel(urgent: urgent, progress: replace != null)) {
+        (final id, final name, final imp) => AndroidNotificationDetails(id, name,
+            importance: imp, priority: imp == Importance.low ? Priority.low : Priority.high),
+      },
     ),
   );
 }
@@ -376,7 +386,7 @@ void _say(String key, String title, String body, {bool urgent = false, int? repl
   if (alertsMuted(key)) return;
   final from = settings.text('quietFrom'), to = settings.text('quietTo');
   if (!urgent && from.isNotEmpty && to.isNotEmpty && inWindow(DateTime.now(), from: from, to: to)) return;
-  notify(title, body, printerKey: key, replace: replace);
+  notify(title, body, printerKey: key, replace: replace, urgent: urgent);
 }
 
 /// Muted with "Mute alerts" on the printer page, until a time.
