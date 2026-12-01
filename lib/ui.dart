@@ -1283,7 +1283,10 @@ class _TextDialogState extends State<_TextDialog> {
 
 /// Every keyboard shortcut in the app, by screen (Help → Keyboard shortcuts,
 /// or ⌘/Ctrl / on the home or a printer's screen).
-List<(String, List<(String, String)>)> keyboardShortcuts({required bool mac}) {
+///
+/// [extra]: more shortcuts as (screen, keys, what) records, e.g. the slicer
+/// and tools screens' own; grouped by screen after the app's.
+List<(String, List<(String, String)>)> keyboardShortcuts({required bool mac, List<(String, String, String)> extra = const []}) {
   final m = mac ? '⌘' : 'Ctrl';
   return [
     ('Printers (home)', [
@@ -1324,11 +1327,16 @@ List<(String, List<(String, String)>)> keyboardShortcuts({required bool mac}) {
       ('← / →', 'Previous / next printer when cycling'),
       ('Space', 'Hold on this printer'),
     ]),
+    // Other screens' own, in the order they first appear.
+    for (final screen in {for (final e in extra) e.$1})
+      (screen, [for (final (w, k, what) in extra) if (w == screen) (k, what)]),
   ];
 }
 
-/// Shows [keyboardShortcuts] in a sheet.
-Future<void> showShortcuts(BuildContext context, {required bool mac}) => showModalBottomSheet<void>(
+/// Shows [keyboardShortcuts] in a sheet: one sheet for every shortcut in
+/// the app ([extra] adds other screens' own, see [keyboardShortcuts]).
+Future<void> showShortcuts(BuildContext context, {required bool mac, List<(String, String, String)> extra = const []}) =>
+    showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
@@ -1336,7 +1344,7 @@ Future<void> showShortcuts(BuildContext context, {required bool mac}) => showMod
         constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.85),
         child: ListView(shrinkWrap: true, padding: const EdgeInsets.fromLTRB(16, 0, 16, 24), children: [
           const Text('Keyboard shortcuts', style: T.title),
-          for (final (screen, keys) in keyboardShortcuts(mac: mac)) ...[
+          for (final (screen, keys) in keyboardShortcuts(mac: mac, extra: extra)) ...[
             const SizedBox(height: 14),
             Text(screen.toUpperCase(), style: T.label.copyWith(color: C.muted)),
             for (final (k, what) in keys)
