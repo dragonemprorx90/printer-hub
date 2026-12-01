@@ -17,6 +17,11 @@ import 'orca_link.dart' show orcaModel;
 import 'twin_raster.dart';
 import 'ui.dart';
 
+/// Half the vertical field of view of the live 3D view: a narrow lens (~30°)
+/// from further back, like the approved renders, so printers don't bend like a
+/// wide-angle photo.
+const twinHalfFov = 0.26;
+
 /// Live 3D view of a printer: its model with the toolhead, gantry and bed placed
 /// from the live status, and the job drawn on the bed up to the current height.
 /// Built from the printer's data, not the camera.
@@ -48,7 +53,7 @@ class TwinModel {
   // Same codes as twin_raster.dart. darkGlassA: dark smoked glass (the U1 door).
   static const shellA = rasterShell, glassA = rasterGlass, insideA = rasterInside, decalA = rasterDecal;
   static const darkGlassA = rasterDarkGlass; // insideA: only drawn in the cutaway view
-  const TwinModel(
+  TwinModel(
     this.frame,
     this.bed,
     this.gantry,
@@ -64,7 +69,21 @@ class TwinModel {
     this.gantryNormals,
     this.headNormals,
     this.span = 0,
-  });
+    Float32List? door,
+    this.doorTint,
+    this.doorNormals,
+    this.doorHinge,
+  }) : door = door ?? _noDoor;
+
+  static final _noDoor = Float32List(0);
+
+  /// The door (glass, frame, handle or the user's knob), swung about [doorHinge]
+  /// (x, y of its vertical hinge line) by the door button. Empty if none.
+  final Float32List door;
+  final Uint32List? doorTint;
+  final Int8List? doorNormals;
+  final List<double>? doorHinge;
+  bool get hasDoor => door.isNotEmpty && doorHinge != null;
 
   /// The groups for the depth-buffered renderer, in the painter's order.
   List<RasterGroup> get rasterGroups => [
@@ -72,6 +91,7 @@ class TwinModel {
     RasterGroup(bed, bedNormals, bedTint),
     RasterGroup(gantry, gantryNormals, gantryTint),
     RasterGroup(head, headNormals, headTint),
+    RasterGroup(door, doorNormals, doorTint),
   ];
 
   /// A plain plate and a nozzle cone for printers without a model (plotter, others).
@@ -94,6 +114,10 @@ class TwinModel {
       final meta = jsonDecode(await rootBundle.loadString('assets/printers/$id/meta.json')) as Map;
       final parts = (meta['parts'] as Map?) ?? const {};
       final (st, bd, ga, hd) = (await part('static'), await part('bed'), await part('gantry'), await part('head'));
+      Float32List? dr;
+      try {
+        dr = parts.containsKey('door') ? await part('door') : null;
+      } catch (_) {} // an older asset without a door
       Future<Int8List?> normals(String p, Float32List v) async {
         try {
           final b = (await rootBundle.load('assets/printers/$id/$p.nrm')).buffer.asInt8List();
@@ -118,6 +142,10 @@ class TwinModel {
         bedNormals: await normals('bed', bd),
         gantryNormals: await normals('gantry', ga),
         headNormals: await normals('head', hd),
+        door: dr,
+        doorTint: dr == null ? null : partTints(parts['door'] as List?, dr.length ~/ 9),
+        doorNormals: dr == null ? null : await normals('door', dr),
+        doorHinge: (meta['doorHinge'] as List?)?.map((v) => (v as num).toDouble()).toList(),
         span: () {
           final (lo, hi) = meshBounds(st);
           return [for (var k = 0; k < 3; k++) hi[k] - lo[k]].reduce(math.max);
@@ -287,6 +315,7 @@ class TwinPainter extends CustomPainter {
       (m.bed, 0.0, 0.0, pose.bedZ, bed, m.bedTint, m.bedNormals),
       (m.gantry, 0.0, pose.hy, 0.0, metal, m.gantryTint, m.gantryNormals),
       (m.head, pose.hx, pose.hy, m.tipZ, head, m.headTint, m.headNormals),
+      (m.door, 0.0, 0.0, 0.0, frame, m.doorTint, m.doorNormals),
     ];
     final total = groups.fold(0, (n, g) => n + g.$1.length ~/ 9);
     final pos = Float32List(total * 6), depth = Float32List(total), shade = Float32List(total * 3);
@@ -405,7 +434,7 @@ class TwinPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final view = Projection(cam, size);
+    final view = Projection(cam, size, halfFov: twinHalfFov);
     final img = image;
     if (img != null) {
       canvas.drawImageRect(
@@ -604,7 +633,7 @@ GcodeModel parsePenGcode(String text) {
   return GcodeModel([Float32List.fromList(seg)], const [0], minX, minY, maxX, maxY);
 }
 
-class _PrinterTwinState extends State<PrinterTwin> {
+class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStateMixin {
   TwinModel? _m;
   Camera _cam = Camera(0, 0, 1, 0, 0, 0);
   StreamSubscription<PrinterStatus>? _sub;
@@ -617,6 +646,16 @@ class _PrinterTwinState extends State<PrinterTwin> {
   // Depth-tested frames from a background isolate (twin_raster.dart). Not under
   // `flutter test`, where the triangle fallback is drawn.
   TwinRasterWorker? _raster;
+
+  // The door button: swings the door open (about 100°) and shut, animated.
+  late final AnimationController _door = AnimationController(vsync: this, duration: const Duration(milliseconds: 900))
+    ..addListener(() => setState(() {}));
+  bool get _doorOpen => _door.status == AnimationStatus.forward || _door.status == AnimationStatus.completed;
+  double get _doorAngle => -Curves.easeInOut.transform(_door.value) * 1.75;
+
+  // While you drag or the door swings, frames are drawn at a lower resolution so
+  // they keep up; at rest the view is redrawn at full sharpness.
+  bool _interacting = false;
   ui.Image? _img;
   Float32List? _depth;
   String? _wantKey;
@@ -656,9 +695,9 @@ class _PrinterTwinState extends State<PrinterTwin> {
     setState(() {
       _follow = false;
       _cam = switch (v) {
-        'front' => Camera(-math.pi / 2, 0.12, big * 2.2, 0, 0, m.tipZ * 0.5),
-        'top' => Camera(-math.pi / 2, 1.5, big * 2.0, 0, 0, 0),
-        _ => Camera(-math.pi / 2 - 0.5, 0.42, big * 2.3, 0, 0, m.tipZ * 0.45),
+        'front' => Camera(-math.pi / 2, 0.12, big * 3.5, 0, 0, m.tipZ * 0.5),
+        'top' => Camera(-math.pi / 2, 1.5, big * 3.2, 0, 0, 0),
+        _ => Camera(-math.pi / 2 - 0.5, 0.42, big * 3.7, 0, 0, m.tipZ * 0.45),
       };
     });
   }
@@ -720,7 +759,7 @@ class _PrinterTwinState extends State<PrinterTwin> {
     setState(() {
       _m = m;
       final big = m.viewSize;
-      _cam = Camera(-math.pi / 2 - 0.5, 0.42, big * 2.3, 0, 0, m.tipZ * 0.45);
+      _cam = Camera(-math.pi / 2 - 0.5, 0.42, big * 3.7, 0, 0, m.tipZ * 0.45);
     });
     _onStatus();
   }
@@ -783,6 +822,7 @@ class _PrinterTwinState extends State<PrinterTwin> {
   void dispose() {
     _sub?.cancel();
     _raster?.dispose();
+    _door.dispose();
     _img?.dispose();
     super.dispose();
   }
@@ -793,20 +833,23 @@ class _PrinterTwinState extends State<PrinterTwin> {
   void _requestFrame(TwinPose pose, Size size, List<Color> colors) {
     final w = _raster;
     if (w == null || size.isEmpty || !size.isFinite) return;
-    final scale = math.min(
-      MediaQuery.devicePixelRatioOf(context),
-      1.5,
-    ); // ponytail: 1.5x is sharp enough; 2x costs ~80% more per frame
+    final moving = _interacting || _door.isAnimating;
+    final scale = moving ? 1.0 : math.min(MediaQuery.devicePixelRatioOf(context), 2.0);
     final pw = (size.width * scale).round(), ph = (size.height * scale).round();
-    final v = Projection(_cam, Size(pw.toDouble(), ph.toDouble()));
+    final v = Projection(_cam, Size(pw.toDouble(), ph.toDouble()), halfFov: twinHalfFov);
     final view = [v.ex, v.ey, v.ez, v.fx, v.fy, v.fz, v.rx, v.ry, v.ux, v.uy, v.uz, v.focal, v.cx, v.cy];
     final m = _m!;
-    final offsets = [0.0, 0.0, 0.0, 0.0, 0.0, pose.bedZ, 0.0, pose.hy, 0.0, pose.hx, pose.hy, m.tipZ];
-    final argb = [for (final c in colors) c.toARGB32()];
-    final key = [pw, ph, ...view, ...offsets, ...argb, _cutaway].join(',');
+    final offsets = [0.0, 0.0, 0.0, 0.0, 0.0, pose.bedZ, 0.0, pose.hy, 0.0, pose.hx, pose.hy, m.tipZ, 0.0, 0.0, 0.0];
+    final argb = [for (final c in colors) c.toARGB32(), colors.first.toARGB32()];
+    final hinge = m.doorHinge;
+    final turns = [
+      for (var i = 0; i < 12; i++) 0.0,
+      if (hinge != null) ...[_doorAngle, hinge[0], hinge[1]] else ...[0.0, 0.0, 0.0],
+    ];
+    final key = [pw, ph, ...view, ...offsets, ...argb, ...turns, _cutaway].join(',');
     if (key == _wantKey) return;
     _wantKey = key;
-    w.render(RasterFrame(pw, ph, view, offsets, argb, _cutaway)).then((r) {
+    w.render(RasterFrame(pw, ph, view, offsets, argb, _cutaway, turns)).then((r) {
       if (r == null || !mounted) return;
       final (px, depth) = r;
       ui.decodeImageFromPixels(px, pw, ph, ui.PixelFormat.rgba8888, (img) {
@@ -886,9 +929,9 @@ class _PrinterTwinState extends State<PrinterTwin> {
         } else if (k == LogicalKeyboardKey.arrowDown) {
           orbit(0, -0.06);
         } else if (k == LogicalKeyboardKey.equal || k == LogicalKeyboardKey.add || k == LogicalKeyboardKey.numpadAdd) {
-          setState(() => _cam.dist = (_cam.dist * 0.9).clamp(150.0, 5000.0));
+          setState(() => _cam.dist = (_cam.dist * 0.9).clamp(240.0, 8000.0));
         } else if (k == LogicalKeyboardKey.minus || k == LogicalKeyboardKey.numpadSubtract) {
-          setState(() => _cam.dist = (_cam.dist / 0.9).clamp(150.0, 5000.0));
+          setState(() => _cam.dist = (_cam.dist / 0.9).clamp(240.0, 8000.0));
         } else if (k == LogicalKeyboardKey.keyR) {
           _preset('iso');
         } else {
@@ -901,15 +944,19 @@ class _PrinterTwinState extends State<PrinterTwin> {
           Listener(
             onPointerSignal: (e) {
               if (e is PointerScrollEvent) {
-                setState(() => _cam.dist = (_cam.dist * math.exp(e.scrollDelta.dy * 0.002)).clamp(150.0, 5000.0));
+                setState(() => _cam.dist = (_cam.dist * math.exp(e.scrollDelta.dy * 0.002)).clamp(240.0, 8000.0));
               }
             },
             child: GestureDetector(
               onDoubleTap: () => _preset('iso'),
-              onScaleStart: (_) => _scale = 1,
+              onScaleStart: (_) {
+                _scale = 1;
+                _interacting = true;
+              },
+              onScaleEnd: (_) => setState(() => _interacting = false), // redraw sharp
               onScaleUpdate: (d) => setState(() {
                 if (d.pointerCount >= 2) {
-                  _cam.dist = (_cam.dist * _scale / d.scale).clamp(150.0, 5000.0);
+                  _cam.dist = (_cam.dist * _scale / d.scale).clamp(240.0, 8000.0);
                   _scale = d.scale;
                 } else {
                   _cam.yaw -= d.focalPointDelta.dx * 0.01;
@@ -987,6 +1034,13 @@ class _PrinterTwinState extends State<PrinterTwin> {
                           PopupMenuItem(value: 'top', child: Text('Top view')),
                         ],
                       ),
+                      if (m.hasDoor)
+                        chip(
+                          _doorOpen ? Icons.meeting_room_outlined : Icons.door_front_door_outlined,
+                          _doorOpen ? 'Close the door' : 'Open the door',
+                          () => _doorOpen ? _door.reverse() : _door.forward(),
+                          on: _doorOpen,
+                        ),
                       chip(
                         Icons.flip_to_back_rounded,
                         _cutaway ? 'Show the covers' : 'See through the covers',
@@ -998,7 +1052,7 @@ class _PrinterTwinState extends State<PrinterTwin> {
                         _follow ? 'Stop following the nozzle' : 'Follow the nozzle',
                         () => setState(() {
                           _follow = !_follow;
-                          if (_follow) _cam.dist = math.min(_cam.dist, 700);
+                          if (_follow) _cam.dist = math.min(_cam.dist, 1100);
                         }),
                         on: _follow,
                       ),

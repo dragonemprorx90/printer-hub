@@ -25,15 +25,26 @@ class RasterGroup {
 
 /// Everything that changes per frame. [view] is the camera as
 /// ex, ey, ez, fx, fy, fz, rx, ry, ux, uy, uz, focal, cx, cy (Projection's
-/// fields, scaled to the pixel size); [offsets] is dx, dy, dz per group.
+/// fields, scaled to the pixel size); [offsets] is dx, dy, dz per group;
+/// [turns] is angle (radians, about a vertical line), x, y of that line per
+/// group, or empty for none (the door swinging on its hinge).
 class RasterFrame {
   final int width, height;
   final List<double> view, offsets;
   final List<int> groupColors; // ARGB per group, for untinted triangles
   final bool cutaway;
-  const RasterFrame(this.width, this.height, this.view, this.offsets, this.groupColors, this.cutaway);
+  final List<double> turns;
+  const RasterFrame(
+    this.width,
+    this.height,
+    this.view,
+    this.offsets,
+    this.groupColors,
+    this.cutaway, [
+    this.turns = const [],
+  ]);
 
-  List<Object> toMessage() => [width, height, view, offsets, groupColors, cutaway];
+  List<Object> toMessage() => [width, height, view, offsets, groupColors, cutaway, turns];
   static RasterFrame fromMessage(List m) => RasterFrame(
     m[0] as int,
     m[1] as int,
@@ -41,6 +52,7 @@ class RasterFrame {
     (m[3] as List).cast<double>(),
     (m[4] as List).cast<int>(),
     m[5] as bool,
+    (m[6] as List).cast<double>(),
   );
 }
 
@@ -52,12 +64,15 @@ class RasterFrame {
   final ex = view[0], ey = view[1], ez = view[2], fx = view[3], fy = view[4], fz = view[5];
   final rx = view[6], ry = view[7], ux = view[8], uy = view[9], uz = view[10];
   final focal = view[11], cx = view[12], cy = view[13];
-  // Key light from over your shoulder (as the triangle renderer).
-  var lx = -fx + ux * 0.6, ly = -fy + uy * 0.6, lz = -fz + uz * 0.6;
-  final ll = math.sqrt(lx * lx + ly * ly + lz * lz);
-  lx /= ll;
-  ly /= ll;
-  lz /= ll;
+  // Lighting as the approved renders: a key light from over your shoulder, a
+  // softer fill from the other side, and a little shine.
+  (double, double, double) unit(double x, double y, double z) {
+    final l = math.sqrt(x * x + y * y + z * z);
+    return (x / l, y / l, z / l);
+  }
+
+  final (lx, ly, lz) = unit(-fx + ux * 0.6 - rx * 0.3, -fy + uy * 0.6 - ry * 0.3, -fz + uz * 0.6);
+  final (mx, my, mz) = unit(-fx * 0.5 + rx * 0.8 + ux * 0.2, -fy * 0.5 + ry * 0.8 + uy * 0.2, -fz * 0.5 + uz * 0.2);
 
   final invDepth = Float32List(w * h); // 1/depth, 0 = nothing yet (larger is nearer)
   final rgb = Float32List(w * h * 3);
@@ -66,10 +81,27 @@ class RasterFrame {
   final cr = Float32List(3), cg = Float32List(3), cb = Float32List(3);
   final glass = <(double, int, int, double)>[]; // (1/depth sum, group, index, alpha)
 
+  // The current group's turn about a vertical line (the door on its hinge).
+  var tc = 1.0, ts = 0.0, tx = 0.0, ty = 0.0;
+  void turnFor(int gi) {
+    final t = f.turns;
+    final a = t.length > gi * 3 ? t[gi * 3] : 0.0;
+    tc = math.cos(a);
+    ts = math.sin(a);
+    tx = a == 0 ? 0 : t[gi * 3 + 1];
+    ty = a == 0 ? 0 : t[gi * 3 + 2];
+  }
+
   // Project one triangle into sx/sy/sz (sz = 1/depth); false if behind the camera.
   bool project(Float32List v, int i, double dx, double dy, double dz) {
     for (var k = 0; k < 3; k++) {
-      final px = v[i + k * 3] + dx - ex, py = v[i + k * 3 + 1] + dy - ey, pz = v[i + k * 3 + 2] + dz - ez;
+      var x = v[i + k * 3], y = v[i + k * 3 + 1];
+      if (ts != 0) {
+        final ax = x - tx, ay = y - ty;
+        x = tx + ax * tc - ay * ts;
+        y = ty + ax * ts + ay * tc;
+      }
+      final px = x + dx - ex, py = y + dy - ey, pz = v[i + k * 3 + 2] + dz - ez;
       final d = px * fx + py * fy + pz * fz;
       if (d < 1) return false;
       final kk = focal / d;
@@ -80,6 +112,25 @@ class RasterFrame {
     return true;
   }
 
+  // Light at one corner with normal (nx, ny, nz): diffuse factor and shine.
+  (double, double) light(double nx, double ny, double nz, bool twoSided) {
+    if (ts != 0) {
+      final ax = nx * tc - ny * ts;
+      ny = nx * ts + ny * tc;
+      nx = ax;
+    }
+    var k = nx * lx + ny * ly + nz * lz, m = nx * mx + ny * my + nz * mz;
+    if (twoSided && k < 0) {
+      k = -k;
+      m = -m;
+    }
+    final d = (k > 0 ? k : 0) * 0.75 + (m > 0 ? m : 0) * 0.25;
+    // Shine: the key light's reflection towards the camera (which looks along f).
+    final rv = 2 * k * (-(nx * fx + ny * fy + nz * fz)) - (-(lx * fx + ly * fy + lz * fz));
+    final sh = k > 0 && rv > 0 ? math.pow(rv, 32) * 0.29 * 255 : 0.0;
+    return (0.5 + 0.65 * d, sh.toDouble());
+  }
+
   // Corner colours (0..255) of the triangle at [i] into cr/cg/cb.
   void shade(RasterGroup g, int i, int argb) {
     final r = (argb >> 16) & 0xFF, gg = (argb >> 8) & 0xFF, b = argb & 0xFF;
@@ -87,11 +138,10 @@ class RasterFrame {
     if (n != null) {
       for (var k = 0; k < 3; k++) {
         final q = i + k * 3;
-        final d = (n[q] * lx + n[q + 1] * ly + n[q + 2] * lz) / 127;
-        final s = 0.45 + 0.6 * (d > 0 ? d : 0);
-        cr[k] = math.min(255, r * s);
-        cg[k] = math.min(255, gg * s);
-        cb[k] = math.min(255, b * s);
+        final (s, sh) = light(n[q] / 127, n[q + 1] / 127, n[q + 2] / 127, false);
+        cr[k] = math.min(255, r * s + sh);
+        cg[k] = math.min(255, gg * s + sh);
+        cb[k] = math.min(255, b * s + sh);
       }
       return;
     }
@@ -100,11 +150,11 @@ class RasterFrame {
     final bx = v[i + 6] - v[i], by = v[i + 7] - v[i + 1], bz = v[i + 8] - v[i + 2];
     final nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
     final nl = math.sqrt(nx * nx + ny * ny + nz * nz);
-    final s = 0.45 + 0.6 * (nl == 0 ? 0.5 : ((nx * lx + ny * ly + nz * lz) / nl).abs());
+    final (s, sh) = nl == 0 ? (0.8, 0.0) : light(nx / nl, ny / nl, nz / nl, true);
     for (var k = 0; k < 3; k++) {
-      cr[k] = math.min(255, r * s);
-      cg[k] = math.min(255, gg * s);
-      cb[k] = math.min(255, b * s);
+      cr[k] = math.min(255, r * s + sh);
+      cg[k] = math.min(255, gg * s + sh);
+      cb[k] = math.min(255, b * s + sh);
     }
   }
 
@@ -155,6 +205,7 @@ class RasterFrame {
   for (var gi = 0; gi < groups.length; gi++) {
     final g = groups[gi], v = g.v, tint = g.tint;
     final dx = f.offsets[gi * 3], dy = f.offsets[gi * 3 + 1], dz = f.offsets[gi * 3 + 2];
+    turnFor(gi);
     for (var i = 0, t = 0; i < v.length; i += 9, t++) {
       final tv = tint == null ? 0 : tint[t];
       final mat = tv >>> 24;
@@ -187,10 +238,13 @@ class RasterFrame {
   glass.sort((a, b) => a.$1.compareTo(b.$1));
   for (final (_, gi, i, a) in glass) {
     final g = groups[gi];
+    turnFor(gi);
     project(g.v, i, f.offsets[gi * 3], f.offsets[gi * 3 + 1], f.offsets[gi * 3 + 2]);
     shade(g, i, 0xFF000000 | (g.tint![i ~/ 9] & 0xFFFFFF));
     fill(a);
   }
+
+  _smoothEdges(rgb, alpha, w, h);
 
   final out = Uint8List(w * h * 4);
   for (var p = 0; p < w * h; p++) {
@@ -202,6 +256,41 @@ class RasterFrame {
     out[p * 4 + 3] = (a * 255).round();
   }
   return (out, invDepth);
+}
+
+/// Softens jagged edges (a light FXAA-like pass): where a pixel differs a lot
+/// from its neighbours (an edge, including the outline against the
+/// background), it is blended with them. Flat areas are left sharp.
+void _smoothEdges(Float32List rgb, Float32List alpha, int w, int h) {
+  final r0 = Float32List.fromList(rgb), a0 = Float32List.fromList(alpha);
+  double luma(int p) => (r0[p * 3] * 0.3 + r0[p * 3 + 1] * 0.59 + r0[p * 3 + 2] * 0.11) * a0[p] / 255;
+  for (var y = 1; y < h - 1; y++) {
+    for (var x = 1; x < w - 1; x++) {
+      final p = y * w + x;
+      final l = luma(p), n = luma(p - w), s = luma(p + w), e = luma(p + 1), wv = luma(p - 1);
+      final hi = math.max(l, math.max(math.max(n, s), math.max(e, wv)));
+      final lo = math.min(l, math.min(math.min(n, s), math.min(e, wv)));
+      if (hi - lo < 0.12) continue;
+      // Blend along the edge: half this pixel, half its four neighbours.
+      var a = a0[p] * 0.5, r = 0.0, g = 0.0, b = 0.0;
+      r += r0[p * 3] * a0[p] * 0.5;
+      g += r0[p * 3 + 1] * a0[p] * 0.5;
+      b += r0[p * 3 + 2] * a0[p] * 0.5;
+      for (final q in [p - w, p + w, p - 1, p + 1]) {
+        final qa = a0[q] * 0.125;
+        a += qa;
+        r += r0[q * 3] * qa;
+        g += r0[q * 3 + 1] * qa;
+        b += r0[q * 3 + 2] * qa;
+      }
+      alpha[p] = a;
+      if (a > 0) {
+        rgb[p * 3] = r / a;
+        rgb[p * 3 + 1] = g / a;
+        rgb[p * 3 + 2] = b / a;
+      }
+    }
+  }
 }
 
 /// Renders frames in a background isolate that keeps the model, so orbiting

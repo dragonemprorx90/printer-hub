@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -65,6 +66,17 @@ void main() {
     final (_, depth) = rasterize([solid, glass], frame(2));
     expect(depth[55 * 100 + 50], closeTo(1 / 100, 1e-4)); // the solid part 100 mm away, not the glass at 50
     expect(depth[2 * 100 + 2], 0); // empty
+  });
+
+  test('a group turns about its hinge line (the door opening)', () {
+    final door = RasterGroup(tri(0), null, Uint32List.fromList([0xFFFF0000]));
+    final f = frame(1);
+    // Shut: the door covers the middle of the picture.
+    expect(px(rasterize([door], f).$1, 50, 55, 3), 255);
+    // Turned 90° about a vertical line at x = -60 (its left edge): it now points
+    // straight at the camera, so the middle of the picture is empty.
+    final open = RasterFrame(100, 100, view, f.offsets, f.groupColors, false, [-math.pi / 2, -60, 0]);
+    expect(px(rasterize([door], open).$1, 50, 55, 3), 0);
   });
 
   test('the background worker returns the same picture', () async {

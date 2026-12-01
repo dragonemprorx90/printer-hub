@@ -242,7 +242,9 @@ class Projection {
   late final double ex, ey, ez, fx, fy, fz, rx, ry, ux, uy, uz, focal, cx, cy;
   static const near = 1.0;
 
-  Projection(Camera c, Size s) {
+  /// [halfFov]: half the vertical field of view (radians). The live 3D view uses a
+  /// narrower lens than the slicer, so printers don't bend like a wide-angle photo.
+  Projection(Camera c, Size s, {double halfFov = 0.4}) {
     final cp = math.cos(c.pitch);
     ex = c.tx + c.dist * cp * math.cos(c.yaw);
     ey = c.ty + c.dist * cp * math.sin(c.yaw);
@@ -258,7 +260,7 @@ class Projection {
     ux = ry * fz;
     uy = -rx * fz;
     uz = rx * fy - ry * fx;
-    focal = s.height / (2 * math.tan(0.4)); // ~46° vertical field of view
+    focal = s.height / (2 * math.tan(halfFov)); // 0.4: ~46° vertical field of view
     cx = s.width / 2;
     cy = s.height / 2;
   }

@@ -101,3 +101,6 @@ Dev only (nothing released). Each item is real, working and checked: `flutter an
 45r. The camera frames the whole printer body, and a view opened before the printer reported its type switches to the right model once it does.
 45s. U1: only one toolhead on the carriage (the original model had a fixed toolhead where the carriage starts, so a second one showed in the middle); the other three stay parked at the back.
 45t. "Removed from bed": after a print finishes, one tap clears the part off the 3D bed (remembered per printer until the next job), and the same button turns into Undo.
+45u. Looks like the approved renders: a narrow lens (about 30°) from further back instead of a wide-angle one that bent the printer, full sharpness when the view is still (lower resolution only while dragging or the door swings), smoothed edges, and two lights with a little shine.
+45v. Door button: the U1 door (with the Bullet Bill knob) and the K2 door swing open and shut on their hinges, animated.
+45w. "Removed from bed" clears the printer's finished state after a confirmation (SDCARD_RESET_FILE: back to Ready, nothing moves or heats).
