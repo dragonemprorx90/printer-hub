@@ -2199,7 +2199,10 @@ Each entry is one item in a built-in list the app shows and searches (data, not 
 
 ## Round 2: code features
 
-Real code features only, no reference entries. Numbering continues from the list above. Every batch passed `flutter analyze` and `flutter test`; the first 110 then went through a separate review. The round stopped short of the planned two halves of about 250: the remaining ideas for these screens either need files other sessions own (`moonraker.dart` for upload progress, a reconnect button and reading printer.cfg; `charts.dart` for tapping a chart bar) or would be padding.
+Real code features only, no reference entries. Numbering continues from the list above. Every batch passed `flutter analyze` and `flutter test`. The first 110 features then went through a separate review, followed by a phone-layout, large-text, accessibility and error-state audit of every core screen. That audit is now part of the tests in `test/core_layout_test.dart`: each core screen at 320, 360 and 1280 px, with data, empty and with long names, at 1.5× text, with labelled controls and 48 px tap targets, and when the printer fails.
+The round stopped short of the planned two halves of about 250. The ideas left for these screens either need files other sessions own, or would be padding:
+- `moonraker.dart`: upload progress, a reconnect button, reading printer.cfg, the printer's own extrude limit, and "last seen" for offline printers.
+- `charts.dart`: tapping a chart bar, and one-line value labels.
 
 ### Audit of round 2 (fixed, not counted)
 
@@ -2219,6 +2222,13 @@ Real code features only, no reference entries. Numbering continues from the list
 - The "back to default" button only appeared after reopening Settings; it now appears as soon as a value changes.
 - The restore preview counted the printer list as one of the settings; the count is now correct.
 - The printer screen's "Normal" speed was half the old speed; Normal is the old speed again and Fast is quicker.
+- Phone layout audit (new test/core_layout_test.dart): the jog pad overflowed 11–51 px on 320–360 px phones and now scales to fit.
+- History's charts overflowed on phones; they now use short labels and drop the unit on narrow screens. The real fix in charts.dart was reported to its owner.
+- Large text (1.5×): the jog step caption overflowed and now wraps.
+- Accessibility: panel header buttons (Export, Objects, Refresh…) had 32–40 px tap targets and now get the full 48 px. Labelled-control and tap-size checks now run on the console, Control, Files and History.
+- Error states: Files and History now have tests showing the error with Retry, and no endless spinner when searching, while the printer fails.
+- Accessibility: the home screen's sort and hide-offline buttons were 40 px, and the printer title's long-press target was 36 px; all are now 48 px. The printer page (all 5 tabs) and the home screen are now checked by tests.
+- Large text: camera messages (No camera, Retry…) overflowed small camera boxes and now scale down. Wall tiles now grow with the system text size, and the Wall title shrinks to fit. Settings, Help and the Wall are now checked at 320 px with 1.5x text.
 
 ### Printer page
 
