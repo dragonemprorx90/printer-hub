@@ -500,4 +500,15 @@ void main() {
     expect(pc.first.$2.first.$1, 'Ctrl 1–9');
     expect([for (final (s, _) in pc) s], containsAll(['Files', 'History', 'Console', 'Camera full screen']));
   });
+
+  testWidgets('history: a print\'s details open at once', (t) async {
+    await _show(t, 400, HistoryTab(client: _Fake()));
+    await t.dragUntilVisible(find.text('part_1.gcode'), find.byType(ListView).first, const Offset(0, -300));
+    await t.pump(const Duration(seconds: 1));
+    await t.tap(find.text('part_1.gcode'));
+    await t.pump(); // one frame: no network wait before it shows
+    await t.pump(const Duration(milliseconds: 300));
+    expect(find.text('Print time'), findsOneWidget);
+    await t.pump(const Duration(seconds: 30)); // let the picture lookups give up
+  });
 }

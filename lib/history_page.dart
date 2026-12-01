@@ -703,23 +703,20 @@ class _JobTile extends StatelessWidget {
   Future<void> _pictures(BuildContext context) async {
     final key = jobKey(job);
     if (!_opening.add(key)) return;
-    // The pictures and spools load over the network: show that something is happening.
-    final messenger = ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(const SnackBar(content: Text('Opening…'), duration: Duration(seconds: 10)));
-    final List<String> files;
-    final List<Spool> spools;
     try {
-      files = snapshotsFor(job, await client.snapshotFiles().catchError((_) => <String>[]));
-      spools = job.spoolIds.isEmpty
-          ? <Spool>[]
-          : (await client.spools().catchError((_) => <Spool>[])).where((s) => job.spoolIds.contains(s.id)).toList();
-    } finally {
-      _opening.remove(key);
-      messenger.hideCurrentSnackBar();
-    }
-    if (!context.mounted) return;
-    final price = spoolPrice(spools);
+    // Opens at once with what's known; the pictures and spools load inside
+    // (over the network: slow from away, never when the printer is off).
+    final extras = () async {
+      try {
+        final files = snapshotsFor(job, await client.snapshotFiles().catchError((_) => <String>[]));
+        final spools = job.spoolIds.isEmpty
+            ? <Spool>[]
+            : (await client.spools().catchError((_) => <Spool>[])).where((s) => job.spoolIds.contains(s.id)).toList();
+        return (files, spools);
+      } catch (_) {
+        return (<String>[], <Spool>[]); // something odd came back: show the details without them
+      }
+    }();
     final grams = filamentGrams(job.filament,
         diameter: settings.number('filamentDiameter', 1.75),
         density: settings.number('filamentDensity', 1.24));
@@ -799,69 +796,86 @@ class _JobTile extends StatelessWidget {
                   },
                 );
               }),
-              if (files.isEmpty && spools.isEmpty)
-                Text('No pictures for this print (the home bridge takes them when it has a camera).',
-                    style: TextStyle(color: C.muted)),
               if (jobFailed(job) || job.status == 'cancelled')
                 StatefulBuilder(builder: (ctx, set) {
                   final k = 'failReasons.${client.host}:${client.port}';
                   final m = Map<String, dynamic>.from(jsonDecode(settings.text(k, '{}')) as Map);
+                  // Phones: the reasons are long, so the menu takes the room it has.
                   return Row(children: [
-                    const Expanded(child: Text('Why did it stop?')),
-                    DropdownButton<String>(
+                    const Text('Why did it stop?'),
+                    const SizedBox(width: 12),
+                    Expanded(
+                        child: DropdownButton<String>(
+                      isExpanded: true,
                       value: m[jobKey(job)] as String?,
-                      hint: const Text('Pick a reason'),
-                      items: [for (final r in failureReasons) DropdownMenuItem(value: r, child: Text(r))],
+                      hint: const Text('Pick a reason', overflow: TextOverflow.ellipsis),
+                      items: [for (final r in failureReasons) DropdownMenuItem(value: r, child: Text(r, overflow: TextOverflow.ellipsis))],
                       onChanged: (v) => set(() {
                         m[jobKey(job)] = v;
                         settings.setText(k, jsonEncode(m));
                       }),
                     ),
+                    ),
                   ]);
                 }),
-              for (final s in spools)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: CircleAvatar(radius: 12, backgroundColor: s.color == null ? C.border : Color(s.color!)),
-                  title: Text(s.name.isEmpty ? 'Spool ${s.id}' : s.name),
-                  subtitle: Text('Spool used${s.remaining == null ? '' : ' · ${s.remaining!.round()} g left now'}'),
-                ),
-              if (price != null)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: Text('Filament cost: ${money(grams / 1000 * price)} '
-                      '(spool price, about ${grams.toStringAsFixed(0)} g)'),
-                ),
-              for (final f in files)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: Column(children: [
-                    FutureBuilder<Uint8List>(
-                      future: client.snapshotBytes(f),
-                      builder: (_, s) => s.hasData
-                          ? GestureDetector(
-                              onTap: () => Navigator.push(
-                                  ctx,
-                                  MaterialPageRoute(
-                                      builder: (_) => Scaffold(
-                                            backgroundColor: Colors.black,
-                                            appBar: AppBar(backgroundColor: Colors.black, foregroundColor: Colors.white),
-                                            body: InteractiveViewer(maxScale: 8, child: Center(child: Image.memory(s.data!))),
-                                          ))),
-                              child: ClipRRect(borderRadius: BorderRadius.circular(R.md), child: Image.memory(s.data!)),
-                            )
-                          : const SizedBox(height: 160, child: Center(child: CircularProgressIndicator())),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                        f.endsWith('__first.jpg')
-                            ? 'First layer'
-                            : f.endsWith('__end.jpg')
-                                ? 'End'
-                                : 'During the print',
-                        style: TextStyle(color: C.muted)),
-                  ]),
-                ),
+              FutureBuilder<(List<String>, List<Spool>)>(
+                future: extras,
+                builder: (ctx, x) {
+                  if (!x.hasData) {
+                    return const Padding(padding: EdgeInsets.symmetric(vertical: 12), child: LinearProgressIndicator());
+                  }
+                  final (files, spools) = x.data!;
+                  final price = spoolPrice(spools);
+                  return Column(mainAxisSize: MainAxisSize.min, children: [
+                    if (files.isEmpty && spools.isEmpty)
+                      Text('No pictures for this print (the home bridge takes them when it has a camera).',
+                          style: TextStyle(color: C.muted)),
+                    for (final s in spools)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: CircleAvatar(radius: 12, backgroundColor: s.color == null ? C.border : Color(s.color!)),
+                        title: Text(s.name.isEmpty ? 'Spool ${s.id}' : s.name),
+                        subtitle: Text('Spool used${s.remaining == null ? '' : ' · ${s.remaining!.round()} g left now'}'),
+                      ),
+                    if (price != null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Text('Filament cost: ${money(grams / 1000 * price)} '
+                            '(spool price, about ${grams.toStringAsFixed(0)} g)'),
+                      ),
+                    for (final f in files)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Column(children: [
+                          FutureBuilder<Uint8List>(
+                            future: client.snapshotBytes(f),
+                            builder: (_, s) => s.hasData
+                                ? GestureDetector(
+                                    onTap: () => Navigator.push(
+                                        ctx,
+                                        MaterialPageRoute(
+                                            builder: (_) => Scaffold(
+                                                  backgroundColor: Colors.black,
+                                                  appBar: AppBar(backgroundColor: Colors.black, foregroundColor: Colors.white),
+                                                  body: InteractiveViewer(maxScale: 8, child: Center(child: Image.memory(s.data!))),
+                                                ))),
+                                    child: ClipRRect(borderRadius: BorderRadius.circular(R.md), child: Image.memory(s.data!)),
+                                  )
+                                : const SizedBox(height: 160, child: Center(child: CircularProgressIndicator())),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                              f.endsWith('__first.jpg')
+                                  ? 'First layer'
+                                  : f.endsWith('__end.jpg')
+                                      ? 'End'
+                                      : 'During the print',
+                              style: TextStyle(color: C.muted)),
+                        ]),
+                      ),
+                  ]);
+                },
+              ),
             ]),
           ),
         ),
@@ -885,12 +899,18 @@ class _JobTile extends StatelessWidget {
               icon: const Icon(Icons.send_rounded),
               label: const Text('Send to'),
             ),
-          if (files.length > 2)
-            TextButton.icon(
-              onPressed: () => Navigator.push(ctx, MaterialPageRoute(builder: (_) => _Slideshow(client: client, files: files, title: job.filename.split('/').last))),
-              icon: const Icon(Icons.slideshow_rounded),
-              label: const Text('Play'),
-            ),
+          // Once the pictures are in.
+          FutureBuilder<(List<String>, List<Spool>)>(
+            future: extras,
+            builder: (_, x) => (x.data?.$1.length ?? 0) > 2
+                ? TextButton.icon(
+                    onPressed: () => Navigator.push(ctx,
+                        MaterialPageRoute(builder: (_) => _Slideshow(client: client, files: x.data!.$1, title: job.filename.split('/').last))),
+                    icon: const Icon(Icons.slideshow_rounded),
+                    label: const Text('Play'),
+                  )
+                : const SizedBox.shrink(),
+          ),
           TextButton.icon(
             onPressed: () {
               Clipboard.setData(ClipboardData(text: _summary()));
@@ -909,6 +929,9 @@ class _JobTile extends StatelessWidget {
         ],
       ),
     );
+    } finally {
+      _opening.remove(key);
+    }
   }
 
   /// One line about this print, for the clipboard.

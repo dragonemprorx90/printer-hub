@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -281,7 +283,25 @@ class _ConfigFileState extends State<_ConfigFile> {
                         style: T.caption.copyWith(color: C.muted)),
                   ),
                   Expanded(
-                    child: ListView.builder(
+                    // Long lines scroll sideways instead of being cut off (rows
+                    // keep one height, so Go to section and Find still land exactly).
+                    child: LayoutBuilder(builder: (context, box) {
+                      final tp = TextPainter(
+                        text: TextSpan(text: 'M', style: mono.copyWith(fontSize: 12)),
+                        textScaler: MediaQuery.textScalerOf(context),
+                        textDirection: TextDirection.ltr,
+                      )..layout();
+                      final ch = tp.width;
+                      tp.dispose();
+                      final longest = lines.fold(0, (m, l) => l.length > m ? l.length : m);
+                      // Capped: a minified one-line file shouldn't make a mile-wide row.
+                      final width = math.max(box.maxWidth, math.min(longest * ch + 40, 20000.0));
+                      return SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: SizedBox(
+                          width: width,
+                          height: box.maxHeight,
+                          child: ListView.builder(
                       controller: _scroll,
                       itemExtent: row,
                       padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
@@ -331,6 +351,9 @@ class _ConfigFileState extends State<_ConfigFile> {
                         return tap == null ? text : InkWell(onTap: tap, child: text);
                       },
                     ),
+                        ),
+                      );
+                    }),
                   ),
                 ]);
               },

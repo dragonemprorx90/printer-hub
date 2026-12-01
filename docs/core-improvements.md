@@ -2,7 +2,7 @@
 
 What changed in Printer Hub's core screens in this round: the printer page, Control, Files, History, the console, Settings, notifications, the home screen and printer list, the Wall, the camera, the U1 panels and printer screen, updates, and the shared widgets. Everything is on branch `core-2000`. Nothing here moves or heats a printer by itself: every action still needs your tap, and actions that move, heat or stop a printer ask first as before (more of them now ask during a print).
 
-**2242 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 224 code features (items 2019–2242).** The bugs found and fixed are listed in the audit below; they aren't counted.
+**2244 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 226 code features (items 2019–2244).** The bugs found and fixed are listed in the audit below; they aren't counted.
 
 ## How this list counts
 
@@ -2536,6 +2536,8 @@ The round stopped short of the planned two halves of about 250. The ideas left f
 2240. [tool] Camera Wall: the title's summary follows the printers live instead of every 30 seconds
 2241. [tool] Files and History: long names wrap to two lines on phones, so the end isn't cut off
 2242. [tool] Keyboard shortcuts: a list of every shortcut (Help → keyboard button, or Ctrl/Cmd+/ on the home or a printer's screen)
+2243. [tool] History: a print's details open at once; its pictures and spools load inside (no more waiting behind "Opening…", and it opens with the printer off)
+2244. [tool] Config viewer: long lines scroll sideways instead of being cut off
 Bug fixed along the way (not counted): a refused websocket handshake no longer raises an uncaught error; its reason shows as the link error
 Bug fixed in the audit (not counted): upload progress and Cancel over the home bridge were not real; there it now shows "Uploading · Stop after this file" and stops the rest of a batch
 Bug fixed in the audit (not counted): tapping Retry now twice could open a second, leaked websocket
@@ -2559,3 +2561,4 @@ Bug fixed in the audit (not counted): the endstop Check button didn't follow a p
 Bug fixed in the audit (not counted): Reset notifications didn't cover the new camera-picture option
 Bug fixed in the audit (not counted): a removed camera could still be offered in Switch camera
 Bug fixed in the audit (not counted): the home list stopped following printers after a settings restore (it kept listening to the old connections)
+Bug fixed in the audit (not counted): the "Why did it stop?" row in a failed print's details overflowed by 107 px on phones
