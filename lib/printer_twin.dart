@@ -14,7 +14,6 @@ import 'gcode.dart';
 import 'mesh.dart';
 import 'moonraker.dart';
 import 'orca_link.dart' show orcaModel;
-import 'settings.dart';
 import 'twin_raster.dart';
 import 'ui.dart';
 
@@ -673,14 +672,35 @@ class _PrinterTwinState extends State<PrinterTwin> {
 
   String? _modelId; // the model shown ('k2plus', 'u1'), null for the plain plate
 
-  // A finished print stays on the bed until you say you've taken it off (or the
-  // next job starts). Remembered per printer, by file name.
-  String get _clearKey => 'twinBedCleared:${c.host}:${c.port}';
-  bool get _bedCleared => _file != null && settings.text(_clearKey) == _file;
+  bool _clearing = false;
 
-  void _markRemoved(bool removed) {
-    settings.setText(_clearKey, removed ? _file ?? '' : '');
-    setState(() {});
+  /// "Removed from bed": clears the printer's finished state (Klipper
+  /// SDCARD_RESET_FILE unloads the finished file), so it goes back to Ready and
+  /// the part leaves the 3D bed. Nothing moves or heats; History keeps the job.
+  Future<void> _clearFinished() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (d) => AlertDialog(
+        title: const Text('Clear the finished print?'),
+        content: const Text(
+          'Do this once you have taken the print off the bed. The printer goes back to Ready; '
+          'nothing moves or heats, and the job stays in History.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(d, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(d, true), child: const Text('Clear')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _clearing = true);
+    try {
+      await c.gcode('SDCARD_RESET_FILE');
+    } catch (e) {
+      if (mounted) toast(context, 'Could not clear the finished print: $e', error: true);
+    } finally {
+      if (mounted) setState(() => _clearing = false);
+    }
   }
 
   Future<void> _load() async {
@@ -812,12 +832,9 @@ class _PrinterTwinState extends State<PrinterTwin> {
     // A finished job keeps its whole part on the bed until the next one starts.
     final done = s.state == 'complete' && _file != null && s.filename == _file;
     final g = busy || done ? _g : null;
-    final cleared = done && _bedCleared;
-    final printed = cleared
-        ? TwinPainter._none
-        : done
-        ? _printedFor(g, double.infinity, null, m.size)
-        : _printedFor(g, z, s.fileProgress, m.size);
+    // A finished (or cancelled) job can be cleared: the "Removed from bed" button.
+    final finished = s.online && (s.state == 'complete' || s.state == 'cancelled');
+    final printed = done ? _printedFor(g, double.infinity, null, m.size) : _printedFor(g, z, s.fileProgress, m.size);
     final layerZ = g == null || done ? -1.0 : g.z.lastWhere((v) => v <= z + 1e-3, orElse: () => -1);
     final pose = TwinPose.of(m, pos);
     if (_follow) {
@@ -1004,7 +1021,7 @@ class _PrinterTwinState extends State<PrinterTwin> {
           ),
           Positioned(
             left: 10,
-            right: done && g != null ? (cleared ? 110 : 190) : 10, // room for the bed button
+            right: finished ? 190 : 10, // room for "Removed from bed"
             bottom: 10,
             child: Align(
               alignment: Alignment.bottomLeft,
@@ -1022,7 +1039,7 @@ class _PrinterTwinState extends State<PrinterTwin> {
                     if (s.state == 'paused') 'Paused',
                     if (penDown(s) case final down?) down ? 'Pen down' : 'Pen up',
                     if (s.state == 'error') 'Error${s.message != null ? ': ${s.message}' : ''}',
-                    if (done) cleared ? 'Finished · removed from the bed' : 'Finished',
+                    if (done) 'Finished',
                     if (busy && _g == null && _note == null) 'Loading the part…',
                     ?_note,
                   ].join('  ·  '),
@@ -1037,18 +1054,21 @@ class _PrinterTwinState extends State<PrinterTwin> {
               ),
             ),
           ),
-          if (done && g != null)
+          if (finished)
             Positioned(
               right: 10,
               bottom: 10,
               child: Container(
                 decoration: glass(),
-                // Once pressed, the same spot offers Undo (no snackbar: in the side-by-side
-                // layout every snackbar shows twice, once per pane).
-                child: TextButton.icon(
-                  onPressed: () => _markRemoved(!cleared),
-                  icon: Icon(cleared ? Icons.undo_rounded : Icons.back_hand_outlined, size: 18),
-                  label: Text(cleared ? 'Undo' : 'Removed from bed'),
+                child: Tooltip(
+                  message: 'Clear the finished print: the printer goes back to Ready',
+                  child: TextButton.icon(
+                    onPressed: _clearing ? null : _clearFinished,
+                    icon: _clearing
+                        ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.back_hand_outlined, size: 18),
+                    label: const Text('Removed from bed'),
+                  ),
                 ),
               ),
             ),

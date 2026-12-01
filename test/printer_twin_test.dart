@@ -37,7 +37,9 @@ void main() {
   });
 
   test('with file progress the part grows move by move, never past the Z', () {
-    final g = parseGcode('G90\nM82\nG1 Z0.2\nG1 X0 Y0\nG1 X10 Y0 E1\nG1 X10 Y10 E2\nG1 X0 Y10 E3\nG1 X0 Y0 E4\nG1 Z0.4\nG1 X10 Y0 E5\n');
+    final g = parseGcode(
+      'G90\nM82\nG1 Z0.2\nG1 X0 Y0\nG1 X10 Y0 E1\nG1 X10 Y10 E2\nG1 X0 Y10 E3\nG1 X0 Y0 E4\nG1 Z0.4\nG1 X10 Y0 E5\n',
+    );
     expect(printedSoFar(g, 0.2, const [100, 100, 100], progress: 0.4).length ~/ 5, 2); // 2 of 5 moves
     expect(printedSoFar(g, 0.2, const [100, 100, 100], progress: 1).length ~/ 5, 4); // capped by Z
     expect(printedSoFar(g, 0.4, const [100, 100, 100], progress: 1).length ~/ 5, 5);
@@ -45,7 +47,9 @@ void main() {
   });
 
   test('a plot draws only the pen-down moves, as one flat layer', () {
-    final g = parsePenGcode('G90\nG0 X10 Y10\nPEN_DOWN\nG1 X20 Y10\nG1 X20 Y20\nPEN_UP\nG0 X50 Y50\nPEN_DOWN\nG1 X60 Y50 ; last\nPEN_UP\n');
+    final g = parsePenGcode(
+      'G90\nG0 X10 Y10\nPEN_DOWN\nG1 X20 Y10\nG1 X20 Y20\nPEN_UP\nG0 X50 Y50\nPEN_DOWN\nG1 X60 Y50 ; last\nPEN_UP\n',
+    );
     expect(g.layers.length, 1);
     expect(g.z, [0]);
     expect(g.segments, 3); // the travel to 50,50 is not drawn
@@ -55,7 +59,9 @@ void main() {
   });
 
   test('the next moves start where the progress is and stop at the count', () {
-    final g = parseGcode('G90\nM82\nG1 Z0.2\nG1 X0 Y0\nG1 X10 Y0 E1\nG1 X10 Y10 E2\nG1 X0 Y10 E3\nG1 Z0.4\nG1 X10 Y0 E4\n');
+    final g = parseGcode(
+      'G90\nM82\nG1 Z0.2\nG1 X0 Y0\nG1 X10 Y0 E1\nG1 X10 Y10 E2\nG1 X0 Y10 E3\nG1 Z0.4\nG1 X10 Y0 E4\n',
+    );
     final ahead = nextMoves(g, 0.5, const [100, 100, 100], count: 2); // 4 moves, 2 done
     expect(ahead.length ~/ 5, 2);
     expect(ahead.sublist(0, 5), [-40, -40, closeTo(0.2, 1e-6), -50, -40]); // 10,10 -> 0,10
@@ -101,11 +107,19 @@ void main() {
     final g = parseGcode('G90\nM82\nG1 Z0.2\nG1 X100 Y100 E1\nG1 X200 Y100 E2\n');
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
-    TwinPainter(m, TwinPose.of(m, const [150, 100, 0.2]), Camera(-1.6, 0.4, 1500, 0, 0, 90),
-            printedSoFar(g, 0.2, m.size), 0.2,
-            frame: Colors.grey, bed: Colors.black, metal: Colors.white, head: Colors.teal,
-            print: Colors.orange, now: Colors.yellow)
-        .paint(canvas, const Size(400, 300));
+    TwinPainter(
+      m,
+      TwinPose.of(m, const [150, 100, 0.2]),
+      Camera(-1.6, 0.4, 1500, 0, 0, 90),
+      printedSoFar(g, 0.2, m.size),
+      0.2,
+      frame: Colors.grey,
+      bed: Colors.black,
+      metal: Colors.white,
+      head: Colors.teal,
+      print: Colors.orange,
+      now: Colors.yellow,
+    ).paint(canvas, const Size(400, 300));
     final image = await recorder.endRecording().toImage(400, 300);
     final px = (await image.toByteData())!;
     var lit = 0;
@@ -119,9 +133,18 @@ void main() {
     final m = TwinModel.plain(const [200, 200, 200]);
     final printed = Float32List(0);
     TwinPainter make(Camera cam, List<double> pos, {Color head = Colors.teal}) => TwinPainter(
-        m, TwinPose.of(m, pos), cam, printed, -1,
-        frame: Colors.grey, bed: Colors.black, metal: Colors.white, head: head,
-        print: Colors.orange, now: Colors.yellow);
+      m,
+      TwinPose.of(m, pos),
+      cam,
+      printed,
+      -1,
+      frame: Colors.grey,
+      bed: Colors.black,
+      metal: Colors.white,
+      head: head,
+      print: Colors.orange,
+      now: Colors.yellow,
+    );
     final cam = Camera(-1.6, 0.4, 900, 0, 0, 50);
     final a = make(cam, const [10, 10, 1]);
     // A rebuild around the view (menu, clock) with nothing changed: no repaint.
@@ -146,7 +169,9 @@ void main() {
         'AFC_lane lane2': {'map': 'T1', 'load': true, 'color': '#0000FF'},
       });
     expect(partColor(s), const Color(0xFF0000FF));
-    s.applyDelta({'AFC_lane lane2': {'color': '#000000'}});
+    s.applyDelta({
+      'AFC_lane lane2': {'color': '#000000'},
+    });
     expect(partColor(s).computeLuminance(), greaterThan(0.08)); // black is lifted off the dark bed
     expect(partColor(PrinterStatus()), const Color(0xFFFFB25C)); // no lanes: warm orange
   });
@@ -155,12 +180,56 @@ void main() {
     final s = PrinterStatus()
       ..plotter = true
       ..applyDelta({
-        'save_variables': {'variables': {'plot_zdown': 5.4}},
-        'toolhead': {'position': [10, 10, 5.4, 0]},
+        'save_variables': {
+          'variables': {'plot_zdown': 5.4},
+        },
+        'toolhead': {
+          'position': [10, 10, 5.4, 0],
+        },
       });
     expect(penDown(s), isTrue);
-    s.applyDelta({'toolhead': {'position': [10, 10, 8.4, 0]}});
+    s.applyDelta({
+      'toolhead': {
+        'position': [10, 10, 8.4, 0],
+      },
+    });
     expect(penDown(s), isFalse);
     expect(penDown(PrinterStatus()), isNull); // printers have no pen
+  });
+
+  testWidgets('Removed from bed clears the finished print, only after you confirm', (t) async {
+    final c = MoonrakerClient(host: '127.0.0.1', port: 1); // not connected: nothing reaches a printer
+    c.status
+      ..online = true
+      ..applyDelta({
+        'print_stats': {'state': 'printing', 'filename': 'a.gcode'},
+      });
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: PrinterTwin(client: c)),
+      ),
+    );
+    await t.pump();
+    await t.pump();
+    expect(find.text('Removed from bed'), findsNothing); // still printing
+    c.status.applyDelta({
+      'print_stats': {'state': 'complete'},
+    });
+    c.debugEmit();
+    await t.pump(); // the status reaches the view
+    await t.pump(); // and it rebuilds
+    expect(find.text('Removed from bed'), findsOneWidget);
+    sent() => c.console.where((l) => l.kind == ConsoleKind.sent).map((l) => l.text).toList();
+    await t.tap(find.text('Removed from bed'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Cancel'));
+    await t.pumpAndSettle();
+    expect(sent(), isEmpty); // cancelled: nothing sent
+    await t.tap(find.text('Removed from bed'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Clear'));
+    await t.pump();
+    expect(sent(), ['SDCARD_RESET_FILE']); // resets the finished file only: no motion, no heat
+    await t.pumpAndSettle(const Duration(seconds: 1));
   });
 }
