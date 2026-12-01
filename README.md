@@ -9,57 +9,89 @@ Watch and control your Klipper / Moonraker 3D printers from your phone or Mac, a
 
 **[Setup guide](docs/SETUP.md)** · **[Setup guide (PDF)](docs/Printer-Hub-Setup.pdf)** · **[Changelog](CHANGELOG.md)** · **[Download](https://github.com/dragonemprorx90/printer-hub/releases/latest)**
 
-## Features
+## What's inside
 
-**Watch**
-- Live camera: Creality K1/K2 and Snapmaker U1 WebRTC, plus MJPEG. Fullscreen zoom, snapshots, and a camera wall for a spare tablet.
-- Status, a progress ring with the finish time, and temperatures with a 10-minute graph.
-- Alerts with the app closed: finished, failed, paused, CFS humidity and low spool, each with a picture.
-- Failure detection: your home bridge spots spaghetti on the camera, alerts you and can pause the print (Obico's open model, on your NAS).
+Printer Hub is one app for every printer in the house: watch, control, slice, plan and keep records, at home or away. Everything runs on your own devices; the only cloud piece is an optional relay that forwards sealed frames.
 
-**Control**
-- Move, home, extrude, fans, speed and flow, Z baby-stepping, pressure advance.
-- Creality CFS: slot colours, humidity, load and unload. Snapmaker U1 tool heads and the printer's own screen.
-- Skip a failed object mid-print, bed mesh heat-map, calibration wizards.
-- Macros with favourites and parameters, plus a console.
+| Area | What you get |
+|---|---|
+| [Home](#home-and-printers) | Every printer at a glance, "while you were away", Needs you, groups, wall view |
+| [Printer page](#printer-page) | Overview, Control, Files, Tools and History tabs for one printer |
+| [Live 3D](#live-3d-view) | A 3D twin of the K2 Plus or U1 that moves with the real one and grows the part as it prints |
+| [Slicer](#slice-from-your-phone) | OrcaSlicer on your home bridge, a 3D plate editor and a G-code layer viewer |
+| [Tools](#tools-and-calculators) | Calculators, materials, G-code reference, model check, quotes, charts |
+| [Workshop](#workshop-and-stats) | Stats, maintenance, spare parts, filament inventory, shopping list |
+| [Pen plotter](#pen-plotter) | A writing and drawing studio for a Klipper pen plotter |
+| [Alerts](#alerts-and-rules) | Push alerts with pictures, failure detection, rules and webhooks |
+| [OrcaSlicer](#orcaslicer-mac) | Send from Orca, and a live printer page in Orca's Device tab |
+| [Remote access](#from-anywhere-free-and-end-to-end-encrypted) | Home bridge + free Cloudflare relay, end-to-end encrypted |
 
-**Files and history**
-- Files with thumbnails, folders, a print queue, a 2D layer preview and "start later".
-- History with pictures, cost estimates, monthly charts and CSV export. Spool tracking (Spoolman).
+Supported printers: Creality K1 / K2 Plus (with CFS), Snapmaker U1 (four toolheads, AFC lanes, its own screen), Voron and anything else on Klipper + Moonraker, plus Klipper pen plotters.
 
-**Slice from your phone**
-- Pick an STL, 3MF or STEP model and see it on your printer's plate in 3D. Move, turn, scale or lay it on a face, or let Orca auto-orient it.
-- Change the print settings you care about (layer height, walls, infill, supports, brim, speed, flow, temperatures, a filament per U1 toolhead), slice, check the time, filament and layers, and print. OrcaSlicer runs on your home bridge, not in someone's cloud.
-- Find models online: search Printables, Creality Cloud and Thingiverse, or browse MakerWorld, inside the app. Files already sliced for your printer print straight away; the rest are sliced at home, opened in OrcaSlicer on the Mac, or sent from the iPhone to your Mac's OrcaSlicer.
+### Home and printers
+- One card per printer: state, temperatures, progress ring with the finish time, the file's thumbnail and a progress bar.
+- **While you were away**: what finished, failed or paused since you last opened the app.
+- **Needs you**: one list of what's paused, failed, offline, damp, due for maintenance or running low.
+- Printer groups, sort and hide, long-press quick actions, a camera **wall** for a spare tablet, and **All printers** with combined stats and every queue.
+- Add a printer by scanning the network, typing its address, or scanning a QR code.
 
-**Workshop and stats**
-- Odometer, records and streaks, a calendar of print days, success rate by material and month, monthly cost, and why prints failed.
-- Maintenance log, ready-made task lists, nozzle wear, spare parts and daily reminders.
-- Filament inventory (with or without Spoolman), shopping list, colour names, price per gram, drying guide and log, material notes.
-- A pre-print checklist, notes on prints, and History search and filters.
-- **Needs you**: one list of what's paused, failed, offline, damp, due or running low (also in the Orca panel).
-- **Quote** what to charge for a print, and **Calculators** for rotation distance, flow, pressure advance and temperature towers, shrinkage, max speed, spool weight, will-it-fit and more.
-- Compare first layers (or finished prints) side by side, a bed screw helper from the mesh, and stats across all your printers.
+### Printer page
+- **Overview**: camera (Creality and U1 WebRTC, MJPEG) or the Live 3D view, temperatures with gauges and a 10-minute chart, the job with time left that learns from your printer, preheat by material, filament system (CFS slots with humidity, U1 lanes and toolheads).
+- During a print: pause at a height, skip a failed object, speed and flow, Z baby-steps, pace against the slicer, cost so far, a pinned note, keep the screen on.
+- **Control**: move and home, extrude and retract, fans, lights, bed mesh heat map, calibration wizards, macros with favourites and parameters, console with history and a searchable command reference.
+- **Files**: folders, thumbnails, tags, grid view, a print queue with finish times, "start later", tidy-up of old files and copies, and what each file cost and how often it printed.
+- **History**: pictures of each print, ratings, notes, search and filters, monthly charts, CSV export, Spoolman spools.
+- Pre-print checks: nozzle size, temperatures for the material, TPU on the CFS, and a checklist.
 
-**Everyday extras**
-- Queue: reorder, finish time per job, "bed is clear, start next". Files: tags, tidy up (space, copies, old files), finish-at scheduling, times printed before.
-- Camera: brightness, contrast, grid, crosshair, frame rate, stamped snapshots, remembered zoom.
-- Overview: pause at a height, print again, pace against the slicer, copy status, keep screen on, heaters off.
-- Alerts: quiet hours, mute a printer, nozzle temperature drift. Bridge: run-out, chamber ready, offline, still paused, bed cooled, daily summary, snooze, webhooks, rule days and hours, a status page with Prometheus metrics, and its log in the app.
-- iPhone: quick actions, `printerhub://` links, open G-code from Files, Siri Shortcuts. Mac: a menu-bar menu of printers, Dock badge, open at login, keyboard shortcuts.
-- Text size, high contrast, bold text, larger buttons, °F, 12-hour time, grams, side-by-side on wide screens, VoiceOver labels, and a search for any setting.
-- Home Assistant: MQTT with auto-discovery, a camera still and a status page from the home bridge.
-- Time left learns from your printer: it allows for how its real prints compare with the slicer, in the Overview, queue, files and slice editor.
-- Find models on every site at once, "while you were away" on opening the app, alert history, and when each rule last ran.
-- Rate prints, printer groups, pre-print checks (nozzle size, temperatures for the material, TPU and the CFS), saved quotes, and a `--check` for the home bridge.
+### Live 3D view
+- A live 3D model of the printer built from its own data, next to (or instead of) the camera: the toolhead follows X and Y, the gantry follows Y, and the bed moves with Z, like the real machine.
+- Models of the **Creality K2 Plus** and **Snapmaker U1** in moving parts; a plain plate for other printers, sized from their axis limits.
+- The part grows on the bed move by move from the printing file's G-code, the current layer drawn brighter, the next moves drawn faintly. A finished print stays on the bed until the next job.
+- The U1 draws the part in the colour of the filament in the active toolhead. Pen plotters draw the picture from the pen-down moves and show "Pen down / Pen up".
+- Heat glow on the nozzle and bed, cutaway view into closed printers, orbit, zoom, front / top / three-quarter views, follow-the-nozzle, full screen, keyboard control.
+- Readout: position, layer, percent, time left, paused / error. Smooth: it repaints only when something it draws changes and parses G-code off the UI thread.
 
-**From anywhere: free and end-to-end encrypted**
+### Slice from your phone
+- Pick an STL, 3MF or STEP model and see it on your printer's plate in 3D. Move, turn, scale, lay flat on a face, flip, mirror, or let Orca auto-orient it.
+- Change what matters (layer height, walls, infill, supports, brim, speed, flow, temperatures, a filament per U1 toolhead), slice on your home bridge with OrcaSlicer, check time, filament and layers, and print.
+- **G-code layer viewer** and **inspector**: layer by layer, moves by type, speeds, temperatures, retractions, tool changes, macros linked to their reference.
+- **Model check**: size, volume, overhangs, will it fit, rough time and weight for several materials.
+- Find models on Printables, Creality Cloud, Thingiverse and MakerWorld inside the app.
+
+### Tools and calculators
+- Calculators for calibration (rotation distance, flow, pressure advance, temperature towers, shrinkage), filament (spool weight, length left, cost), speed and flow, layers and walls, size and fit, cost and time, electrics, Klipper config, mechanics and units. Recent and kept answers.
+- **Materials reference** with temperatures, drying, notes of your own, and **Fix a print problem** with causes and fixes.
+- **G-code and Klipper reference** with Marlin equivalents, error explanations, config sections and a glossary.
+- **Quote**: what to charge for a print, minimum order, several copies, saved quotes.
+
+### Workshop and stats
+- Odometer, records and streaks, a calendar of print days, success rate by material and month, monthly cost, why prints failed, CSV export.
+- Maintenance log with ready-made tasks, nozzle wear, spare parts and reminders.
+- Filament inventory (with or without Spoolman), metres left, a shopping list with prices, drying guide and log, colour names, price per gram.
+
+### Pen plotter
+- A full page for Klipper pen plotters (built for an Elegoo Neptune conversion): write text in single-line fonts, templates, worksheets, mail merge, multi-page jobs, paper and pen presets, a pen library, history and re-plot.
+- Live preview of the pen path and an offline preview before anything moves. Nothing is sent to the plotter without you pressing Plot.
+
+### Alerts and rules
+- Alerts with the app closed: finished, failed, paused, CFS humidity, low spool, each with a camera picture. Quiet hours, mute a printer, nozzle temperature drift.
+- **Failure detection** on your home bridge spots spaghetti on the camera (Obico's open model, runs on your NAS), alerts you and can pause the print.
+- Rules on the bridge: run-out, chamber ready, offline, still paused, bed cooled, queue finished, daily and weekly summaries, webhooks, Discord and Home Assistant (MQTT with auto-discovery). Days and hours, templates, a test run and when each rule last ran.
+
+### Everyday extras
+- iPhone: quick actions, `printerhub://` links, open G-code from Files, Siri Shortcuts.
+- Mac: a menu-bar menu of printers, Dock badge, open at login, keep on top, watch a folder, keyboard shortcuts (press ⌘/ to see them).
+- Text size, high contrast, bold text, larger buttons, reduce motion, VoiceOver labels, °F, 12-hour time, grams, side by side on wide screens, and a search for any setting.
+- A built-in Help page with guides, tips and the command reference.
+
+### From anywhere: free and end-to-end encrypted
 - A small home bridge on your NAS, Raspberry Pi or PC, plus a free Cloudflare relay. No open router ports.
 - The app switches between home and away by itself.
 
-**OrcaSlicer (Mac)**
-- Send prints straight from Orca.
-- A live printer panel inside Orca 2.5+ with camera, controls, filaments, history, rules, queue and stats.
+### OrcaSlicer (Mac)
+- Send prints straight from Orca to any printer.
+- A live printer page in Orca's **Device** tab (or the Orca 2.5+ plugin panel): every printer in a sidebar with state, "Finished 04:10" badges and a reconnecting marker; camera, temperatures with small graphs, controls, filaments, queue, history, rules and stats; number keys switch tabs and `[` `]` switch printers; settings check each printer address before saving.
+- 3D bed models of the K2 Plus and U1 for Orca's plate.
 
 ## Quick start
 
