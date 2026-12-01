@@ -121,6 +121,35 @@ class _PrinterPageState extends State<PrinterPage> {
     if (last != null) settings.setText('failSeen.${widget.printer.key}', jobKey(last));
   }
 
+  /// Mute this printer's alerts for a while (or turn them back on).
+  Future<void> _mute() async {
+    final k = 'mute.${widget.printer.key}';
+    if (alertsMuted(widget.printer.key)) {
+      settings.setNumber(k, 0);
+      settings.setFlag('muteAlways.${widget.printer.key}', false);
+      setState(() {});
+      return toast(context, 'Alerts on');
+    }
+    final pick = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const ListTile(title: Text('Mute alerts on this device'), subtitle: Text('Home bridge alerts: Tools → Rules → snooze.')),
+          ListTile(title: const Text('For 1 hour'), onTap: () => Navigator.pop(ctx, 'hour')),
+          ListTile(title: const Text('Until 08:00 tomorrow'), onTap: () => Navigator.pop(ctx, 'tomorrow')),
+          ListTile(title: const Text('Always (until I turn it back on)'), onTap: () => Navigator.pop(ctx, 'always')),
+        ]),
+      ),
+    );
+    if (pick == null || !mounted) return;
+    if (pick == 'always') {
+      settings.setFlag('muteAlways.${widget.printer.key}', true);
+      return setState(() {});
+    }
+    settings.setNumber(k, snoozeUntil(pick).millisecondsSinceEpoch.toDouble());
+    setState(() {});
+  }
+
   void _go(int i) {
     _visited.add(i);
     if (i == 4) _markHistorySeen();
@@ -220,68 +249,47 @@ class _PrinterPageState extends State<PrinterPage> {
             },
           ),
           actions: [
-            IconButton(
-              tooltip: alertsMuted(widget.printer.key) ? 'Alerts muted (tap to unmute)' : 'Mute this printer\'s alerts',
-              icon: Icon(alertsMuted(widget.printer.key)
-                  ? Icons.notifications_off_rounded
-                  : Icons.notifications_none_rounded),
-              onPressed: () async {
-                final k = 'mute.${widget.printer.key}';
-                if (alertsMuted(widget.printer.key)) {
-                  settings.setNumber(k, 0);
-                  settings.setFlag('muteAlways.${widget.printer.key}', false);
-                  setState(() {});
-                  return toast(context, 'Alerts on');
+            // One ⋯ menu for this printer's other screens and its alert mute
+            // (the app-wide bell lives on the home screen only).
+            PopupMenuButton<String>(
+              tooltip: 'More for this printer',
+              icon: const Icon(Icons.more_vert_rounded),
+              onSelected: (v) {
+                switch (v) {
+                  case 'console':
+                    Navigator.push(context, MaterialPageRoute(builder: (_) => ConsolePage(client: _client)));
+                  case 'screen':
+                    Navigator.push(context, MaterialPageRoute(builder: (_) => ScreenPage(client: _client)));
+                  case 'help':
+                    HelpPage.open(context, client: _client);
+                  case 'mute':
+                    _mute();
                 }
-                final pick = await showModalBottomSheet<String>(
-                  context: context,
-                  builder: (ctx) => SafeArea(
-                    child: Column(mainAxisSize: MainAxisSize.min, children: [
-                      const ListTile(title: Text('Mute alerts on this device'),
-                          subtitle: Text('Home bridge alerts: Tools → Rules → snooze.')),
-                      ListTile(title: const Text('For 1 hour'), onTap: () => Navigator.pop(ctx, 'hour')),
-                      ListTile(title: const Text('Until 08:00 tomorrow'), onTap: () => Navigator.pop(ctx, 'tomorrow')),
-                      ListTile(title: const Text('Always (until I turn it back on)'), onTap: () => Navigator.pop(ctx, 'always')),
-                    ]),
-                  ),
-                );
-                if (pick == null || !mounted) return;
-                if (pick == 'always') {
-                  settings.setFlag('muteAlways.${widget.printer.key}', true);
-                  return setState(() {});
-                }
-                settings.setNumber(k, snoozeUntil(pick).millisecondsSinceEpoch.toDouble());
-                setState(() {});
               },
+              itemBuilder: (_) => [
+                const PopupMenuItem(value: 'console', child: ListTile(leading: Icon(Icons.terminal), title: Text('Console'))),
+                if (_client.hasScreen)
+                  const PopupMenuItem(value: 'screen', child: ListTile(leading: Icon(Icons.touch_app_rounded), title: Text('Printer screen'))),
+                const PopupMenuItem(value: 'help', child: ListTile(leading: Icon(Icons.help_outline_rounded), title: Text('Help'))),
+                PopupMenuItem(
+                  value: 'mute',
+                  child: ListTile(
+                    leading: Icon(alertsMuted(widget.printer.key) ? Icons.notifications_active_outlined : Icons.notifications_off_outlined),
+                    title: Text(alertsMuted(widget.printer.key) ? 'Turn alerts back on' : 'Mute this printer\'s alerts…'),
+                  ),
+                ),
+              ],
             ),
-            IconButton(
-              tooltip: 'Console',
-              icon: const Icon(Icons.terminal),
-              onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => ConsolePage(client: _client)),
-              ),
-            ),
-            // Phones: no room in the title bar (Help is also in Settings → About).
-            if (MediaQuery.sizeOf(context).width >= 600)
-              IconButton(
-                tooltip: 'Help',
-                icon: const Icon(Icons.help_outline_rounded),
-                onPressed: () => HelpPage.open(context, client: _client),
-              ),
             const SizedBox(width: 4),
             StreamBuilder<PrinterStatus>(
               stream: _client.stream,
               initialData: _client.status,
               builder: (_, s) => Row(mainAxisSize: MainAxisSize.min, children: [
-                if (_client.hasScreen)
-                  IconButton(
-                    tooltip: 'Printer screen',
-                    icon: const Icon(Icons.touch_app_rounded),
-                    onPressed: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (_) => ScreenPage(client: _client)),
-                    ),
+                // Status only: alerts for this printer are muted (⋯ turns them back on).
+                if (alertsMuted(widget.printer.key))
+                  Tooltip(
+                    message: 'Alerts muted for this printer',
+                    child: Padding(padding: const EdgeInsets.only(right: 8), child: Icon(Icons.notifications_off_rounded, color: C.muted, size: 20)),
                   ),
                 if (_client.viaRelay && s.data!.online)
                   Tooltip(
