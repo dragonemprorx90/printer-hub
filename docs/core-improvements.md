@@ -2627,6 +2627,9 @@ Each action kept its one home; nothing was removed from the app.
 | Overview | Separate temperature gauges and chart panels | One Temperatures panel |
 | Printer page header | Bell (mute) button | ⋯ menu → Mute this printer's alerts (a small muted icon shows when it's on) |
 | Printer page header | Console and Help buttons, Printer screen button | ⋯ menu (Console, Printer screen, Help) |
+| Home card, long-press sheet | Light, Pause, Resume, Print again, Heaters off | Printer page (Overview); the sheet's "Overview" row goes there |
+| Home card, long-press sheet | Console | Printer page ⋯ menu |
+| Home card, long-press sheet | Workshop | Tools tab (the sheet's "Tools and Workshop" row) |
 
 Bug fixed along the way (not counted): a refused websocket handshake no longer raises an uncaught error; its reason shows as the link error
 Bug fixed in the audit (not counted): upload progress and Cancel over the home bridge were not real; there it now shows "Uploading · Stop after this file" and stops the rest of a batch

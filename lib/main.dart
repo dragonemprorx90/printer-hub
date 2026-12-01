@@ -9,7 +9,6 @@ import 'package:hub_link/hub_link.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'camera.dart';
-import 'console_page.dart' show ConsolePage;
 import 'core_help_page.dart';
 import 'core_tips.dart';
 import 'core_util.dart';
@@ -1299,56 +1298,13 @@ class _PrinterCard extends StatelessWidget {
                     builder: (_) => CameraFullscreen(client: client, cameraUrl: printer.cameraUrl, title: printer.name)));
               },
             ),
-            if (s.led != null)
-              ListTile(
-                leading: Icon(s.led! ? Icons.lightbulb_rounded : Icons.lightbulb_outline_rounded),
-                title: Text(s.led! ? 'Light off' : 'Light on'),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  run(context, () => client.setLed(!s.led!));
-                },
-              ),
-            if (s.state == 'printing')
-              ListTile(
-                leading: const Icon(Icons.pause_rounded),
-                title: const Text('Pause'),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  run(context, client.pause);
-                },
-              ),
-            if (s.state == 'paused')
-              ListTile(
-                leading: const Icon(Icons.play_arrow_rounded),
-                title: const Text('Resume'),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  run(context, client.resume);
-                },
-              ),
-            if (s.online && (s.state == 'complete' || s.state == 'cancelled') && (s.filename ?? '').isNotEmpty)
-              ListTile(
-                leading: const Icon(Icons.replay_rounded),
-                title: Text('Print ${s.filename!.split('/').last} again'),
-                onTap: () async {
-                  Navigator.pop(ctx);
-                  if (await confirmPrint(context, client, s.filename!, title: 'Print it again?') && context.mounted) {
-                    run(context, () => client.startPrint(s.filename!), done: 'Print started');
-                  }
-                },
-              ),
-            if (s.online && s.state != 'printing' && s.state != 'paused' && (s.hotendTarget > 0 || s.bedTarget > 0))
-              ListTile(
-                leading: const Icon(Icons.ac_unit_rounded),
-                title: const Text('Heaters off'),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  run(context, () => client.gcode('TURN_OFF_HEATERS'), done: 'Heaters off');
-                },
-              ),
+            // (Light, Pause, Resume, Print again and Heaters off live on the
+            // printer page: one home each. This sheet is for looking and going.)
             // Straight to a tab of the printer page.
             for (final (icon, label, tab) in const [
+              (Icons.dashboard_outlined, 'Overview (pause, light, heaters)', 0),
               (Icons.folder_outlined, 'Files', 2),
+              (Icons.handyman_outlined, 'Tools and Workshop', 3),
               (Icons.history, 'History', 4),
             ])
               ListTile(
@@ -1357,15 +1313,6 @@ class _PrinterCard extends StatelessWidget {
                 onTap: () {
                   Navigator.pop(ctx);
                   Navigator.push(context, MaterialPageRoute(builder: (_) => PrinterPage(printer: printer, tab: tab)));
-                },
-              ),
-            if (s.online)
-              ListTile(
-                leading: const Icon(Icons.terminal_rounded),
-                title: const Text('Console'),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  Navigator.push(context, MaterialPageRoute(builder: (_) => ConsolePage(client: client)));
                 },
               ),
             if (s.online && (s.state == 'printing' || s.state == 'paused') && s.filename != null)
@@ -1378,14 +1325,6 @@ class _PrinterCard extends StatelessWidget {
                   toast(context, 'Status copied');
                 },
               ),
-            ListTile(
-              leading: const Icon(Icons.handyman_outlined),
-              title: const Text('Workshop'),
-              onTap: () {
-                Navigator.pop(ctx);
-                Navigator.push(context, MaterialPageRoute(builder: (_) => WorkshopPage(client: client, printer: printer)));
-              },
-            ),
           ])),
         ),
       );
