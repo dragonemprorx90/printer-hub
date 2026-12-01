@@ -343,7 +343,8 @@ class _WallTile extends StatelessWidget {
           )
         else
           Stack(children: [
-            PrinterCamera(client: client, cameraUrl: printer.cameraUrl),
+            // From away, one picture every 5 s per tile (full screen stays live).
+            PrinterCamera(client: client, cameraUrl: printer.cameraUrl, relayEvery: const Duration(seconds: 5)),
             Positioned(
               top: 4,
               right: 4,

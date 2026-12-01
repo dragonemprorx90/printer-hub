@@ -2,7 +2,7 @@
 
 What changed in Printer Hub's core screens in this round: the printer page, Control, Files, History, the console, Settings, notifications, the home screen and printer list, the Wall, the camera, the U1 panels and printer screen, updates, and the shared widgets. Everything is on branch `core-2000`. Nothing here moves or heats a printer by itself: every action still needs your tap, and actions that move, heat or stop a printer ask first as before (more of them now ask during a print).
 
-**2277 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 259 code features (items 2019–2277).** The bugs found and fixed are listed in the audit below; they aren't counted.
+**2283 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 265 code features (items 2019–2283).** The bugs found and fixed are listed in the audit below; they aren't counted.
 
 ## How this list counts
 
@@ -2571,6 +2571,12 @@ The round stopped short of the planned two halves of about 250. The ideas left f
 2275. [tool] Printer page: grams and cost so far use your filament settings, matching History and the finished alert
 2276. [tool] Desktop: Ctrl/Cmd+R and F5 refresh Files and History
 2277. [tool] °F: the chamber-heating message follows the temperature setting
+2278. [tool] Camera Wall from away: each tile fetches a picture every 5 s through the home bridge instead of about 3 a second (full screen stays live)
+2279. [tool] Many printers: the background refresh after connecting is spread out and not repeated within 5 minutes of one that worked
+2280. [tool] Mac watch folder: checking it no longer stalls the screen on a network or USB folder
+2281. [tool] Mac watch folder: a file still being written is left for the next round instead of being sent half-written
+2282. [tool] Orca inbox on the Mac: printers reached through the home bridge are checked once a minute, not every 20 s
+2283. [tool] While you were away: adds each printer's news as its history arrives (up to 30 s), so slow or remote printers aren't left out; closing it keeps it closed
 Bug fixed along the way (not counted): a refused websocket handshake no longer raises an uncaught error; its reason shows as the link error
 Bug fixed in the audit (not counted): upload progress and Cancel over the home bridge were not real; there it now shows "Uploading · Stop after this file" and stops the rest of a batch
 Bug fixed in the audit (not counted): tapping Retry now twice could open a second, leaked websocket

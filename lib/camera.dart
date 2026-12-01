@@ -295,6 +295,10 @@ class PrinterCamera extends StatefulWidget {
   /// Decode frames at the camera's full size (fullscreen, where you can zoom
   /// in); otherwise at the size they're shown.
   final bool fullSize;
+
+  /// From away, how often to fetch a picture through the home bridge (a
+  /// Wall of many tiles asks less often than a printer's own page).
+  final Duration relayEvery;
   const PrinterCamera({
     super.key,
     required this.client,
@@ -302,6 +306,7 @@ class PrinterCamera extends StatefulWidget {
     this.fit = BoxFit.cover,
     this.missing,
     this.fullSize = false,
+    this.relayEvery = const Duration(milliseconds: 300),
   });
 
   @override
@@ -417,7 +422,7 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
       _frame = f;
       _tick();
       _set(_Mode.mjpeg);
-      await Future.delayed(const Duration(milliseconds: 300));
+      await Future.delayed(widget.relayEvery);
     }
   }
 

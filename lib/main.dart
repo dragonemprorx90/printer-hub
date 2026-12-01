@@ -279,12 +279,15 @@ class _PrinterListPageState extends State<PrinterListPage> {
     _watchBusy = true;
     try {
       final since = settings.number('watch.since', DateTime.now().millisecondsSinceEpoch.toDouble());
+      // Asynchronous file calls: a network or USB folder mustn't stall the screen.
       final d = Directory(dir);
-      if (!d.existsSync()) return;
-      final fresh = [
-        for (final f in d.listSync().whereType<File>())
-          if (f.path.toLowerCase().endsWith('.gcode') && f.lastModifiedSync().millisecondsSinceEpoch > since) f,
-      ];
+      if (!await d.exists()) return;
+      final fresh = <File>[];
+      await for (final f in d.list().where((e) => e is File).cast<File>()) {
+        if (!f.path.toLowerCase().endsWith('.gcode')) continue;
+        final t = (await f.lastModified()).millisecondsSinceEpoch;
+        if (t > since) fresh.add(f);
+      }
       if (fresh.isEmpty) {
         if (settings.number('watch.since', -1) < 0) settings.setNumber('watch.since', since);
         return;
@@ -292,18 +295,23 @@ class _PrinterListPageState extends State<PrinterListPage> {
       // Wait until each file stops growing (a big file can take a while to
       // write), checking every 2 s for up to a minute.
       for (var i = 0; i < 30; i++) {
-        final sizes = [for (final f in fresh) f.lengthSync()];
+        final sizes = [for (final f in fresh) await f.length()];
         await Future.delayed(const Duration(seconds: 2));
         if (!mounted) return;
-        if ([for (final f in fresh) f.lengthSync()].join() == sizes.join()) break;
+        if ([for (final f in fresh) await f.length()].join() == sizes.join()) break;
       }
       // Next time, look past the newest file handled (not "now", which would
       // skip a file written while these were being listed).
       settings.setNumber('watch.since',
-          fresh.map((f) => f.lastModifiedSync().millisecondsSinceEpoch).reduce((a, b) => a > b ? a : b).toDouble());
+          // (Read again now they've finished writing: a growing file's time moves on.)
+          [for (final f in fresh) (await f.lastModified()).millisecondsSinceEpoch].reduce((a, b) => a > b ? a : b).toDouble());
       for (final f in fresh) {
         if (!mounted) return;
-        await _fromOrca((name: f.uri.pathSegments.last, bytes: await f.readAsBytes(), print: true, printer: printerSlug(target.name)));
+        final bytes = await f.readAsBytes();
+        // Still being written after the wait: not now (a half file would print).
+        // Its newer time brings it back next round, whole.
+        if (await f.length() != bytes.length) continue;
+        await _fromOrca((name: f.uri.pathSegments.last, bytes: bytes, print: true, printer: printerSlug(target.name)));
       }
     } catch (e) {
       debugPrint('Watch folder: $e');
@@ -312,13 +320,18 @@ class _PrinterListPageState extends State<PrinterListPage> {
     }
   }
 
+  int _inboxRound = 0;
+
   Future<void> _checkInbox() async {
     if (_inboxBusy) return;
     _inboxBusy = true;
+    _inboxRound++;
     try {
       for (final p in [..._printers]) {
         final c = clientFor(p);
         if (!c.status.online) continue;
+        // Through the home bridge every request counts: once a minute, not every 20 s.
+        if (c.viaRelay && _inboxRound % 3 != 0) continue;
         try {
           for (final name in await takeInbox(c)) {
             if (mounted) toast(context, 'Opened $name from your phone in OrcaSlicer');
@@ -524,19 +537,26 @@ class _PrinterListPageState extends State<PrinterListPage> {
 
   /// "While you were away…", worked out a few seconds after opening.
   String _away = '';
+  bool _awayClosed = false;
   int _tipShift = 0; // tapping the tip shows the next one
 
   Future<void> _whileAway() async {
     final since = DateTime.fromMillisecondsSinceEpoch(settings.number('lastOpen', 0).toInt());
     settings.setNumber('lastOpen', DateTime.now().millisecondsSinceEpoch.toDouble());
     if (since.millisecondsSinceEpoch == 0) return;
-    await Future.delayed(const Duration(seconds: 6)); // History loads when each printer connects
-    if (!mounted) return;
-    final text = awaySummary([
-      for (final p in _printers)
-        if (clientFor(p).lastHistory case final h?) (p.name, h.$1),
-    ], since);
-    if (text.isNotEmpty && mounted) setState(() => _away = text);
+    // History loads as each printer connects (slower from away): add each
+    // printer's news as it comes in, for up to 30 s.
+    for (var i = 0; i < 10; i++) {
+      await Future.delayed(const Duration(seconds: 3));
+      if (!mounted || _awayClosed) return;
+      final have = [
+        for (final p in _printers)
+          if (clientFor(p).lastHistory case final h?) (p.name, h.$1),
+      ];
+      final text = awaySummary(have, since);
+      if (text != _away) setState(() => _away = text);
+      if (have.length == _printers.length) return; // everyone's in
+    }
   }
 
   Stream<void>? _fleetStream;
@@ -873,7 +893,10 @@ class _PrinterListPageState extends State<PrinterListPage> {
                             IconButton(
                               tooltip: 'Dismiss',
                               icon: const Icon(Icons.close_rounded, size: 18),
-                              onPressed: () => setState(() => _away = ''),
+                              onPressed: () => setState(() {
+                                _away = '';
+                                _awayClosed = true; // later printers' news doesn't bring it back
+                              }),
                             ),
                           ]),
                         ),

@@ -1990,10 +1990,27 @@ class MoonrakerClient {
   final lastDir = <String, (List<String>, List<GcodeFile>)>{};
 
   /// Warm the Files and History tabs once per connection, off the UI path.
+  DateTime? _prefetchedAt;
+
+  /// The top folder and the history, loaded in the background after a
+  /// connect: at most every 5 minutes (Klipper restarts and bridge
+  /// reconnects come often), and a little apart for each printer so many
+  /// printers don't all ask at once.
   void _prefetch() {
-    directory('').ignore();
-    historyAndTotals().ignore();
+    final now = DateTime.now();
+    // (Never skipped while there's no history yet.)
+    if (lastHistory != null && _prefetchedAt != null && now.difference(_prefetchedAt!) < const Duration(minutes: 5)) return;
+    final wait = prefetchSpread.inMilliseconds <= 0 ? 0 : math.Random().nextInt(prefetchSpread.inMilliseconds);
+    Future.delayed(Duration(milliseconds: wait), () {
+      if (_closed) return;
+      directory('').ignore();
+      // The 5 minutes count from a refresh that worked.
+      historyAndTotals().then((_) => _prefetchedAt = DateTime.now()).ignore();
+    });
   }
+
+  /// How far apart printers' background refreshes are spread (tests: zero).
+  static Duration prefetchSpread = const Duration(milliseconds: 2500);
 
   /// Jobs and totals fetched together; also refreshes [lastHistory].
   Future<(List<PrintJob>, HistoryTotals)> historyAndTotals() async {
