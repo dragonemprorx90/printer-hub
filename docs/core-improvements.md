@@ -2,7 +2,7 @@
 
 What changed in Printer Hub's core screens in this round: the printer page, Control, Files, History, the console, Settings, notifications, the home screen and printer list, the Wall, the camera, the U1 panels and printer screen, updates, and the shared widgets. Everything is on branch `core-2000`. Nothing here moves or heats a printer by itself: every action still needs your tap, and actions that move, heat or stop a printer ask first as before (more of them now ask during a print).
 
-**2196 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 178 code features (items 2019–2196).** The bugs found and fixed are listed in the audit below; they aren't counted.
+**2200 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 182 code features (items 2019–2200).** The bugs found and fixed are listed in the audit below; they aren't counted.
 
 ## How this list counts
 
@@ -2490,6 +2490,10 @@ The round stopped short of the planned two halves of about 250. The ideas left f
 2194. [tool] Add printer: API key, camera, connection and slicer are under "More options" (open when editing a printer that uses them)
 2195. [tool] Printer health: Moonraker's news (breaking changes, security notices) that aren't dismissed
 2196. [tool] Printer health: MCU load, with a warning when it's over 80%
+2197. [tool] Settings, Alerts: on iPhone and iPad it says plainly that alerts come only while the app is open or just left
+2198. [tool] Alerts (Android): the 25/50/75% progress alert shows a progress bar and updates quietly
+2199. [tool] Control, Macros: "Run with parameters" fills in the macro's own parameters with their defaults, read from the printer's config
+2200. [tool] Control, Macros: a parameter left empty is left out, so the macro uses its default
 Bug fixed along the way (not counted): a refused websocket handshake no longer raises an uncaught error; its reason shows as the link error
 Bug fixed in the audit (not counted): upload progress and Cancel over the home bridge were not real; there it now shows "Uploading · Stop after this file" and stops the rest of a batch
 Bug fixed in the audit (not counted): tapping Retry now twice could open a second, leaked websocket

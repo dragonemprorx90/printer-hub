@@ -1019,6 +1019,7 @@ class MoonrakerClient {
       status.raw.clear();
       status.online = true;
       klippy = null;
+      _cfgSettings = null; // Klipper (re)started: its config may have changed
       _failures = 0;
       linkError = null;
       if (res is Map && res['status'] is Map) {
@@ -1452,6 +1453,17 @@ class MoonrakerClient {
       savePending: cf['save_config_pending'] == true,
       mcuVersion: res?['status']?['mcu']?['mcu_version'] as String?,
     );
+  }
+
+  Map? _cfgSettings; // Klipper's parsed config, read once for macro hints
+
+  /// The parameters a macro reads (`params.TEMP|default(200)`), from its
+  /// config: (name, default or null). Read-only.
+  Future<List<(String, String?)>> macroParams(String macro) async {
+    _cfgSettings ??= (await _call('printer.objects.query', {
+      'objects': {'configfile': ['settings']}
+    }))?['status']?['configfile']?['settings'] as Map?;
+    return macroParamsIn('${_cfgSettings?['gcode_macro ${macro.toLowerCase()}']?['gcode'] ?? ''}');
   }
 
   /// Klipper's min_extrude_temp for the extruder (default 170), read once
@@ -2301,6 +2313,18 @@ Map<String, dynamic> gcodeMeta(String text) {
 }
 
 /// Stops an [MoonrakerClient.upload] part-way.
+/// The parameters a macro's G-code template reads: params.X or params['X'],
+/// with its |default(…) when given. Upper case, first use wins.
+List<(String, String?)> macroParamsIn(String gcode) {
+  final out = <String, String?>{};
+  for (final m in RegExp(r'''params(?:\.(\w+)|\[\s*['"](\w+)['"]\s*\])(?:\s*\|\s*default\(\s*([^)]*?)\s*\))?''').allMatches(gcode)) {
+    final name = (m[1] ?? m[2]!).toUpperCase();
+    final d = m[3]?.replaceAll(RegExp('''^['"]|['"]\$'''), '');
+    if (!out.containsKey(name) || (out[name] == null && d != null)) out[name] = d;
+  }
+  return [for (final e in out.entries) (e.key, e.value)];
+}
+
 /// The MCU's load from Klipper's mcu last_stats, 0–1+ (Mainsail's formula).
 double? mcuLoad(Object? stats) {
   if (stats is! Map || stats['mcu_task_avg'] is! num || stats['mcu_task_stddev'] is! num) return null;

@@ -565,10 +565,16 @@ class _ControlTabState extends State<ControlTab> {
   Future<void> _runMacro(String m, bool busy, {bool withParams = false}) async {
     var script = m;
     if (withParams) {
+      // The macro's own parameters, filled with their defaults to edit.
+      final known = await c.macroParams(m).catchError((_) => <(String, String?)>[]);
+      if (!mounted) return;
       final params = await askText(context, 'Run $m with parameters',
-          hint: 'e.g. TEMP=220 SPEED=50', action: 'Run');
+          initial: [for (final (n, d) in known) '$n=${d ?? ''}'].join(' '),
+          hint: known.isEmpty ? 'e.g. TEMP=220 SPEED=50' : 'Change the values, or remove ones to use the macro\'s default',
+          action: 'Run');
       if (params == null || !mounted) return;
-      script = '$m $params'.trim();
+      // A parameter left empty (NAME=) is left out: the macro uses its default.
+      script = '$m ${params.split(RegExp(r'\s+')).where((t) => !t.endsWith('=')).join(' ')}'.trim();
       if (busy &&
           (!await confirm(context, 'Run $m during the print?',
                   message: 'A print is running. Macros can move the printer or change temperatures.', action: 'Run') ||

@@ -649,7 +649,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                 ),
                 Text(
-                  'Alerts arrive while Printer Hub is open or in the background. '
+                  '${Platform.isIOS ? 'On iPhone and iPad, alerts arrive while Printer Hub is open; iOS stops it a little after you leave it, so check back on long prints. ' : 'Alerts arrive while Printer Hub is open or in the background. '}'
                   'The system may ask you to allow notifications the first time. '
                   'Failure alerts need the detector on your home bridge (see the setup guide); '
                   'pausing on a failure is set per printer, on its screen.',

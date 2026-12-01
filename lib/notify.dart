@@ -115,7 +115,7 @@ Future<void> initNotifications() async {
         ? ('progress', 'Print progress', Importance.low)
         : ('prints', 'Print alerts', Importance.high);
 
-Future<void> notify(String title, String body, {String? printerKey, int? replace, bool urgent = false}) async {
+Future<void> notify(String title, String body, {String? printerKey, int? replace, bool urgent = false, int? progress}) async {
   if (!_ready) return;
   await _plugin.show(
     // [replace]: the same id updates one alert instead of stacking (progress).
@@ -130,7 +130,13 @@ Future<void> notify(String title, String body, {String? printerKey, int? replace
       iOS: DarwinNotificationDetails(presentSound: !settings.flag('notifySilent', false), threadIdentifier: printerKey),
       android: switch (alertChannel(urgent: urgent, progress: replace != null)) {
         (final id, final name, final imp) => AndroidNotificationDetails(id, name,
-            importance: imp, priority: imp == Importance.low ? Priority.low : Priority.high),
+            importance: imp,
+            priority: imp == Importance.low ? Priority.low : Priority.high,
+            // Progress alerts show a bar and update quietly.
+            showProgress: progress != null,
+            maxProgress: 100,
+            progress: progress ?? 0,
+            onlyAlertOnce: progress != null),
       },
     ),
   );
@@ -253,7 +259,7 @@ void watchPrinter(Printer p, MoonrakerClient c) {
           if (voiceOver) SemanticsService.announce('${p.name}: $q percent done', TextDirection.ltr);
           // One progress alert per printer that updates, not three stacked ones.
           if (settings.flag('notifyQuarters', false)) {
-            _say(p.key, '${p.name}: $q% done', file, replace: 100000 + p.key.hashCode.abs() % 100000);
+            _say(p.key, '${p.name}: $q% done', file, replace: 100000 + p.key.hashCode.abs() % 100000, progress: q);
           }
         }
       }
@@ -382,11 +388,11 @@ void unwatchPrinter(String key) {
 
 /// Local alerts, unless this printer is muted or it's quiet hours
 /// (Settings → Notifications). [urgent] ones still come in quiet hours.
-void _say(String key, String title, String body, {bool urgent = false, int? replace}) {
+void _say(String key, String title, String body, {bool urgent = false, int? replace, int? progress}) {
   if (alertsMuted(key)) return;
   final from = settings.text('quietFrom'), to = settings.text('quietTo');
   if (!urgent && from.isNotEmpty && to.isNotEmpty && inWindow(DateTime.now(), from: from, to: to)) return;
-  notify(title, body, printerKey: key, replace: replace, urgent: urgent);
+  notify(title, body, printerKey: key, replace: replace, urgent: urgent, progress: progress);
 }
 
 /// Muted with "Mute alerts" on the printer page, until a time.

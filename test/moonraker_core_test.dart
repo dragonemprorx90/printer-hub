@@ -184,4 +184,15 @@ void main() {
     expect(await c.webcams(), ['http://127.0.0.1/webcam/?action=stream']);
     await s.close(force: true);
   });
+
+  test('macro parameters and their defaults', () {
+    const g = '''
+{% set bed = params.BED|default(60)|float %}
+{% set ext = params['EXTRUDER'] | default("200") %}
+{% if params.CHAMBER %}M141 S{params.CHAMBER}{% endif %}
+{% set b2 = params.BED %}
+''';
+    expect(macroParamsIn(g), [('BED', '60'), ('EXTRUDER', '200'), ('CHAMBER', null)]);
+    expect(macroParamsIn('G28'), isEmpty);
+  });
 }
