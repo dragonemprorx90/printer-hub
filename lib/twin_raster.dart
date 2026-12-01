@@ -34,6 +34,11 @@ class RasterFrame {
   final List<int> groupColors; // ARGB per group, for untinted triangles
   final bool cutaway;
   final List<double> turns;
+
+  /// The one group that moves from frame to frame (the door while it swings), or
+  /// -1. Everything else is drawn once and kept (see [RasterCache]), so each
+  /// frame only redraws this group: the swing stays smooth at full quality.
+  final int late;
   const RasterFrame(
     this.width,
     this.height,
@@ -42,9 +47,23 @@ class RasterFrame {
     this.groupColors,
     this.cutaway, [
     this.turns = const [],
+    this.late = -1,
   ]);
 
-  List<Object> toMessage() => [width, height, view, offsets, groupColors, cutaway, turns];
+  /// What the kept picture depends on: everything but the [late] group's turn.
+  String get baseKey => [
+    width,
+    height,
+    ...view,
+    ...offsets,
+    ...groupColors,
+    cutaway,
+    late,
+    for (var i = 0; i < turns.length; i++)
+      if (i ~/ 3 != late) turns[i],
+  ].join(',');
+
+  List<Object> toMessage() => [width, height, view, offsets, groupColors, cutaway, turns, late];
   static RasterFrame fromMessage(List m) => RasterFrame(
     m[0] as int,
     m[1] as int,
@@ -53,13 +72,20 @@ class RasterFrame {
     (m[4] as List).cast<int>(),
     m[5] as bool,
     (m[6] as List).cast<double>(),
+    m[7] as int,
   );
 }
 
 /// RGBA pixels (not premultiplied) of [groups] seen as [f] describes, and the
 /// depth buffer (1/depth per pixel, 0 = empty; glass leaves no depth) so lines
 /// drawn on top can be hidden behind solid parts. Empty pixels are transparent.
-(Uint8List, Float32List) rasterize(List<RasterGroup> groups, RasterFrame f) {
+/// The picture of everything but a frame's moving group, kept between frames.
+class RasterCache {
+  String? key;
+  Float32List? invDepth, rgb, alpha;
+}
+
+(Uint8List, Float32List) rasterize(List<RasterGroup> groups, RasterFrame f, {RasterCache? cache}) {
   final w = f.width, h = f.height, view = f.view;
   final ex = view[0], ey = view[1], ez = view[2], fx = view[3], fy = view[4], fz = view[5];
   final rx = view[6], ry = view[7], ux = view[8], uy = view[9], uz = view[10];
@@ -202,46 +228,73 @@ class RasterFrame {
     }
   }
 
-  for (var gi = 0; gi < groups.length; gi++) {
-    final g = groups[gi], v = g.v, tint = g.tint;
-    final dx = f.offsets[gi * 3], dy = f.offsets[gi * 3 + 1], dz = f.offsets[gi * 3 + 2];
-    turnFor(gi);
-    for (var i = 0, t = 0; i < v.length; i += 9, t++) {
-      final tv = tint == null ? 0 : tint[t];
-      final mat = tv >>> 24;
-      if (!f.cutaway && mat == rasterInside) continue;
-      if (!project(v, i, dx, dy, dz)) continue;
-      final see = mat == rasterGlass || mat == rasterDarkGlass || (mat == rasterShell && f.cutaway);
-      // Coloured models: faces turned away are skipped (hidden anyway; faster).
-      if (tint != null && !see) {
-        final area = (sx[1] - sx[0]) * (sy[2] - sy[0]) - (sx[2] - sx[0]) * (sy[1] - sy[0]);
-        if (area > 0) continue;
+  // Draws [which] groups: solid parts with the depth test, then their glass far to near.
+  void drawGroups(Iterable<int> which) {
+    glass.clear();
+    for (final gi in which) {
+      final g = groups[gi], v = g.v, tint = g.tint;
+      final dx = f.offsets[gi * 3], dy = f.offsets[gi * 3 + 1], dz = f.offsets[gi * 3 + 2];
+      turnFor(gi);
+      for (var i = 0, t = 0; i < v.length; i += 9, t++) {
+        final tv = tint == null ? 0 : tint[t];
+        final mat = tv >>> 24;
+        if (!f.cutaway && mat == rasterInside) continue;
+        if (!project(v, i, dx, dy, dz)) continue;
+        final see = mat == rasterGlass || mat == rasterDarkGlass || (mat == rasterShell && f.cutaway);
+        // Coloured models: faces turned away are skipped (hidden anyway; faster).
+        if (tint != null && !see) {
+          final area = (sx[1] - sx[0]) * (sy[2] - sy[0]) - (sx[2] - sx[0]) * (sy[1] - sy[0]);
+          if (area > 0) continue;
+        }
+        if (see) {
+          glass.add((
+            sz[0] + sz[1] + sz[2],
+            gi,
+            i,
+            mat == rasterGlass
+                ? 0.22
+                : mat == rasterDarkGlass
+                ? 0.62
+                : 0.06,
+          ));
+          continue;
+        }
+        shade(g, i, tv == 0 ? f.groupColors[gi] : (0xFF000000 | (tv & 0xFFFFFF)));
+        fill(1, nudge: mat == rasterDecal ? 1.004 : 1);
       }
-      if (see) {
-        glass.add((
-          sz[0] + sz[1] + sz[2],
-          gi,
-          i,
-          mat == rasterGlass
-              ? 0.22
-              : mat == rasterDarkGlass
-              ? 0.62
-              : 0.06,
-        ));
-        continue;
-      }
-      shade(g, i, tv == 0 ? f.groupColors[gi] : (0xFF000000 | (tv & 0xFFFFFF)));
-      fill(1, nudge: mat == rasterDecal ? 1.004 : 1);
+    }
+    // Glass and see-through covers: far to near.
+    glass.sort((a, b) => a.$1.compareTo(b.$1));
+    for (final (_, gi, i, a) in glass) {
+      final g = groups[gi];
+      turnFor(gi);
+      project(g.v, i, f.offsets[gi * 3], f.offsets[gi * 3 + 1], f.offsets[gi * 3 + 2]);
+      shade(g, i, 0xFF000000 | (g.tint![i ~/ 9] & 0xFFFFFF));
+      fill(a);
     }
   }
-  // Glass and see-through covers: far to near.
-  glass.sort((a, b) => a.$1.compareTo(b.$1));
-  for (final (_, gi, i, a) in glass) {
-    final g = groups[gi];
-    turnFor(gi);
-    project(g.v, i, f.offsets[gi * 3], f.offsets[gi * 3 + 1], f.offsets[gi * 3 + 2]);
-    shade(g, i, 0xFF000000 | (g.tint![i ~/ 9] & 0xFFFFFF));
-    fill(a);
+
+  final late = f.late >= 0 && f.late < groups.length ? f.late : -1;
+  if (late < 0 || cache == null) {
+    drawGroups([for (var i = 0; i < groups.length; i++) i]);
+  } else {
+    final key = f.baseKey;
+    if (cache.key == key) {
+      invDepth.setAll(0, cache.invDepth!);
+      rgb.setAll(0, cache.rgb!);
+      alpha.setAll(0, cache.alpha!);
+    } else {
+      drawGroups([
+        for (var i = 0; i < groups.length; i++)
+          if (i != late) i,
+      ]);
+      cache
+        ..key = key
+        ..invDepth = Float32List.fromList(invDepth)
+        ..rgb = Float32List.fromList(rgb)
+        ..alpha = Float32List.fromList(alpha);
+    }
+    drawGroups([late]);
   }
 
   _smoothEdges(rgb, alpha, w, h);
@@ -250,10 +303,11 @@ class RasterFrame {
   for (var p = 0; p < w * h; p++) {
     final a = alpha[p];
     if (a <= 0) continue;
-    out[p * 4] = rgb[p * 3].round().clamp(0, 255);
-    out[p * 4 + 1] = rgb[p * 3 + 1].round().clamp(0, 255);
-    out[p * 4 + 2] = rgb[p * 3 + 2].round().clamp(0, 255);
-    out[p * 4 + 3] = (a * 255).round();
+    // Colours are already 0..255 (shading clamps them); Uint8List truncates.
+    out[p * 4] = (rgb[p * 3] + 0.5).toInt();
+    out[p * 4 + 1] = (rgb[p * 3 + 1] + 0.5).toInt();
+    out[p * 4 + 2] = (rgb[p * 3 + 2] + 0.5).toInt();
+    out[p * 4 + 3] = (a * 255 + 0.5).toInt();
   }
   return (out, invDepth);
 }
@@ -262,21 +316,31 @@ class RasterFrame {
 /// from its neighbours (an edge, including the outline against the
 /// background), it is blended with them. Flat areas are left sharp.
 void _smoothEdges(Float32List rgb, Float32List alpha, int w, int h) {
+  // Brightness of every pixel once (it was worked out five times per pixel).
+  final luma = Float32List(w * h);
+  for (var p = 0; p < w * h; p++) {
+    final a = alpha[p];
+    if (a > 0) luma[p] = (rgb[p * 3] * 0.3 + rgb[p * 3 + 1] * 0.59 + rgb[p * 3 + 2] * 0.11) * a / 255;
+  }
+  // Only edge pixels change; their neighbours are read from untouched copies.
   final r0 = Float32List.fromList(rgb), a0 = Float32List.fromList(alpha);
-  double luma(int p) => (r0[p * 3] * 0.3 + r0[p * 3 + 1] * 0.59 + r0[p * 3 + 2] * 0.11) * a0[p] / 255;
   for (var y = 1; y < h - 1; y++) {
-    for (var x = 1; x < w - 1; x++) {
-      final p = y * w + x;
-      final l = luma(p), n = luma(p - w), s = luma(p + w), e = luma(p + 1), wv = luma(p - 1);
-      final hi = math.max(l, math.max(math.max(n, s), math.max(e, wv)));
-      final lo = math.min(l, math.min(math.min(n, s), math.min(e, wv)));
+    for (var x = 1, p = y * w + 1; x < w - 1; x++, p++) {
+      final l = luma[p], n = luma[p - w], s = luma[p + w], e = luma[p + 1], wv = luma[p - 1];
+      final hi = math.max(math.max(l, n), math.max(math.max(s, e), wv));
+      final lo = math.min(math.min(l, n), math.min(math.min(s, e), wv));
       if (hi - lo < 0.12) continue;
       // Blend along the edge: half this pixel, half its four neighbours.
-      var a = a0[p] * 0.5, r = 0.0, g = 0.0, b = 0.0;
-      r += r0[p * 3] * a0[p] * 0.5;
-      g += r0[p * 3 + 1] * a0[p] * 0.5;
-      b += r0[p * 3 + 2] * a0[p] * 0.5;
-      for (final q in [p - w, p + w, p - 1, p + 1]) {
+      final ap = a0[p] * 0.5;
+      var a = ap, r = r0[p * 3] * ap, g = r0[p * 3 + 1] * ap, b = r0[p * 3 + 2] * ap;
+      for (var k = 0; k < 4; k++) {
+        final q = k == 0
+            ? p - w
+            : k == 1
+            ? p + w
+            : k == 2
+            ? p - 1
+            : p + 1;
         final qa = a0[q] * 0.125;
         a += qa;
         r += r0[q * 3] * qa;
@@ -366,6 +430,7 @@ class TwinRasterWorker {
     to.send(inbox.sendPort);
     SendPort? reply;
     var groups = const <RasterGroup>[];
+    final cache = RasterCache();
     inbox.listen((m) {
       if (reply == null) {
         final l = m as List;
@@ -376,7 +441,7 @@ class TwinRasterWorker {
         ];
         return;
       }
-      final (px, depth) = rasterize(groups, RasterFrame.fromMessage(m as List));
+      final (px, depth) = rasterize(groups, RasterFrame.fromMessage(m as List), cache: cache);
       reply!.send([
         TransferableTypedData.fromList([px]),
         TransferableTypedData.fromList([depth]),

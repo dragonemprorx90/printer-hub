@@ -645,8 +645,8 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
   bool _cutaway = false; // x-ray: covers go see-through (the glass door already shows the part)
   // Depth-tested frames from a background isolate (twin_raster.dart). Not under
   // `flutter test`, where the triangle fallback is drawn.
-  // Several workers draw different frames at the same time (a full-quality frame
-  // takes a few hundred ms), so the door swing and orbiting stay sharp.
+  // Two workers draw frames at the same time; each keeps the still parts of the
+  // printer drawn, so the door swing only redraws the door (smooth and sharp).
   List<TwinRasterWorker> _raster = const [];
   int _sent = 0, _shown = 0; // frame numbers: an older frame never replaces a newer one
 
@@ -755,7 +755,9 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
     final m = (id == null ? null : await TwinModel.load(id)) ?? TwinModel.plain(c.status.axisMax);
     if (!mounted || id != _modelId) return;
     if (!Platform.environment.containsKey('FLUTTER_TEST')) {
-      final n = (Platform.numberOfProcessors - 2).clamp(2, 6);
+      // ponytail: two workers; each keeps the still parts drawn and redraws only the
+      // door while it swings (~70 ms a frame), so two keep the swing smooth.
+      const n = 2;
       Future.wait([for (var i = 0; i < n; i++) TwinRasterWorker.start(m.rasterGroups)]).then((ws) {
         if (!mounted || id != _modelId) {
           for (final w in ws) {
@@ -873,9 +875,17 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
     if (w == null) return;
     _wantKey = key;
     final seq = ++_sent;
-    w.render(RasterFrame(pw, ph, view, offsets, argb, _cutaway, turns)).then((r) {
+    final frame = RasterFrame(pw, ph, view, offsets, argb, _cutaway, turns, m.hasDoor ? 4 : -1);
+    w.render(frame).then((r) {
       if (r == null || !mounted || seq < _shown) return;
       _shown = seq;
+      // Settled view: the other worker draws the still parts too (result unused), so
+      // a door swing starts at once on both.
+      if (!_interacting && !_door.isAnimating && m.hasDoor) {
+        for (final o in _raster) {
+          if (!identical(o, w) && !o.busy) o.render(frame);
+        }
+      }
       final (px, depth) = r;
       ui.decodeImageFromPixels(px, pw, ph, ui.PixelFormat.rgba8888, (img) {
         if (!mounted || seq < _shown) return img.dispose(); // a newer frame got here first
