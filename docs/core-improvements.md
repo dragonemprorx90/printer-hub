@@ -2,7 +2,7 @@
 
 What changed in Printer Hub's core screens in this round: the printer page, Control, Files, History, the console, Settings, notifications, the home screen and printer list, the Wall, the camera, the U1 panels and printer screen, updates, and the shared widgets. Everything is on branch `core-2000`. Nothing here moves or heats a printer by itself: every action still needs your tap, and actions that move, heat or stop a printer ask first as before (more of them now ask during a print).
 
-**2018 numbered items: 272 code features and 1746 content entries.** The bugs found and fixed are listed in the audit below; they aren't counted.
+**2133 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 115 code features (items 2019–2133).** The bugs found and fixed are listed in the audit below; they aren't counted.
 
 ## How this list counts
 
@@ -2197,9 +2197,28 @@ Each entry is one item in a built-in list the app shows and searches (data, not 
 2017. A switched power strip turns the printer and its lights off together.
 2018. Benchy is a quick all-round test after big changes.
 
-## Round 2, first half (in progress): code features
+## Round 2: code features
 
-Real code features only, no reference entries. Numbering continues from the list above. Each batch was checked with `flutter analyze` and `flutter test`; the half-1 audit hasn't run yet.
+Real code features only, no reference entries. Numbering continues from the list above. Every batch passed `flutter analyze` and `flutter test`; the first 110 then went through a separate review. The round stopped short of the planned two halves of about 250: the remaining ideas for these screens either need files other sessions own (`moonraker.dart` for upload progress, a reconnect button and reading printer.cfg; `charts.dart` for tapping a chart bar) or would be padding.
+
+### Audit of round 2 (fixed, not counted)
+
+- The camera said "Reconnecting…" after a failed reconnect when nothing was retrying; a failed reconnect now schedules the next try, and the label shows only while one is pending.
+- What's new kept the last search filtering the list with an empty search box; the search now resets when the page closes.
+- The History tab dot wasn't cleared when the page opened straight on History, and didn't appear until something else rebuilt the page; both are fixed.
+- "What went wrong?" and "Search the help instead" opened Help on whichever tab was used last; they now open on Print problems.
+- Hiding or showing a Wall tile's camera did nothing until the next 30-second refresh; it now answers at once.
+- The Wall cycle could stay held after the hovered tile disappeared; the hold now resets.
+- The fullscreen camera's progress line ran off a phone screen; it now wraps.
+- The printer page's Help button crowded the title on phones; it now shows only on screens 600 px and wider.
+- "Tell me at…" offered an impossible range at 99%; it's now hidden from 99%.
+- A "Tell me at…" alert stayed armed forever after a firmware restart; it now ends on any state other than printing or paused.
+- Find highlighting could shift or crash on characters whose lowercase form is a different length; it now matches without lowercasing.
+- A printer name with / or : broke the fullscreen snapshot's file name; the name is now sanitised.
+- Tidy up counted files in hidden dot folders as deleted and forgot their tags; those folders are now skipped.
+- The "back to default" button only appeared after reopening Settings; it now appears as soon as a value changes.
+- The restore preview counted the printer list as one of the settings; the count is now correct.
+- The printer screen's "Normal" speed was half the old speed; Normal is the old speed again and Fast is quicker.
 
 ### Printer page
 
@@ -2384,7 +2403,15 @@ Real code features only, no reference entries. Numbering continues from the list
 2122. [tool] First layer: a reminder to check it, and where babystepping is
 2123. [tool] History, Failed filter: remove the shown failed prints from history in one go (asks first; files stay)
 2124. [setting] Appearance: Tenths of a degree (214.6° instead of 215°)
-2125. [tool] Printer page: Help button in the title bar
+2125. [tool] Printer page: Help button in the title bar (screens 600 px and wider)
 2126. [tool] Help, Guides: tick steps off as you go
 2127. [tool] Fullscreen camera overlay shows the nozzle and bed temperatures too
 2128. [tool] Find printers: results in name order
+
+### Errors at a glance
+
+2129. [tool] Home cards show Klipper's error when a printer is in an error state
+2130. [tool] Home cards show why an offline printer can't be reached
+2131. [tool] Wall tiles show why an offline printer can't be reached
+2132. [tool] Help, Errors: paste an error message to get the best-matching explanation first
+2133. [tool] Help: the Errors tab's search box says you can paste an error
