@@ -25,18 +25,19 @@ class Palette {
 
   static const dark = Palette(
     isDark: true,
-    bg: Color(0xFF0B0D11),
-    surface: Color(0xFF13161C),
-    surfaceHi: Color(0xFF1C2129),
-    border: Color(0xFF272D38),
+    // 2026-12 "studio" refresh: deeper background, quieter borders.
+    bg: Color(0xFF08090C),
+    surface: Color(0xFF111318),
+    surfaceHi: Color(0xFF191C23),
+    border: Color(0xFF23272F),
     text: Color(0xFFECEFF4),
-    muted: Color(0xFF8F98A8),
+    muted: Color(0xFF8A93A3),
   );
   static const light = Palette(
-    bg: Color(0xFFF3F4F7),
+    bg: Color(0xFFF5F6F8),
     surface: Color(0xFFFFFFFF),
-    surfaceHi: Color(0xFFECEEF2),
-    border: Color(0xFFDDE1E8),
+    surfaceHi: Color(0xFFEEF0F3),
+    border: Color(0xFFE1E4EA),
     text: Color(0xFF12161D),
     muted: Color(0xFF5A6373),
   );
@@ -117,7 +118,7 @@ class C {
 
 /// Corner radii. See docs/designs/ui-style.md.
 class R {
-  static const sm = 8.0, md = 10.0, lg = 14.0, xl = 16.0;
+  static const sm = 8.0, md = 12.0, lg = 16.0, xl = 20.0;
 }
 
 /// Type scale (no colour: add it with `copyWith`, C changes at runtime).
@@ -128,7 +129,7 @@ class T {
   static const small = TextStyle(fontSize: 13);
   static const value = TextStyle(
       fontSize: 15, fontWeight: FontWeight.w600, fontFeatures: [FontFeature.tabularFigures()]);
-  static const title = TextStyle(fontSize: 17, fontWeight: FontWeight.w700, letterSpacing: -0.2);
+  static const title = TextStyle(fontSize: 16, fontWeight: FontWeight.w600, letterSpacing: -0.2);
   static const heading = TextStyle(fontSize: 20, fontWeight: FontWeight.w700, letterSpacing: -0.3);
   static const hero = TextStyle(
       fontSize: 28,
@@ -383,7 +384,11 @@ class Panel extends StatelessWidget {
   final IconData? icon;
   final Widget? trailing;
   final Widget child;
-  final EdgeInsetsGeometry padding;
+  final EdgeInsetsGeometry? padding;
+
+  /// The panel that holds the screen's main thing (the job, the slice
+  /// preview): a soft accent line along its top. One per screen.
+  final bool main;
 
   const Panel({
     super.key,
@@ -391,18 +396,20 @@ class Panel extends StatelessWidget {
     this.icon,
     this.trailing,
     required this.child,
-    this.padding = const EdgeInsets.all(16),
+    this.padding, // 20 on wide screens, 16 on phones
+    this.main = false,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    final pad = padding ?? EdgeInsets.all(MediaQuery.sizeOf(context).width >= 600 ? 20 : 16);
+    final body = Container(
       decoration: BoxDecoration(
         color: C.surface,
         borderRadius: BorderRadius.circular(R.xl),
         border: Border.all(color: C.border),
       ),
-      padding: padding,
+      padding: pad,
       // Transparent Material so list rows and buttons inside show their ink.
       child: Material(
         type: MaterialType.transparency,
@@ -414,25 +421,33 @@ class Panel extends StatelessWidget {
             // At least 32 tall; a header button keeps a full 48 px tap target.
             ConstrainedBox(
               constraints: const BoxConstraints(minHeight: 32),
-              child: Row(children: [
+              child: LayoutBuilder(builder: (context, box) => Row(children: [
                 if (icon != null) ...[
-                  Icon(icon, size: 16, color: C.muted),
-                  const SizedBox(width: 8),
+                  Icon(icon, size: 18, color: C.muted),
+                  const SizedBox(width: 10),
                 ],
+                // Sentence case, like a heading (not a shouted label).
                 Expanded(
-                  child: Text(
-                    title!.toUpperCase(),
-                    overflow: TextOverflow.ellipsis,
-                    style: T.label.copyWith(color: C.muted),
+                  child: Semantics(
+                    header: true,
+                    child: Text(title!, overflow: TextOverflow.ellipsis, style: T.title),
                   ),
                 ),
                 if (trailing != null)
                   // Full-size tap target (48 px), so the header grows to fit it.
-                  Theme(
-                    data: Theme.of(context).copyWith(materialTapTargetSize: MaterialTapTargetSize.padded),
-                    child: trailing!,
+                  // Narrow panels: the buttons shrink a little rather than overflow.
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: (box.maxWidth - 90).clamp(48, double.infinity)), // leave the title room
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: Theme(
+                        data: Theme.of(context).copyWith(materialTapTargetSize: MaterialTapTargetSize.padded),
+                        child: trailing!,
+                      ),
+                    ),
                   ),
-              ]),
+              ])),
             ),
             const SizedBox(height: 12),
           ],
@@ -440,8 +455,84 @@ class Panel extends StatelessWidget {
         ],
       ),
     ));
+    if (!main) return body;
+    // The accent line, clipped to the rounded corners.
+    return Stack(children: [
+      body,
+      Positioned(
+        left: 0,
+        right: 0,
+        top: 0,
+        child: ClipRRect(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(R.xl)),
+          child: Container(height: 1.5, color: C.accent.withValues(alpha: 0.25)),
+        ),
+      ),
+    ]);
   }
 }
+
+/// A group of choices (preheat, speeds, materials) on one row that scrolls
+/// sideways, never wrapping into a lonely second line.
+class ChoiceRow extends StatelessWidget {
+  final List<Widget> children;
+  final Widget? lead; // a short label before the choices ("Preheat")
+  const ChoiceRow({super.key, required this.children, this.lead});
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(children: [
+          if (lead != null) ...[lead!, const SizedBox(width: 10)],
+          for (final (i, c) in children.indexed) ...[if (i > 0) const SizedBox(width: 8), c],
+        ]),
+      );
+}
+
+/// A list row's leading icon: in a 36 px rounded square.
+class RowIcon extends StatelessWidget {
+  final IconData icon;
+  final Color? color;
+  const RowIcon(this.icon, {super.key, this.color});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        width: 36,
+        height: 36,
+        decoration: BoxDecoration(color: C.surfaceHi, borderRadius: BorderRadius.circular(R.md)),
+        alignment: Alignment.center,
+        child: Icon(icon, size: 20, color: color ?? C.muted),
+      );
+}
+
+/// A list row in the refreshed style: 56–64 px, [RowIcon] in front, one
+/// trailing thing (a value, a chevron or a ⋯ menu).
+class ListRow extends StatelessWidget {
+  final IconData icon;
+  final Color? iconColor;
+  final String title;
+  final String? subtitle;
+  final Widget? trailing;
+  final VoidCallback? onTap;
+  const ListRow({super.key, required this.icon, required this.title, this.iconColor, this.subtitle, this.trailing, this.onTap});
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+        minTileHeight: 56,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+        leading: RowIcon(icon, color: iconColor),
+        title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        subtitle: subtitle == null ? null : Text(subtitle!, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: C.muted)),
+        trailing: trailing ?? (onTap == null ? null : Icon(Icons.chevron_right_rounded, color: C.muted)),
+        onTap: onTap,
+      );
+}
+
+/// A big number with its unit smaller and muted ("215 °C").
+Widget heroValue(String value, String unit, {Color? color}) => Text.rich(TextSpan(children: [
+      TextSpan(text: value, style: T.hero.copyWith(color: color)),
+      if (unit.isNotEmpty) TextSpan(text: ' $unit', style: T.hero.copyWith(fontSize: T.hero.fontSize! * 0.6, color: C.muted)),
+    ]));
 
 /// Tappable card surface used by list rows and tiles. Sinks slightly while
 /// pressed.
@@ -1192,7 +1283,10 @@ class _TextDialogState extends State<_TextDialog> {
 
 /// Every keyboard shortcut in the app, by screen (Help → Keyboard shortcuts,
 /// or ⌘/Ctrl / on the home or a printer's screen).
-List<(String, List<(String, String)>)> keyboardShortcuts({required bool mac}) {
+///
+/// [extra]: more shortcuts as (screen, keys, what) records, e.g. the slicer
+/// and tools screens' own; grouped by screen after the app's.
+List<(String, List<(String, String)>)> keyboardShortcuts({required bool mac, List<(String, String, String)> extra = const []}) {
   final m = mac ? '⌘' : 'Ctrl';
   return [
     ('Printers (home)', [
@@ -1233,11 +1327,16 @@ List<(String, List<(String, String)>)> keyboardShortcuts({required bool mac}) {
       ('← / →', 'Previous / next printer when cycling'),
       ('Space', 'Hold on this printer'),
     ]),
+    // Other screens' own, in the order they first appear.
+    for (final screen in {for (final e in extra) e.$1})
+      (screen, [for (final (w, k, what) in extra) if (w == screen) (k, what)]),
   ];
 }
 
-/// Shows [keyboardShortcuts] in a sheet.
-Future<void> showShortcuts(BuildContext context, {required bool mac}) => showModalBottomSheet<void>(
+/// Shows [keyboardShortcuts] in a sheet: one sheet for every shortcut in
+/// the app ([extra] adds other screens' own, see [keyboardShortcuts]).
+Future<void> showShortcuts(BuildContext context, {required bool mac, List<(String, String, String)> extra = const []}) =>
+    showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
@@ -1245,7 +1344,7 @@ Future<void> showShortcuts(BuildContext context, {required bool mac}) => showMod
         constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.85),
         child: ListView(shrinkWrap: true, padding: const EdgeInsets.fromLTRB(16, 0, 16, 24), children: [
           const Text('Keyboard shortcuts', style: T.title),
-          for (final (screen, keys) in keyboardShortcuts(mac: mac)) ...[
+          for (final (screen, keys) in keyboardShortcuts(mac: mac, extra: extra)) ...[
             const SizedBox(height: 14),
             Text(screen.toUpperCase(), style: T.label.copyWith(color: C.muted)),
             for (final (k, what) in keys)

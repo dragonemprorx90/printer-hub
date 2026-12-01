@@ -56,7 +56,7 @@ void main() {
       home: WorkshopPage(client: _Fake(), printer: const Printer(name: 'K2 Plus', host: 'fake.local')),
     ));
     await t.pumpAndSettle();
-    expect(find.textContaining('ODOMETER'), findsOneWidget);
+    expect(find.textContaining(RegExp('odometer', caseSensitive: false)), findsOneWidget);
     for (final tab in ['Maintenance', 'Filament', 'Notes', 'Quote']) {
       await t.ensureVisible(find.text(tab)); // the tab bar scrolls on a phone
       await t.tap(find.text(tab));

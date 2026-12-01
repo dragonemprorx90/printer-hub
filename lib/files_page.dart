@@ -1169,7 +1169,8 @@ class _FilesTabState extends State<FilesTab> {
                     return Reveal(index: i, child: Tile(
                       onTap: () => _openDir(_path.isEmpty ? d : '$_path/$d'),
                       child: ListTile(
-                        leading: Icon(Icons.folder_rounded, color: C.warn, size: 32),
+                        minTileHeight: 56,
+                        leading: RowIcon(Icons.folder_rounded, color: C.ink(C.warn)), // studio list row
                         title: Text(d, style: const TextStyle(fontWeight: FontWeight.w600)),
                         // Known once the folder has been opened.
                         subtitle: switch (c.lastDir[_path.isEmpty ? d : '$_path/$d']) {

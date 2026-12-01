@@ -448,7 +448,7 @@ class _HistoryTabState extends State<HistoryTab> {
                       ),
                     ),
                   ),
-                Wrap(spacing: 8, children: [
+                ChoiceRow(children: [
                   for (final (key, label) in const [
                     ('all', 'All'),
                     ('completed', 'Completed'),

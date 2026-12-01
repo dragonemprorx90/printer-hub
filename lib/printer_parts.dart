@@ -101,6 +101,16 @@ class _PrinterPartsPageState extends State<PrinterPartsPage> {
     final v = _value(o);
     return ListTile(
       contentPadding: EdgeInsets.zero,
+      minTileHeight: 56,
+      // What kind of part it is, at a glance (studio list rows).
+      leading: RowIcon(
+        o.startsWith('heater') || o == 'extruder' || o.startsWith('extruder')
+            ? Icons.local_fire_department_outlined
+            : o.contains('fan')
+                ? Icons.mode_fan_off_outlined
+                : Icons.thermostat_outlined,
+        color: shown ? null : C.muted.withValues(alpha: 0.5),
+      ),
       title: Text(p.label(o, partDefaultName(o))),
       subtitle: Text([o, if (v.isNotEmpty) v].join(' · '), style: T.caption.copyWith(color: C.muted)),
       onTap: () => _rename(o),

@@ -220,6 +220,7 @@ void main() {
       SharedPreferences.setMockInitialValues({
         'printers': [for (final p in ps) jsonEncode(p.toJson())],
         'seenVersion': '99.0.0',
+        'orcaLink': false, // no local Orca server (its idle timer outlives the test)
       });
       await settings.load();
       final errors = <FlutterErrorDetails>[];
@@ -282,6 +283,7 @@ void main() {
     SharedPreferences.setMockInitialValues({
       'printers': [jsonEncode(p.toJson())],
       'seenVersion': '99.0.0',
+      'orcaLink': false, // no local Orca server (its idle timer outlives the test)
     });
     await settings.load();
     final errors = <FlutterErrorDetails>[];
@@ -499,6 +501,9 @@ void main() {
     expect(mac.first.$2.first.$1, '⌘ 1–9');
     expect(pc.first.$2.first.$1, 'Ctrl 1–9');
     expect([for (final (s, _) in pc) s], containsAll(['Files', 'History', 'Console', 'Camera full screen']));
+    final more = keyboardShortcuts(mac: false, extra: const [('Slice editor', 'Ctrl Z', 'Undo'), ('Slice editor', 'Ctrl Y', 'Redo'), ('3D view', 'R', 'Reset')]);
+    expect(more.map((g) => g.$1), containsAllInOrder(['Camera wall', 'Slice editor', '3D view']));
+    expect(more.firstWhere((g) => g.$1 == 'Slice editor').$2, [('Ctrl Z', 'Undo'), ('Ctrl Y', 'Redo')]);
   });
 
   testWidgets('history: a print\'s details open at once', (t) async {

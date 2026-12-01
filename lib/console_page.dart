@@ -100,6 +100,9 @@ class _ConsoleTabState extends State<ConsoleTab> {
   final _findFocus = FocusNode();
   final _scroll = ScrollController();
   bool _awayFromLatest = false;
+  // The newest line when you scrolled up, for the "N new" count (counted by
+  // position: history lines carry the printer's clock, live ones this device's).
+  ConsoleLine? _lastSeen;
   static const defaultQuick = ['M114', 'M105', 'G28', 'QUERY_ENDSTOPS', 'M84'];
   List<String> get _quick => settings.strings('console.quick').isEmpty ? defaultQuick : settings.strings('console.quick');
 
@@ -131,7 +134,12 @@ class _ConsoleTabState extends State<ConsoleTab> {
     super.initState();
     _scroll.addListener(() {
       final away = _scroll.hasClients && _scroll.offset > 200;
-      if (away != _awayFromLatest) setState(() => _awayFromLatest = away);
+      if (away != _awayFromLatest) {
+        setState(() {
+          _awayFromLatest = away;
+          _lastSeen = away ? widget.client.console.lastOrNull : null;
+        });
+      }
     });
   }
 
@@ -500,12 +508,25 @@ class _ConsoleTabState extends State<ConsoleTab> {
                         Positioned(
                           right: 28,
                           bottom: 20,
-                          child: FloatingActionButton.small(
-                            heroTag: null,
-                            tooltip: 'Jump to the latest line',
-                            onPressed: () => _scroll.animateTo(0, duration: M.base, curve: M.curve),
-                            child: const Icon(Icons.arrow_downward_rounded),
-                          ),
+                          // How many lines came in since you scrolled up.
+                          child: switch (switch (lines.indexWhere((l) => identical(l, _lastSeen))) {
+                            -1 => 0, // reloaded or cleared since: no count
+                            final at => lines.length - 1 - at,
+                          }) {
+                            0 => FloatingActionButton.small(
+                                heroTag: null,
+                                tooltip: 'Jump to the latest line',
+                                onPressed: () => _scroll.animateTo(0, duration: M.base, curve: M.curve),
+                                child: const Icon(Icons.arrow_downward_rounded),
+                              ),
+                            final n => FloatingActionButton.extended(
+                                heroTag: null,
+                                tooltip: 'Jump to the latest line',
+                                onPressed: () => _scroll.animateTo(0, duration: M.base, curve: M.curve),
+                                icon: const Icon(Icons.arrow_downward_rounded),
+                                label: Text('$n new'),
+                              ),
+                          },
                         ),
                     ]),
                   ),

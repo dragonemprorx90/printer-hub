@@ -2,7 +2,7 @@
 
 What changed in Printer Hub's core screens in this round: the printer page, Control, Files, History, the console, Settings, notifications, the home screen and printer list, the Wall, the camera, the U1 panels and printer screen, updates, and the shared widgets. Everything is on branch `core-2000`. Nothing here moves or heats a printer by itself: every action still needs your tap, and actions that move, heat or stop a printer ask first as before (more of them now ask during a print).
 
-**2308 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 290 code features (items 2019–2308).** The bugs found and fixed are listed in the audit below; they aren't counted.
+**2311 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 293 code features (items 2019–2311).** The bugs found and fixed are listed in the audit below; they aren't counted.
 
 ## How this list counts
 
@@ -2602,6 +2602,37 @@ The round stopped short of the planned two halves of about 250. The ideas left f
 2306. [tool] Help, Errors: a pasted error's best match isn't listed a second time below
 2307. [tool] Control, Macros: a spinner on a macro's chip while it runs (long ones said nothing until done)
 2308. [tool] Printer logs: save the whole log (its last 20 MB) for a bug report, not just the part shown
+2309. [tool] Spools: a failed read shows Retry instead of hiding the panel
+2310. [tool] Printer logs: searching a big log no longer re-splits it on every key
+2311. [tool] Console: the jump-to-latest button says how many new lines came in since you scrolled up
+## Studio refresh (2026-12)
+
+- Panel titles in sentence case with an 18 px icon (no more UPPERCASE labels); 20 px padding on wide screens.
+- New palette (deeper dark background, quieter borders) and rounder corners (8/12/16/20).
+- One Temperatures panel on the Overview: gauges, preheat and the chart together.
+- Preheat choices on one row that scrolls sideways.
+- No camera: "No camera" with Show Live 3D, never an empty black box.
+
+### Removed duplicates
+
+Each action kept its one home; nothing was removed from the app.
+
+| Removed from | What | Lives on |
+|---|---|---|
+| Overview, Job panel | Files button | Files tab |
+| Overview, Quick actions | Home all | Control, Move |
+| Overview, Quick actions | Motors off (two buttons) | Control, Move |
+| Overview, Quick actions | Light on/off | Control (Light switch) and the camera's light button |
+| Overview, Quick actions | Workshop | Printer page ⋯ menu → Workshop |
+| Overview | Separate temperature gauges and chart panels | One Temperatures panel |
+| Printer page header | Bell (mute) button | ⋯ menu → Mute this printer's alerts (a small muted icon shows when it's on) |
+| Printer page header | Console and Help buttons, Printer screen button | ⋯ menu (Console, Printer screen, Help) |
+| Home card, long-press sheet | Light, Pause, Resume, Print again, Heaters off | Printer page (Overview); the sheet's "Overview" row goes there |
+| Home card, long-press sheet | Console | Printer page ⋯ menu |
+| Home card, long-press sheet | Workshop | Printer page ⋯ menu → Workshop (the sheet has a Tools row) |
+| Help → Print problems (its own list) | A second print-problem guide | Help → Print problems now shows the Tools troubleshooter (tickable fixes, calculator links); Tools opens it there |
+| Help → Materials (its own guide) | A second materials guide | Help → Materials now shows the Tools materials screen (compare, help me choose, drying); Tools opens it there |
+
 Bug fixed along the way (not counted): a refused websocket handshake no longer raises an uncaught error; its reason shows as the link error
 Bug fixed in the audit (not counted): upload progress and Cancel over the home bridge were not real; there it now shows "Uploading · Stop after this file" and stops the rest of a batch
 Bug fixed in the audit (not counted): tapping Retry now twice could open a second, leaked websocket

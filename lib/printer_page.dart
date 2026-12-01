@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -18,6 +19,7 @@ import 'core_util.dart';
 import 'moonraker.dart';
 import 'notify.dart';
 import 'plotter_page.dart';
+import 'printer_parts.dart';
 import 'printer_twin.dart';
 import 'screen_page.dart';
 import 'settings.dart';
@@ -120,6 +122,35 @@ class _PrinterPageState extends State<PrinterPage> {
     if (last != null) settings.setText('failSeen.${widget.printer.key}', jobKey(last));
   }
 
+  /// Mute this printer's alerts for a while (or turn them back on).
+  Future<void> _mute() async {
+    final k = 'mute.${widget.printer.key}';
+    if (alertsMuted(widget.printer.key)) {
+      settings.setNumber(k, 0);
+      settings.setFlag('muteAlways.${widget.printer.key}', false);
+      setState(() {});
+      return toast(context, 'Alerts on');
+    }
+    final pick = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const ListTile(title: Text('Mute alerts on this device'), subtitle: Text('Home bridge alerts: Tools → Rules → snooze.')),
+          ListTile(title: const Text('For 1 hour'), onTap: () => Navigator.pop(ctx, 'hour')),
+          ListTile(title: const Text('Until 08:00 tomorrow'), onTap: () => Navigator.pop(ctx, 'tomorrow')),
+          ListTile(title: const Text('Always (until I turn it back on)'), onTap: () => Navigator.pop(ctx, 'always')),
+        ]),
+      ),
+    );
+    if (pick == null || !mounted) return;
+    if (pick == 'always') {
+      settings.setFlag('muteAlways.${widget.printer.key}', true);
+      return setState(() {});
+    }
+    settings.setNumber(k, snoozeUntil(pick).millisecondsSinceEpoch.toDouble());
+    setState(() {});
+  }
+
   void _go(int i) {
     _visited.add(i);
     if (i == 4) _markHistorySeen();
@@ -219,68 +250,54 @@ class _PrinterPageState extends State<PrinterPage> {
             },
           ),
           actions: [
-            IconButton(
-              tooltip: alertsMuted(widget.printer.key) ? 'Alerts muted (tap to unmute)' : 'Mute this printer\'s alerts',
-              icon: Icon(alertsMuted(widget.printer.key)
-                  ? Icons.notifications_off_rounded
-                  : Icons.notifications_none_rounded),
-              onPressed: () async {
-                final k = 'mute.${widget.printer.key}';
-                if (alertsMuted(widget.printer.key)) {
-                  settings.setNumber(k, 0);
-                  settings.setFlag('muteAlways.${widget.printer.key}', false);
-                  setState(() {});
-                  return toast(context, 'Alerts on');
+            // One ⋯ menu for this printer's other screens and its alert mute
+            // (the app-wide bell lives on the home screen only).
+            PopupMenuButton<String>(
+              tooltip: 'More for this printer',
+              icon: const Icon(Icons.more_vert_rounded),
+              onSelected: (v) {
+                switch (v) {
+                  case 'console':
+                    Navigator.push(context, MaterialPageRoute(builder: (_) => ConsolePage(client: _client)));
+                  case 'screen':
+                    Navigator.push(context, MaterialPageRoute(builder: (_) => ScreenPage(client: _client)));
+                  case 'help':
+                    HelpPage.open(context, client: _client);
+                  case 'parts':
+                    openPrinterParts(context, _client, widget.printer.key);
+                  case 'workshop':
+                    Navigator.push(context, MaterialPageRoute(builder: (_) => WorkshopPage(client: _client, printer: widget.printer)));
+                  case 'mute':
+                    _mute();
                 }
-                final pick = await showModalBottomSheet<String>(
-                  context: context,
-                  builder: (ctx) => SafeArea(
-                    child: Column(mainAxisSize: MainAxisSize.min, children: [
-                      const ListTile(title: Text('Mute alerts on this device'),
-                          subtitle: Text('Home bridge alerts: Tools → Rules → snooze.')),
-                      ListTile(title: const Text('For 1 hour'), onTap: () => Navigator.pop(ctx, 'hour')),
-                      ListTile(title: const Text('Until 08:00 tomorrow'), onTap: () => Navigator.pop(ctx, 'tomorrow')),
-                      ListTile(title: const Text('Always (until I turn it back on)'), onTap: () => Navigator.pop(ctx, 'always')),
-                    ]),
-                  ),
-                );
-                if (pick == null || !mounted) return;
-                if (pick == 'always') {
-                  settings.setFlag('muteAlways.${widget.printer.key}', true);
-                  return setState(() {});
-                }
-                settings.setNumber(k, snoozeUntil(pick).millisecondsSinceEpoch.toDouble());
-                setState(() {});
               },
+              itemBuilder: (_) => [
+                const PopupMenuItem(value: 'console', child: ListTile(leading: Icon(Icons.terminal), title: Text('Console'))),
+                if (_client.hasScreen)
+                  const PopupMenuItem(value: 'screen', child: ListTile(leading: Icon(Icons.touch_app_rounded), title: Text('Printer screen'))),
+                // Workshop's one home (notes, maintenance, spare parts).
+                const PopupMenuItem(value: 'workshop', child: ListTile(leading: Icon(Icons.handyman_outlined), title: Text('Workshop'))),
+                const PopupMenuItem(value: 'parts', child: ListTile(leading: Icon(Icons.tune_rounded), title: Text('Printer parts'))),
+                const PopupMenuItem(value: 'help', child: ListTile(leading: Icon(Icons.help_outline_rounded), title: Text('Help'))),
+                PopupMenuItem(
+                  value: 'mute',
+                  child: ListTile(
+                    leading: Icon(alertsMuted(widget.printer.key) ? Icons.notifications_active_outlined : Icons.notifications_off_outlined),
+                    title: Text(alertsMuted(widget.printer.key) ? 'Turn alerts back on' : 'Mute this printer\'s alerts…'),
+                  ),
+                ),
+              ],
             ),
-            IconButton(
-              tooltip: 'Console',
-              icon: const Icon(Icons.terminal),
-              onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => ConsolePage(client: _client)),
-              ),
-            ),
-            // Phones: no room in the title bar (Help is also in Settings → About).
-            if (MediaQuery.sizeOf(context).width >= 600)
-              IconButton(
-                tooltip: 'Help',
-                icon: const Icon(Icons.help_outline_rounded),
-                onPressed: () => HelpPage.open(context, client: _client),
-              ),
             const SizedBox(width: 4),
             StreamBuilder<PrinterStatus>(
               stream: _client.stream,
               initialData: _client.status,
               builder: (_, s) => Row(mainAxisSize: MainAxisSize.min, children: [
-                if (_client.hasScreen)
-                  IconButton(
-                    tooltip: 'Printer screen',
-                    icon: const Icon(Icons.touch_app_rounded),
-                    onPressed: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (_) => ScreenPage(client: _client)),
-                    ),
+                // Status only: alerts for this printer are muted (⋯ turns them back on).
+                if (alertsMuted(widget.printer.key))
+                  Tooltip(
+                    message: 'Alerts muted for this printer',
+                    child: Padding(padding: const EdgeInsets.only(right: 8), child: Icon(Icons.notifications_off_rounded, color: C.muted, size: 20)),
                   ),
                 if (_client.viaRelay && s.data!.online)
                   Tooltip(
@@ -490,16 +507,18 @@ class _OverviewTabState extends State<OverviewTab> {
         ),
       ),
     ]));
-    final view = _CameraOr3d(camera: camera, client: c, prefKey: 'live3d.${widget.printer.key}');
-    // Redraws every second: on its own layer too.
-    final chart = RepaintBoundary(child: _TempHistory(client: c));
+    final view = _CameraOr3d(camera: camera, client: c, prefKey: 'live3d.${widget.printer.key}', missing: _camMissing);
+    // One Temperatures panel: the gauges and preheat (following the status
+    // themselves) above the 1-second chart.
+    final chart = RepaintBoundary(
+      child: _TempHistory(client: c, top: StatusBuilder(client: c, builder: (context, s) => _Temps(s: s, client: c))),
+    );
     return StatusBuilder(
       client: c,
       builder: (context, s) {
         final job = _JobPanel(
             name: widget.printer.name,
             s: s, client: c, onBrowseFiles: widget.onBrowseFiles, onHistory: widget.onHistory, onControl: widget.onControl);
-        final temps = _Temps(s: s, client: c);
         final cfs = Column(children: [
           _CfsPanel(boxes: s.cfs, client: c),
           if (s.dragon != null) HeaterPanel(s: s, client: c),
@@ -547,12 +566,12 @@ class _OverviewTabState extends State<OverviewTab> {
                 children: [
                   Expanded(
                     flex: 3,
-                    child: Column(children: staggered([pinned, view, gap, job, gap, chart])),
+                    child: Column(children: staggered([pinned, view, gap, job])),
                   ),
                   gap,
                   Expanded(
                     flex: 2,
-                    child: Column(children: staggered([temps, gap, cfs, actions])),
+                    child: Column(children: staggered([chart, gap, cfs, actions])),
                   ),
                 ],
               ),
@@ -565,8 +584,6 @@ class _OverviewTabState extends State<OverviewTab> {
             view,
             gap,
             job,
-            gap,
-            temps,
             gap,
             chart,
             gap,
@@ -584,7 +601,10 @@ class _CameraOr3d extends StatefulWidget {
   final Widget camera;
   final MoonrakerClient client;
   final String prefKey; // remembers Camera or Live 3D per printer
-  const _CameraOr3d({required this.camera, required this.client, required this.prefKey});
+
+  /// True once the camera view found no camera at all.
+  final ValueListenable<bool>? missing;
+  const _CameraOr3d({required this.camera, required this.client, required this.prefKey, this.missing});
   @override
   State<_CameraOr3d> createState() => _CameraOr3dState();
 }
@@ -627,8 +647,36 @@ class _CameraOr3dState extends State<_CameraOr3d> {
             child: AspectRatio(aspectRatio: 4 / 3, child: PrinterTwin(client: widget.client)),
           ),
         )
+      else if (widget.missing == null)
+        widget.camera // already on its own layer
       else
-        widget.camera, // already on its own layer
+        // No camera at all: never an empty black area. Offer the Live 3D view;
+        // the camera view stays (hidden) so a camera added later still shows up.
+        ValueListenableBuilder<bool>(
+          valueListenable: widget.missing!,
+          builder: (context, none, cam) => none
+              ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  Panel(
+                    child: StateView.empty(
+                      Icons.videocam_off_outlined,
+                      'No camera',
+                      action: TextButton.icon(
+                        icon: const Icon(Icons.view_in_ar_outlined),
+                        label: const Text('Show Live 3D'),
+                        onPressed: () {
+                          setState(() => _live = true);
+                          try {
+                            settings.setFlag(widget.prefKey, true);
+                          } catch (_) {}
+                        },
+                      ),
+                    ),
+                  ),
+                  Offstage(child: cam),
+                ])
+              : cam!,
+          child: widget.camera,
+        ),
     ]);
   }
 }
@@ -811,6 +859,7 @@ class _JobPanel extends StatelessWidget {
     if (s.filename == null || !(active || s.state == 'complete')) {
       return Panel(
         title: 'Job',
+        main: true, // the screen's main panel: a soft accent line on top
         icon: Icons.layers_outlined,
         child: Column(children: [
           banner,
@@ -878,12 +927,7 @@ class _JobPanel extends StatelessWidget {
                 icon: const Icon(Icons.refresh_rounded),
                 label: const Text('Retry now'),
               ),
-            if (s.online)
-              FilledButton.tonalIcon(
-                onPressed: onBrowseFiles,
-                icon: const Icon(Icons.folder_open_rounded),
-                label: const Text('Files'),
-              ),
+            // (Files is in the tab bar: no second Files button here.)
           ]),
         ]),
       );
@@ -1339,7 +1383,7 @@ class _Temps extends StatelessWidget {
         if (s.otherTemps.isNotEmpty || s.filamentSensors.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 10),
-            child: Wrap(spacing: 14, runSpacing: 6, children: [
+            child: Wrap(spacing: 14, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
               for (final (name, t, target) in s.otherTemps)
                 Text('$name ${Units.deg(t, unit: true)}${target != null && target > 0 ? ' → ${Units.deg(target, unit: true)}' : ''}',
                     style: T.small.copyWith(color: C.muted)),
@@ -1351,6 +1395,13 @@ class _Temps extends StatelessWidget {
                   Text('${name.replaceAll('_', ' ')}: ${!on ? 'sensor off' : has ? 'filament in' : 'no filament'}',
                       style: T.small.copyWith(color: !on || has ? C.muted : C.ink(C.warn))),
                 ]),
+              // Rename, hide or add these (heaters, sensors, fans).
+              IconButton(
+                tooltip: 'Printer parts',
+                visualDensity: VisualDensity.compact,
+                icon: Icon(Icons.tune_rounded, size: 18, color: C.muted),
+                onPressed: () => openPrinterParts(context, client, '${client.host}:${client.port}'),
+              ),
             ]),
           ),
         // Printing: the nozzle far outside the material guide's range for the file's filament.
@@ -1366,8 +1417,8 @@ class _Temps extends StatelessWidget {
             ),
         if (!busy && s.online) ...[
           const SizedBox(height: 10),
-          Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
-            Text('Preheat', style: T.small.copyWith(color: C.muted)),
+          // One row that scrolls sideways (no lonely second line of chips).
+          ChoiceRow(lead: Text('Preheat', style: T.small.copyWith(color: C.muted)), children: [
             for (final (m, n, b, ch) in preheatPresets)
               ActionChip(
                 label: Text(m),
@@ -1397,7 +1448,10 @@ class _Temps extends StatelessWidget {
 /// Last 10 minutes of temperatures: Moonraker's store, then live samples.
 class _TempHistory extends StatefulWidget {
   final MoonrakerClient client;
-  const _TempHistory({required this.client});
+
+  /// Shown above the chart (the gauges and preheat): one Temperatures panel.
+  final Widget? top;
+  const _TempHistory({required this.client, this.top});
   @override
   State<_TempHistory> createState() => _TempHistoryState();
 }
@@ -1474,8 +1528,8 @@ class _TempHistoryState extends State<_TempHistory> {
     Series series(String label, Color color, String key) =>
         Series(label, color, tail(_data[key]) ?? const [], tail(_data['$key#target']));
     return Panel(
-      title: 'Temperatures · last $mins min',
-      icon: Icons.show_chart_rounded,
+      title: 'Temperatures',
+      icon: Icons.thermostat_rounded,
       trailing: PopupMenuButton<int>(
         tooltip: 'How much to show',
         icon: const Icon(Icons.schedule_rounded, size: 20),
@@ -1487,7 +1541,13 @@ class _TempHistoryState extends State<_TempHistory> {
           PopupMenuItem(value: 10, child: Text('Last 10 minutes')),
         ],
       ),
-      child: !_loaded
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (widget.top != null) ...[widget.top!, const SizedBox(height: 16)],
+        Text('Last $mins min', style: T.caption.copyWith(color: C.muted)),
+        const SizedBox(height: 6),
+        // The chart redraws every second: its own layer.
+        RepaintBoundary(
+          child: !_loaded
           ? const SizedBox(
               height: 170, child: Center(child: CircularProgressIndicator()))
           : TempChart(series: [
@@ -1497,6 +1557,8 @@ class _TempHistoryState extends State<_TempHistory> {
               series('Bed', C.bed, 'heater_bed'),
               if (s.hasChamber) series('Chamber', C.chamber, _chamberKey),
             ]),
+        ),
+      ]),
     );
   }
 }
@@ -1765,51 +1827,13 @@ class _Actions extends StatelessWidget {
               icon: const Icon(Icons.stop_rounded),
               label: const Text('Cancel'),
             ),
-          if (s.led != null)
-            OutlinedButton.icon(
-              onPressed: () => run(context, () => client.setLed(!s.led!)),
-              icon: Icon(s.led! ? Icons.lightbulb_rounded : Icons.lightbulb_outline_rounded),
-              label: Text(s.led! ? 'Light off' : 'Light on'),
-            ),
-          // Idle with the motors holding: let the axes move by hand.
-          if (!busy && s.online && s.homedAxes.isNotEmpty)
-            OutlinedButton.icon(
-              onPressed: () async {
-                if (await confirm(context, 'Turn the motors off?',
-                        message: 'The axes can then be moved by hand, and need homing before the next move.', action: 'Motors off') &&
-                    context.mounted) {
-                  run(context, client.motorsOff, done: 'Motors off');
-                }
-              },
-              icon: const Icon(Icons.power_off_outlined),
-              label: const Text('Motors off'),
-            ),
+          // (Light, Home all and Motors off live on Control; Workshop on the Tools tab.)
           if (!busy && (s.hotendTarget > 0 || s.bedTarget > 0 || (s.chamberHeatable && s.chamberTarget > 0)))
             OutlinedButton.icon(
               onPressed: () => run(context, () => client.gcode('TURN_OFF_HEATERS'), done: 'Heaters off'),
               icon: const Icon(Icons.ac_unit_rounded),
               label: const Text('Heaters off'),
             ),
-          OutlinedButton.icon(
-            onPressed:
-                busy ? null : () => run(context, client.home, done: 'Homed'),
-            icon: const Icon(Icons.home_rounded),
-            label: const Text('Home all'),
-          ),
-          OutlinedButton.icon(
-            onPressed: busy
-                ? null
-                : () => run(context, client.motorsOff,
-                    done: 'Motors disabled'),
-            icon: const Icon(Icons.power_settings_new_rounded),
-            label: const Text('Motors off'),
-          ),
-          OutlinedButton.icon(
-            onPressed: () => Navigator.push(
-                context, MaterialPageRoute(builder: (_) => WorkshopPage(client: client, printer: printer))),
-            icon: const Icon(Icons.handyman_outlined),
-            label: const Text('Workshop'),
-          ),
           FilledButton.icon(
             style: FilledButton.styleFrom(
                 backgroundColor: C.dangerFill, foregroundColor: Colors.white),

@@ -220,7 +220,7 @@ void main() {
     expect(_page(k, 1).last['text'], 'Page 2 of 2');
 
     await _tap(t, find.byTooltip('First page'));
-    expect(find.text('TEXT BOX 1 OF 2'), findsOneWidget);
+    expect(find.textContaining(RegExp(r'^TEXT BOX 1 OF 2$', caseSensitive: false)) /* panel titles are sentence case now */, findsOneWidget);
 
     await _tap(t, find.text('Send to the plotter (2 pens)'));
     final sends = _sends(calls);

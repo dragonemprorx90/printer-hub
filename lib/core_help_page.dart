@@ -7,10 +7,9 @@ import 'core_config_ref.dart';
 import 'core_errors.dart';
 import 'core_glossary.dart';
 import 'core_guides.dart';
-import 'core_materials.dart';
 import 'core_tips.dart';
-import 'core_troubleshoot.dart';
 import 'moonraker.dart';
+import 'tools_reference_page.dart' show TroubleshootView, MaterialsView;
 import 'settings.dart';
 import 'ui.dart';
 
@@ -43,8 +42,6 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
       if (mounted) setState(() {}); // the search hint follows the tab
     });
   late final _q = TextEditingController(text: widget.initialQuery);
-  String? _area;
-  String? _family; // Materials: one family only
   final _done = <String>{}; // guide steps ticked off
 
   @override
@@ -131,9 +128,11 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
             ),
             Expanded(
               child: TabBarView(controller: _tabs, children: [
-                _problems(),
+                // One home for print problems and materials: the Tools screens'
+                // fuller versions (tickable fixes, compare, help me choose).
+                TroubleshootView(query: q),
                 _guides(),
-                _materials(),
+                MaterialsView(query: q),
                 _list(glossary, Icons.menu_book_outlined),
                 _list(errors, Icons.error_outline_rounded),
                 _list(config, Icons.settings_suggest_outlined, monoTitle: true),
@@ -193,60 +192,6 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
     );
   }
 
-  Widget _problems() {
-    final rows = searchProblems(q, area: _area);
-    return Column(children: [
-      SizedBox(
-        height: 44,
-        child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 16), children: [
-          Padding(
-            padding: const EdgeInsets.only(right: 6, top: 4),
-            child: ChoiceChip(label: const Text('All'), selected: _area == null, onSelected: (_) => setState(() => _area = null)),
-          ),
-          for (final a in problemAreas)
-            Padding(
-              padding: const EdgeInsets.only(right: 6, top: 4),
-              child: ChoiceChip(label: Text(a), selected: _area == a, onSelected: (v) => setState(() => _area = v ? a : null)),
-            ),
-        ]),
-      ),
-      Expanded(
-        child: rows.isEmpty
-            ? _empty()
-            : ListView(padding: const EdgeInsets.fromLTRB(8, 4, 8, 24), children: [
-                for (final p in rows)
-                  ExpansionTile(
-                    leading: Icon(Icons.build_circle_outlined, color: C.muted),
-                    title: Text(p.symptom),
-                    subtitle: Text(p.area, style: T.caption.copyWith(color: C.muted)),
-                    childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                    expandedCrossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('WHY', style: T.label.copyWith(color: C.muted)),
-                      const SizedBox(height: 4),
-                      Text(p.cause),
-                      const SizedBox(height: 12),
-                      Text('TRY', style: T.label.copyWith(color: C.muted)),
-                      const SizedBox(height: 4),
-                      Text(p.fix),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: TextButton.icon(
-                          onPressed: () {
-                            Clipboard.setData(ClipboardData(text: '${p.symptom}\nWhy: ${p.cause}\nTry: ${p.fix}'));
-                            toast(context, 'Copied');
-                          },
-                          icon: const Icon(Icons.copy_rounded, size: 16),
-                          label: const Text('Copy'),
-                        ),
-                      ),
-                    ],
-                  ),
-              ]),
-      ),
-    ]);
-  }
-
   Widget _guides() {
     final rows = searchHowTos(q);
     if (rows.isEmpty) return _empty();
@@ -286,65 +231,4 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
     ]);
   }
 
-  Widget _materials() {
-    final rows = [for (final m in searchMaterials(q)) if (_family == null || m.family == _family) m];
-    final families = <String>{for (final m in materials) m.family}.toList();
-    return Column(children: [
-      SizedBox(
-        height: 44,
-        child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 16), children: [
-          Padding(
-            padding: const EdgeInsets.only(right: 6, top: 4),
-            child: ChoiceChip(label: const Text('All'), selected: _family == null, onSelected: (_) => setState(() => _family = null)),
-          ),
-          for (final f in families)
-            Padding(
-              padding: const EdgeInsets.only(right: 6, top: 4),
-              child: ChoiceChip(label: Text(f), selected: _family == f, onSelected: (v) => setState(() => _family = v ? f : null)),
-            ),
-        ]),
-      ),
-      Expanded(child: rows.isEmpty ? _empty() : ListView(padding: const EdgeInsets.fromLTRB(8, 4, 8, 24), children: [
-      for (final m in rows)
-        ExpansionTile(
-          leading: Icon(Icons.circle, size: 14, color: m.enclosure ? C.ink(C.hot) : C.ink(C.accent)),
-          title: Text(m.name),
-          subtitle: Text(
-              'Nozzle ${Units.deg(m.nozzleMin)}–${Units.deg(m.nozzleMax, unit: true)}  ·  Bed ${Units.deg(m.bedMin)}–${Units.deg(m.bedMax, unit: true)}',
-              style: T.caption.copyWith(color: C.muted)),
-          childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-          expandedCrossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(m.note),
-            const SizedBox(height: 8),
-            Wrap(spacing: 8, runSpacing: 8, children: [
-              _fact(Icons.category_outlined, m.family),
-              _fact(Icons.water_drop_outlined, 'Dry ${Units.deg(m.dryC, unit: true)} for ${m.dryH} h'),
-              if (m.chamber > 0) _fact(Icons.sensor_door_outlined, 'Chamber ~${Units.deg(m.chamber, unit: true)}'),
-              if (m.enclosure) _fact(Icons.inventory_2_outlined, 'Needs an enclosure'),
-              if (m.hardened) _fact(Icons.hardware_outlined, 'Hardened nozzle'),
-            ]),
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton.icon(
-                onPressed: () {
-                  Clipboard.setData(ClipboardData(
-                      text: '${m.name}: nozzle ${m.nozzleMin}-${m.nozzleMax} °C, bed ${m.bedMin}-${m.bedMax} °C, dry ${m.dryC} °C ${m.dryH} h'));
-                  toast(context, 'Copied ${m.name} temperatures');
-                },
-                icon: const Icon(Icons.copy_rounded, size: 16),
-                label: const Text('Copy temperatures'),
-              ),
-            ),
-          ],
-        ),
-    ])),
-    ]);
-  }
-
-  Widget _fact(IconData icon, String text) => Chip(
-        avatar: Icon(icon, size: 16),
-        label: Text(text, style: T.caption),
-        visualDensity: VisualDensity.compact,
-      );
 }
