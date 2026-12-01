@@ -2605,6 +2605,27 @@ The round stopped short of the planned two halves of about 250. The ideas left f
 2309. [tool] Spools: a failed read shows Retry instead of hiding the panel
 2310. [tool] Printer logs: searching a big log no longer re-splits it on every key
 2311. [tool] Console: the jump-to-latest button says how many new lines came in since you scrolled up
+## Studio refresh (2026-12)
+
+- Panel titles in sentence case with an 18 px icon (no more UPPERCASE labels); 20 px padding on wide screens.
+- New palette (deeper dark background, quieter borders) and rounder corners (8/12/16/20).
+- One Temperatures panel on the Overview: gauges, preheat and the chart together.
+- Preheat choices on one row that scrolls sideways.
+- No camera: "No camera" with Show Live 3D, never an empty black box.
+
+### Removed duplicates
+
+Each action kept its one home; nothing was removed from the app.
+
+| Removed from | What | Lives on |
+|---|---|---|
+| Overview, Job panel | Files button | Files tab |
+| Overview, Quick actions | Home all | Control, Move |
+| Overview, Quick actions | Motors off (two buttons) | Control, Move |
+| Overview, Quick actions | Light on/off | Control (Light switch) and the camera's light button |
+| Overview, Quick actions | Workshop | Tools tab |
+| Overview | Separate temperature gauges and chart panels | One Temperatures panel |
+
 Bug fixed along the way (not counted): a refused websocket handshake no longer raises an uncaught error; its reason shows as the link error
 Bug fixed in the audit (not counted): upload progress and Cancel over the home bridge were not real; there it now shows "Uploading · Stop after this file" and stops the rest of a batch
 Bug fixed in the audit (not counted): tapping Retry now twice could open a second, leaked websocket

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -490,16 +491,18 @@ class _OverviewTabState extends State<OverviewTab> {
         ),
       ),
     ]));
-    final view = _CameraOr3d(camera: camera, client: c, prefKey: 'live3d.${widget.printer.key}');
-    // Redraws every second: on its own layer too.
-    final chart = RepaintBoundary(child: _TempHistory(client: c));
+    final view = _CameraOr3d(camera: camera, client: c, prefKey: 'live3d.${widget.printer.key}', missing: _camMissing);
+    // One Temperatures panel: the gauges and preheat (following the status
+    // themselves) above the 1-second chart.
+    final chart = RepaintBoundary(
+      child: _TempHistory(client: c, top: StatusBuilder(client: c, builder: (context, s) => _Temps(s: s, client: c))),
+    );
     return StatusBuilder(
       client: c,
       builder: (context, s) {
         final job = _JobPanel(
             name: widget.printer.name,
             s: s, client: c, onBrowseFiles: widget.onBrowseFiles, onHistory: widget.onHistory, onControl: widget.onControl);
-        final temps = _Temps(s: s, client: c);
         final cfs = Column(children: [
           _CfsPanel(boxes: s.cfs, client: c),
           if (s.dragon != null) HeaterPanel(s: s, client: c),
@@ -547,12 +550,12 @@ class _OverviewTabState extends State<OverviewTab> {
                 children: [
                   Expanded(
                     flex: 3,
-                    child: Column(children: staggered([pinned, view, gap, job, gap, chart])),
+                    child: Column(children: staggered([pinned, view, gap, job])),
                   ),
                   gap,
                   Expanded(
                     flex: 2,
-                    child: Column(children: staggered([temps, gap, cfs, actions])),
+                    child: Column(children: staggered([chart, gap, cfs, actions])),
                   ),
                 ],
               ),
@@ -565,8 +568,6 @@ class _OverviewTabState extends State<OverviewTab> {
             view,
             gap,
             job,
-            gap,
-            temps,
             gap,
             chart,
             gap,
@@ -584,7 +585,10 @@ class _CameraOr3d extends StatefulWidget {
   final Widget camera;
   final MoonrakerClient client;
   final String prefKey; // remembers Camera or Live 3D per printer
-  const _CameraOr3d({required this.camera, required this.client, required this.prefKey});
+
+  /// True once the camera view found no camera at all.
+  final ValueListenable<bool>? missing;
+  const _CameraOr3d({required this.camera, required this.client, required this.prefKey, this.missing});
   @override
   State<_CameraOr3d> createState() => _CameraOr3dState();
 }
@@ -627,8 +631,36 @@ class _CameraOr3dState extends State<_CameraOr3d> {
             child: AspectRatio(aspectRatio: 4 / 3, child: PrinterTwin(client: widget.client)),
           ),
         )
+      else if (widget.missing == null)
+        widget.camera // already on its own layer
       else
-        widget.camera, // already on its own layer
+        // No camera at all: never an empty black area. Offer the Live 3D view;
+        // the camera view stays (hidden) so a camera added later still shows up.
+        ValueListenableBuilder<bool>(
+          valueListenable: widget.missing!,
+          builder: (context, none, cam) => none
+              ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  Panel(
+                    child: StateView.empty(
+                      Icons.videocam_off_outlined,
+                      'No camera',
+                      action: TextButton.icon(
+                        icon: const Icon(Icons.view_in_ar_outlined),
+                        label: const Text('Show Live 3D'),
+                        onPressed: () {
+                          setState(() => _live = true);
+                          try {
+                            settings.setFlag(widget.prefKey, true);
+                          } catch (_) {}
+                        },
+                      ),
+                    ),
+                  ),
+                  Offstage(child: cam),
+                ])
+              : cam!,
+          child: widget.camera,
+        ),
     ]);
   }
 }
@@ -878,12 +910,7 @@ class _JobPanel extends StatelessWidget {
                 icon: const Icon(Icons.refresh_rounded),
                 label: const Text('Retry now'),
               ),
-            if (s.online)
-              FilledButton.tonalIcon(
-                onPressed: onBrowseFiles,
-                icon: const Icon(Icons.folder_open_rounded),
-                label: const Text('Files'),
-              ),
+            // (Files is in the tab bar: no second Files button here.)
           ]),
         ]),
       );
@@ -1366,8 +1393,8 @@ class _Temps extends StatelessWidget {
             ),
         if (!busy && s.online) ...[
           const SizedBox(height: 10),
-          Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
-            Text('Preheat', style: T.small.copyWith(color: C.muted)),
+          // One row that scrolls sideways (no lonely second line of chips).
+          ChoiceRow(lead: Text('Preheat', style: T.small.copyWith(color: C.muted)), children: [
             for (final (m, n, b, ch) in preheatPresets)
               ActionChip(
                 label: Text(m),
@@ -1397,7 +1424,10 @@ class _Temps extends StatelessWidget {
 /// Last 10 minutes of temperatures: Moonraker's store, then live samples.
 class _TempHistory extends StatefulWidget {
   final MoonrakerClient client;
-  const _TempHistory({required this.client});
+
+  /// Shown above the chart (the gauges and preheat): one Temperatures panel.
+  final Widget? top;
+  const _TempHistory({required this.client, this.top});
   @override
   State<_TempHistory> createState() => _TempHistoryState();
 }
@@ -1474,8 +1504,8 @@ class _TempHistoryState extends State<_TempHistory> {
     Series series(String label, Color color, String key) =>
         Series(label, color, tail(_data[key]) ?? const [], tail(_data['$key#target']));
     return Panel(
-      title: 'Temperatures · last $mins min',
-      icon: Icons.show_chart_rounded,
+      title: 'Temperatures',
+      icon: Icons.thermostat_rounded,
       trailing: PopupMenuButton<int>(
         tooltip: 'How much to show',
         icon: const Icon(Icons.schedule_rounded, size: 20),
@@ -1487,7 +1517,13 @@ class _TempHistoryState extends State<_TempHistory> {
           PopupMenuItem(value: 10, child: Text('Last 10 minutes')),
         ],
       ),
-      child: !_loaded
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (widget.top != null) ...[widget.top!, const SizedBox(height: 16)],
+        Text('Last $mins min', style: T.caption.copyWith(color: C.muted)),
+        const SizedBox(height: 6),
+        // The chart redraws every second: its own layer.
+        RepaintBoundary(
+          child: !_loaded
           ? const SizedBox(
               height: 170, child: Center(child: CircularProgressIndicator()))
           : TempChart(series: [
@@ -1497,6 +1533,8 @@ class _TempHistoryState extends State<_TempHistory> {
               series('Bed', C.bed, 'heater_bed'),
               if (s.hasChamber) series('Chamber', C.chamber, _chamberKey),
             ]),
+        ),
+      ]),
     );
   }
 }
@@ -1765,51 +1803,13 @@ class _Actions extends StatelessWidget {
               icon: const Icon(Icons.stop_rounded),
               label: const Text('Cancel'),
             ),
-          if (s.led != null)
-            OutlinedButton.icon(
-              onPressed: () => run(context, () => client.setLed(!s.led!)),
-              icon: Icon(s.led! ? Icons.lightbulb_rounded : Icons.lightbulb_outline_rounded),
-              label: Text(s.led! ? 'Light off' : 'Light on'),
-            ),
-          // Idle with the motors holding: let the axes move by hand.
-          if (!busy && s.online && s.homedAxes.isNotEmpty)
-            OutlinedButton.icon(
-              onPressed: () async {
-                if (await confirm(context, 'Turn the motors off?',
-                        message: 'The axes can then be moved by hand, and need homing before the next move.', action: 'Motors off') &&
-                    context.mounted) {
-                  run(context, client.motorsOff, done: 'Motors off');
-                }
-              },
-              icon: const Icon(Icons.power_off_outlined),
-              label: const Text('Motors off'),
-            ),
+          // (Light, Home all and Motors off live on Control; Workshop on the Tools tab.)
           if (!busy && (s.hotendTarget > 0 || s.bedTarget > 0 || (s.chamberHeatable && s.chamberTarget > 0)))
             OutlinedButton.icon(
               onPressed: () => run(context, () => client.gcode('TURN_OFF_HEATERS'), done: 'Heaters off'),
               icon: const Icon(Icons.ac_unit_rounded),
               label: const Text('Heaters off'),
             ),
-          OutlinedButton.icon(
-            onPressed:
-                busy ? null : () => run(context, client.home, done: 'Homed'),
-            icon: const Icon(Icons.home_rounded),
-            label: const Text('Home all'),
-          ),
-          OutlinedButton.icon(
-            onPressed: busy
-                ? null
-                : () => run(context, client.motorsOff,
-                    done: 'Motors disabled'),
-            icon: const Icon(Icons.power_settings_new_rounded),
-            label: const Text('Motors off'),
-          ),
-          OutlinedButton.icon(
-            onPressed: () => Navigator.push(
-                context, MaterialPageRoute(builder: (_) => WorkshopPage(client: client, printer: printer))),
-            icon: const Icon(Icons.handyman_outlined),
-            label: const Text('Workshop'),
-          ),
           FilledButton.icon(
             style: FilledButton.styleFrom(
                 backgroundColor: C.dangerFill, foregroundColor: Colors.white),
