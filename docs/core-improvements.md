@@ -2,7 +2,7 @@
 
 What changed in Printer Hub's core screens in this round: the printer page, Control, Files, History, the console, Settings, notifications, the home screen and printer list, the Wall, the camera, the U1 panels and printer screen, updates, and the shared widgets. Everything is on branch `core-2000`. Nothing here moves or heats a printer by itself: every action still needs your tap, and actions that move, heat or stop a printer ask first as before (more of them now ask during a print).
 
-**2153 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 135 code features (items 2019–2153).** The bugs found and fixed are listed in the audit below; they aren't counted.
+**2162 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 144 code features (items 2019–2162).** The bugs found and fixed are listed in the audit below; they aren't counted.
 
 ## How this list counts
 
@@ -2447,4 +2447,19 @@ The round stopped short of the planned two halves of about 250. The ideas left f
 2151. [tool] History: tap a month's bar in Prints per month to show only that month's prints
 2152. [tool] History: tap a week's bar in Filament per week to show only that week's prints
 2153. [tool] History: the picked month or week shows as a chip you can clear; Clear filters and Export CSV follow it
+2154. [tool] Printer health: lists Klipper's config warnings (deprecated options) with section and option
+2155. [tool] Printer health: says when calibration results are waiting for SAVE_CONFIG
+2156. [tool] Printer health: shows the MCU firmware version and warns when it's a different build from Klipper
+2157. [tool] Config viewer: lines Klipper warns about are marked; tap one to read the warning
+2158. [tool] Config viewer: a banner says when calibration results are waiting for SAVE_CONFIG
+2159. [tool] Config viewer: tap an [include file.cfg] line to open that file
+2160. [tool] Config viewer: the SAVE_CONFIG block is coloured, and its marker line explains what it is
+2161. [tool] Config viewer: compare a file with another one (e.g. a backup) as a line diff with context
+2162. [tool] Config viewer: line height grows with the system text size
 Bug fixed along the way (not counted): a refused websocket handshake no longer raises an uncaught error; its reason shows as the link error
+Bug fixed in the audit (not counted): upload progress and Cancel over the home bridge were not real; there it now shows "Uploading · Stop after this file" and stops the rest of a batch
+Bug fixed in the audit (not counted): tapping Retry now twice could open a second, leaked websocket
+Bug fixed in the audit (not counted): the Offline pill appeared one failed try late, and Retry now didn't reset it at once
+Bug fixed in the audit (not counted): Filament-per-week starts and the picked week's end were off by an hour across daylight-saving changes
+Bug fixed in the audit (not counted): config files with Windows line endings showed a stray character per line
+Bug fixed in the audit (not counted): cancelling after the last byte was sent now says the file may already be on the printer

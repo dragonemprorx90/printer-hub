@@ -79,4 +79,16 @@ void main() {
     expect(statusStyle('ready', false, gaveUp: true).$2, 'Offline');
     expect(statusStyle('ready', false).$2, isNot('Offline'));
   });
+
+  test('a failed connect counts before the UI hears of it', () async {
+    final s = await ServerSocket.bind('127.0.0.1', 0);
+    final port = s.port;
+    await s.close(); // nothing listens: connecting fails
+    final c = MoonrakerClient(host: '127.0.0.1', port: port);
+    final first = c.stream.firstWhere((st) => !st.online);
+    c.connect();
+    await first;
+    expect(c.connectionFailures, greaterThanOrEqualTo(1));
+    c.dispose();
+  });
 }

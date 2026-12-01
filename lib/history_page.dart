@@ -26,8 +26,8 @@ double filamentGrams(double mm, {double diameter = 1.75, double density = 1.24})
 /// Grams printed in each of the last 8 weeks (Monday starts), oldest first.
 List<(DateTime, double)> gramsPerWeek(List<PrintJob> jobs, DateTime now, {int weeks = 8}) {
   final today = DateTime(now.year, now.month, now.day);
-  final monday = today.subtract(Duration(days: today.weekday - 1));
-  final starts = [for (var i = weeks - 1; i >= 0; i--) monday.subtract(Duration(days: 7 * i))];
+  // Calendar days, not 24 h steps: right across daylight-saving changes.
+  final starts = [for (var i = weeks - 1; i >= 0; i--) DateTime(today.year, today.month, today.day - (today.weekday - 1) - 7 * i)];
   final grams = List<double>.filled(weeks, 0);
   for (final j in jobs) {
     for (var i = weeks - 1; i >= 0; i--) {
@@ -344,7 +344,7 @@ class _HistoryTabState extends State<HistoryTab> {
                     child: Hint('Couldn\'t refresh: ${cleanError(_error!)}. Showing the last history loaded.', color: C.ink(C.warn)),
                   ),
                 _StatsPanel(jobs: jobs, totals: _totals, onExport: _export, exportCount: shown.length,
-                    onWeek: (w) => _pickSpan(w, w.add(const Duration(days: 7)), 'week of ${w.day} ${_months[w.month - 1]}')),
+                    onWeek: (w) => _pickSpan(w, DateTime(w.year, w.month, w.day + 7), 'week of ${w.day} ${_months[w.month - 1]}')),
                 const SizedBox(height: 16),
                 LayoutBuilder(builder: (context, c) {
                   final monthly = _MonthlyPanel(

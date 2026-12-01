@@ -43,8 +43,15 @@ class _Fake extends MoonrakerClient {
       [GcodeFile('printer-20240101_120000.cfg', 900, DateTime(2024)), GcodeFile('printer.cfg', 1200, DateTime(2025)), GcodeFile('macros/mine.cfg', 300, DateTime(2025))];
 
   @override
-  Future<String> readConfigFile(String path) async =>
-      '# my printer\n[printer]\nkinematics: corexy\nmax_velocity: 300\n\n[extruder]\nmin_extrude_temp: 180\n';
+  Future<String> readConfigFile(String path) async => path == 'printer.cfg'
+      ? '# my printer\n[include macros/mine.cfg]\n[printer]\nkinematics: corexy\nmax_velocity: 300\n\n[extruder]\nmin_extrude_temp: 180\n'
+      : path == 'macros/mine.cfg'
+          ? '[gcode_macro HELLO]\ngcode:\n  M117 hi\n'
+          : '# my printer\n[printer]\nkinematics: cartesian\nmax_velocity: 300\n';
+
+  @override
+  Future<({List<(String, String, String)> warnings, bool savePending, String? mcuVersion})> configStatus() async =>
+      (warnings: [('printer', 'max_velocity', 'Option max_velocity is deprecated (test)')], savePending: true, mcuVersion: 'v1');
 
   @override
   Future<List<PrintJob>> allHistory() async => empty
@@ -348,5 +355,58 @@ void main() {
     t.widget<InputChip>(find.byType(InputChip)).onDeleted!();
     await t.pumpAndSettle();
     expect(find.byType(InputChip), findsNothing);
+  });
+
+  testWidgets('config viewer: warnings, SAVE_CONFIG, includes and compare', (t) async {
+    t.view.physicalSize = const Size(1000, 900);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(MaterialApp(home: ConfigFilesPage(client: _Fake())));
+    await t.pumpAndSettle();
+    await t.tap(find.text('printer.cfg'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('waiting for SAVE_CONFIG'), findsOneWidget);
+    expect(find.textContaining('1 warning in this file'), findsOneWidget);
+    await t.tap(find.text('max_velocity: 300'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('deprecated (test)'), findsOneWidget);
+    Navigator.pop(t.element(find.textContaining('deprecated (test)')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('[include macros/mine.cfg]'));
+    await t.pumpAndSettle();
+    expect(find.text('[gcode_macro HELLO]'), findsOneWidget);
+    await t.pageBack();
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Compare with another file'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('printer-20240101_120000.cfg'));
+    await t.pumpAndSettle();
+    expect(find.text('- kinematics: corexy'), findsOneWidget);
+    expect(find.text('+ kinematics: cartesian'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  test('config helpers', () {
+    expect(includeTarget('[include macros/mine.cfg]', 'printer.cfg'), 'macros/mine.cfg');
+    expect(includeTarget('[include ../x.cfg]', 'a/b.cfg'), 'x.cfg');
+    expect(includeTarget('[include macros/*.cfg]', 'printer.cfg'), isNull);
+    expect(includeTarget('[printer]', 'printer.cfg'), isNull);
+    final lines = ['[printer]', 'max_velocity: 3', '[extruder]', 'max_velocity: 4'];
+    final w = [('printer', 'max_velocity', 'old')];
+    expect(warningsAt(lines, 1, w), ['old']);
+    expect(warningsAt(lines, 3, w), isEmpty); // other section
+    expect(lineDiff(['a', 'b', 'c'], ['a', 'x', 'c']), [(' ', 'a'), ('-', 'b'), ('+', 'x'), (' ', 'c')]);
+    expect(lineDiff([], ['a']), [('+', 'a')]);
+    expect(sameKlipperBuild('v0.12.0-45-gabc', 'v0.12.0-45-gabc-dirty'), isTrue);
+    expect(sameKlipperBuild('v0.12.0-45-gabc', 'v0.11.0-1-gdef'), isFalse);
+    expect(sameKlipperBuild('?', 'v1'), isNull);
+  });
+
+  test('filament weeks start on Monday midnight (calendar days, DST-safe)', () {
+    final w = gramsPerWeek(const [], DateTime(2026, 3, 31, 15));
+    for (final (d, _) in w) {
+      expect((d.weekday, d.hour), (DateTime.monday, 0));
+    }
+    expect(w.last.$1, DateTime(2026, 3, 30));
   });
 }

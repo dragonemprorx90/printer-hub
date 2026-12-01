@@ -785,6 +785,7 @@ class MoonrakerClient {
     _reconnect?.cancel();
     _failures = 0;
     linkError = null;
+    _emit(); // the Offline pill goes back to Reconnecting at once
     _open();
   }
 
@@ -801,6 +802,8 @@ class MoonrakerClient {
             Connection.direct => false,
             Connection.auto => !await _lanReachable(),
           };
+      // A newer attempt (Retry tapped twice) or close() came in meanwhile.
+      if (gen != _gen || _closed) return;
       if (useRelay) {
         final link = await RelayLink.connect(relay!);
         if (gen != _gen || _closed) {
@@ -871,6 +874,7 @@ class MoonrakerClient {
 
   void _scheduleReconnect() {
     status.online = false;
+    if (!_closed) _failures++; // before _emit, so the UI sees this failure
     _emit();
     for (final c in _pending.values) {
       c.completeError(MoonrakerError('Disconnected from printer'));
@@ -880,7 +884,6 @@ class MoonrakerClient {
     _reconnect?.cancel();
     // Quick retries first, then every 15 s so an offline bridge doesn't
     // burn through the relay's free-plan request allowance.
-    _failures++;
     _reconnect = Timer(Duration(seconds: _failures <= 3 ? 3 : 15), _open);
   }
 
@@ -1285,13 +1288,16 @@ class MoonrakerClient {
       {String folder = '', void Function(double)? onProgress, UploadCancel? cancel}) async {
     // On the LAN each upload gets its own client, so cancelling closes only it.
     final own = viaRelay ? null : http.Client();
+    // Through the bridge the request is sealed whole before sending, so the
+    // chunks below don't show real progress and can't be stopped mid-way.
+    final report = viaRelay ? null : onProgress;
     cancel?._onCancel = own?.close;
     Stream<List<int>> chunks() async* {
       const step = 64 * 1024;
       for (var i = 0; i < bytes.length; i += step) {
         if (cancel?.cancelled ?? false) throw MoonrakerError('Upload cancelled');
         yield bytes.sublist(i, i + step > bytes.length ? bytes.length : i + step);
-        onProgress?.call((i + step).clamp(0, bytes.length) / bytes.length);
+        report?.call((i + step).clamp(0, bytes.length) / bytes.length);
       }
     }
     final req = http.MultipartRequest('POST', _uri(['server', 'files', 'upload']))
@@ -1335,6 +1341,27 @@ class MoonrakerClient {
   }
 
   double? _minExtrude;
+
+  /// Klipper's notes on its config, read-only: deprecated options
+  /// (section, option, message), whether calibration results wait for
+  /// SAVE_CONFIG, and the main MCU's firmware version.
+  Future<({List<(String, String, String)> warnings, bool savePending, String? mcuVersion})> configStatus() async {
+    final res = await _call('printer.objects.query', {
+      'objects': {
+        'configfile': ['warnings', 'save_config_pending'],
+        'mcu': ['mcu_version'],
+      }
+    });
+    final cf = (res?['status']?['configfile'] as Map?) ?? const {};
+    return (
+      warnings: [
+        for (final w in (cf['warnings'] as List?) ?? const [])
+          if (w is Map) ('${w['section'] ?? ''}', '${w['option'] ?? ''}', '${w['message'] ?? w}'),
+      ],
+      savePending: cf['save_config_pending'] == true,
+      mcuVersion: res?['status']?['mcu']?['mcu_version'] as String?,
+    );
+  }
 
   /// Klipper's min_extrude_temp for the extruder (default 170), read once
   /// from its config. Null when it can't be read.
@@ -1579,6 +1606,22 @@ class MoonrakerClient {
     if (pinfo != null) {
       rows.add(('Klipper', '${pinfo['software_version'] ?? '?'}'));
       if (pinfo['state'] != 'ready') problems.add('Klipper: ${pinfo['state_message'] ?? pinfo['state']}');
+    }
+    try {
+      final cs = await configStatus();
+      final host = pinfo?['software_version'] as String?;
+      if (cs.mcuVersion case final mcu?) {
+        rows.add(('MCU firmware', mcu));
+        if (host != null && sameKlipperBuild(host, mcu) == false) {
+          problems.add('MCU firmware ($mcu) is a different build from Klipper ($host). Reflash it if you see protocol errors.');
+        }
+      }
+      if (cs.savePending) problems.add('Calibration results wait for SAVE_CONFIG (it restarts Klipper; run it when idle).');
+      for (final (sec, opt, msg) in cs.warnings) {
+        problems.add('Config${sec.isEmpty ? '' : ' [$sec]'}${opt.isEmpty ? '' : ' $opt'}: $msg');
+      }
+    } catch (_) {
+      // Not connected over the websocket: the rest of the panel still shows.
     }
     if (info != null) {
       rows.add(('Moonraker', '${info['moonraker_version'] ?? '?'}'));
@@ -2134,6 +2177,14 @@ Map<String, dynamic> gcodeMeta(String text) {
 }
 
 /// Stops an [MoonrakerClient.upload] part-way.
+/// Whether two Klipper version strings are the same build ("v0.12.0-45-gabc"
+/// vs "v0.12.0-45-gabc-dirty"). Null when either can't be read.
+bool? sameKlipperBuild(String a, String b) {
+  String core(String v) => v.trim().replaceAll(RegExp(r'-dirty$'), '');
+  if (core(a).isEmpty || core(b).isEmpty || a == '?' || b == '?') return null;
+  return core(a) == core(b);
+}
+
 class UploadCancel {
   bool cancelled = false;
   void Function()? _onCancel;

@@ -503,12 +503,16 @@ class _FilesTabState extends State<FilesTab> {
       if (mounted) {
         setState(() => _uploading = false);
         if (cancel.cancelled) _batchCancelled = true; // a cancel stops the rest of a multi-file upload too
-        cancel.cancelled ? toast(context, 'Upload of $name cancelled') : toast(context, 'Upload failed: $e', error: true);
+        cancel.cancelled
+            ? toast(context, _sent >= 1 ? 'Stopped $name after it was sent; it may already be on the printer' : 'Upload of $name cancelled')
+            : toast(context, 'Upload failed: $e', error: true);
       }
       return false;
     } finally {
       _cancel = null;
     }
+    // Through the bridge an upload can't be stopped mid-way: Cancel stops the rest.
+    if (cancel.cancelled) _batchCancelled = true;
     if (!mounted) return true;
     setState(() {
       _uploading = false;
@@ -1172,12 +1176,18 @@ class _FilesTabState extends State<FilesTab> {
         FloatingActionButton.extended(
           heroTag: 'upload',
           tooltip: _uploading ? 'Cancel the upload' : 'Upload a file',
-          onPressed: _uploading ? () => _cancel?.cancel() : _pick,
+          onPressed: _uploading ? () => setState(() => _cancel?.cancel()) : _pick,
           icon: _uploading
               ? SizedBox(
                   width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, value: _sent > 0 ? _sent : null))
               : const Icon(Icons.upload_rounded),
-          label: Text(_uploading ? 'Uploading ${(_sent * 100).round()}% · Cancel' : 'Upload'),
+          label: Text(!_uploading
+              ? 'Upload'
+              : c.viaRelay
+                  ? (_cancel?.cancelled ?? false)
+                      ? 'Finishing this file…'
+                      : 'Uploading · Stop after this file'
+                  : 'Uploading ${(_sent * 100).round()}% · Cancel'),
         ),
       ]),
       body: body,
