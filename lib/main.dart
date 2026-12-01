@@ -1019,7 +1019,7 @@ class _PrinterCard extends StatelessWidget {
                   Text(printer.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: T.title),
                   const SizedBox(height: 4),
                   Row(children: [
-                    StatusPill(state: s.state, online: s.online, dense: true),
+                    StatusPill(state: s.state, online: s.online, dense: true, gaveUp: client.connectionFailures >= 3),
                     Expanded(
                       child: Text(
                         active
@@ -1050,10 +1050,17 @@ class _PrinterCard extends StatelessWidget {
                       padding: const EdgeInsets.only(top: 4),
                       child: Text(cleanError(s.message!), maxLines: 2, overflow: TextOverflow.ellipsis, style: T.caption.copyWith(color: C.ink(C.danger))),
                     ),
-                  if (!s.online && (client.linkError ?? '').isNotEmpty)
+                  if (!s.online && ((client.linkError ?? '').isNotEmpty || client.lastSeen != null))
                     Padding(
                       padding: const EdgeInsets.only(top: 4),
-                      child: Text(cleanError(client.linkError!), maxLines: 1, overflow: TextOverflow.ellipsis, style: T.caption.copyWith(color: C.muted)),
+                      child: Text(
+                          [
+                            if (client.lastSeen != null) 'Last seen ${fmtAgo(client.lastSeen!)}',
+                            if ((client.linkError ?? '').isNotEmpty) cleanError(client.linkError!),
+                          ].join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: T.caption.copyWith(color: C.muted)),
                     ),
                   if (settings.text('pinNote.${printer.key}') case final pin when pin.isNotEmpty)
                     Padding(

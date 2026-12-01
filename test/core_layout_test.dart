@@ -12,6 +12,7 @@ import 'package:printer_hub/wall_page.dart';
 import 'package:printer_hub/main.dart' show PrinterListPage;
 import 'package:printer_hub/printer_page.dart';
 import 'dart:convert';
+import 'package:printer_hub/core_config_view.dart';
 import 'package:printer_hub/moonraker.dart';
 import 'package:printer_hub/settings.dart';
 import 'package:printer_hub/settings_page.dart';
@@ -35,6 +36,14 @@ class _Fake extends MoonrakerClient {
 
   @override
   Future<List<GcodeFile>> listFiles() async => (await directory('')).$2;
+
+  @override
+  Future<List<GcodeFile>> listConfigFiles() async =>
+      [GcodeFile('printer-20240101_120000.cfg', 900, DateTime(2024)), GcodeFile('printer.cfg', 1200, DateTime(2025)), GcodeFile('macros/mine.cfg', 300, DateTime(2025))];
+
+  @override
+  Future<String> readConfigFile(String path) async =>
+      '# my printer\n[printer]\nkinematics: corexy\nmax_velocity: 300\n\n[extruder]\nmin_extrude_temp: 180\n';
 
   @override
   Future<List<PrintJob>> allHistory() async => empty
@@ -303,5 +312,24 @@ void main() {
       for (final e in errors)
         [e.exceptionAsString().split('\n').first, ...e.toString().split('\n').where((l) => l.contains('lib/') || l.contains('creator'))].join(' | ')
     ], isEmpty);
+  });
+
+  testWidgets('config viewer: printer.cfg first, read-only text, header explains', (t) async {
+    t.view.physicalSize = const Size(360, 740);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(MaterialApp(home: ConfigFilesPage(client: _Fake())));
+    await t.pumpAndSettle();
+    final tiles = t.widgetList<ListTile>(find.byType(ListTile)).map((l) => (l.title as Text).data).toList();
+    expect(tiles.first, 'printer.cfg');
+    expect(tiles.last, 'printer-20240101_120000.cfg');
+    await t.tap(find.text('printer.cfg'));
+    await t.pumpAndSettle();
+    expect(find.text('kinematics: corexy'), findsOneWidget);
+    expect(find.byType(EditableText), findsOneWidget); // only the search box
+    await t.tap(find.text('[extruder]'));
+    await t.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(t.takeException(), isNull);
   });
 }

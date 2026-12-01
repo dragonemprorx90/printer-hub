@@ -45,6 +45,18 @@ class _ControlTabState extends State<ControlTab> {
   String _macroFilter = '';
 
   MoonrakerClient get c => widget.client;
+  double? _minExtrude;
+  bool _askingMin = false;
+
+  /// Reads the printer's min_extrude_temp once it's connected.
+  void _askMinExtrude() {
+    if (_minExtrude != null || _askingMin || !c.status.online) return;
+    _askingMin = true;
+    c.minExtrudeTemp().then((v) {
+      _askingMin = false;
+      if (mounted && v != null) setState(() => _minExtrude = v);
+    });
+  }
   String get _favScope => 'macros.${widget.printer.key}';
 
   @override
@@ -253,7 +265,10 @@ class _ControlTabState extends State<ControlTab> {
   }
 
   Widget _extruderPanel(PrinterStatus s, bool busy) {
-    final cold = s.hotend < 170;
+    // The printer's own limit (min_extrude_temp), 170 until it's known.
+    _askMinExtrude();
+    final minT = _minExtrude ?? 170;
+    final cold = s.hotend < minT;
     final disabled = busy || cold || !s.online;
     final last = materials.where((m) => m.name == settings.text('lastMaterial.${widget.printer.key}')).firstOrNull;
     return Panel(
@@ -261,9 +276,9 @@ class _ControlTabState extends State<ControlTab> {
       icon: Icons.water_drop_outlined,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         if (cold && !busy && s.online)
-          Hint(s.hotendTarget >= 170
-              ? 'Heating: ${s.hotend.toStringAsFixed(0)} of ${s.hotendTarget.toStringAsFixed(0)}°C. Extruding unlocks at 170°C.'
-              : 'Nozzle is ${s.hotend.toStringAsFixed(0)}°C. Heat it to at least 170°C to extrude.'),
+          Hint(s.hotendTarget >= minT
+              ? 'Heating: ${s.hotend.toStringAsFixed(0)} of ${s.hotendTarget.toStringAsFixed(0)}°C. Extruding unlocks at ${minT.round()}°C.'
+              : 'Nozzle is ${s.hotend.toStringAsFixed(0)}°C. Heat it to at least ${minT.round()}°C to extrude.'),
         if (!busy && s.online)
           Padding(
             padding: const EdgeInsets.only(bottom: 10),
@@ -631,15 +646,16 @@ class _ControlTabState extends State<ControlTab> {
     final favs = settings.favourites(_favScope);
     // Klipper's convention: macros starting with _ are helpers, hidden unless asked.
     final showHidden = settings.flag('macros.hidden', false);
-    final list = c.macros.where((m) => m.toLowerCase().contains(q) && (showHidden || !m.startsWith('_'))).toList()
+    final all = c.allMacros.isEmpty ? c.macros : c.allMacros;
+    final list = all.where((m) => m.toLowerCase().contains(q) && (showHidden || !m.startsWith('_'))).toList()
       ..sort((a, b) {
         final fa = favs.contains(a), fb = favs.contains(b);
         return fa == fb ? a.compareTo(b) : (fa ? -1 : 1);
       });
     return Panel(
-      title: 'Macros (${c.macros.where((m) => showHidden || !m.startsWith('_')).length})',
+      title: 'Macros (${all.where((m) => showHidden || !m.startsWith('_')).length})',
       icon: Icons.code_rounded,
-      trailing: c.macros.any((m) => m.startsWith('_'))
+      trailing: all.any((m) => m.startsWith('_'))
           ? TextButton(
               onPressed: () => setState(() => settings.setFlag('macros.hidden', !showHidden)),
               child: Text(showHidden ? 'Hide helpers' : 'Show helpers'),

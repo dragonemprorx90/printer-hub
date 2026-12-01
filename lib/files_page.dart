@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'gcode.dart';
 import 'models_page.dart';
 import 'insights.dart';
+import 'core_config_view.dart';
 import 'core_materials.dart';
 import 'core_util.dart';
 import 'moonraker.dart';
@@ -45,6 +46,9 @@ class _FilesTabState extends State<FilesTab> {
   late _Sort _sort = _Sort.values.asNameMap()[settings.text('filesSort.${widget.printer.key}')] ?? _Sort.newest;
   String? _allError; // listing every file failed (search, favourites, recent)
   bool _favOnly = false, _dragging = false, _uploading = false, _recentOnly = false, _newOnly = false;
+  double _sent = 0; // how much of the upload has gone out
+  UploadCancel? _cancel;
+  bool _batchCancelled = false;
   final _searchFocus = FocusNode();
   List<QueuedJob> _queue = const [];
   final _sel = <String>{}; // long-press to select several files
@@ -486,15 +490,24 @@ class _FilesTabState extends State<FilesTab> {
       name = '${base}_plate$plate.gcode';
       bytes = plates[plate]!;
     }
-    setState(() => _uploading = true);
+    final cancel = _cancel = UploadCancel();
+    setState(() {
+      _uploading = true;
+      _sent = 0;
+    });
     try {
-      await c.upload(name, bytes, folder: _path);
+      await c.upload(name, bytes, folder: _path, cancel: cancel, onProgress: (p) {
+        if (mounted) setState(() => _sent = p);
+      });
     } catch (e) {
       if (mounted) {
         setState(() => _uploading = false);
-        toast(context, 'Upload failed: $e', error: true);
+        if (cancel.cancelled) _batchCancelled = true; // a cancel stops the rest of a multi-file upload too
+        cancel.cancelled ? toast(context, 'Upload of $name cancelled') : toast(context, 'Upload failed: $e', error: true);
       }
       return false;
+    } finally {
+      _cancel = null;
     }
     if (!mounted) return true;
     setState(() {
@@ -522,8 +535,9 @@ class _FilesTabState extends State<FilesTab> {
     final picked = await FilePicker.pickFiles(
         type: FileType.custom, allowedExtensions: [..._gcodeExt, ...modelExt]);
     var ok = 0;
+    _batchCancelled = false;
     for (final f in picked) {
-      if (!mounted) return;
+      if (!mounted || _batchCancelled) return;
       // Several at once: no "print it now?" per file (only one can print).
       if (await _upload(f.name, await f.readAsBytes(), ask: picked.length == 1)) ok++;
     }
@@ -543,7 +557,9 @@ class _FilesTabState extends State<FilesTab> {
           error: true);
     }
     var ok = 0;
+    _batchCancelled = false;
     for (final f in usable) {
+      if (_batchCancelled) return;
       if (await _upload(f.name, await f.readAsBytes(), ask: usable.length == 1)) ok++;
       if (!mounted) return;
     }
@@ -714,6 +730,8 @@ class _FilesTabState extends State<FilesTab> {
                 _tidy();
               case 'folder':
                 _newFolder();
+              case 'config':
+                Navigator.push(context, MaterialPageRoute(builder: (_) => ConfigFilesPage(client: c)));
             }
           },
           itemBuilder: (_) => [
@@ -730,6 +748,8 @@ class _FilesTabState extends State<FilesTab> {
             const PopupMenuItem(value: 'tags', child: Text('Tags')),
             const PopupMenuItem(value: 'tidy', child: Text('Tidy up')),
             const PopupMenuItem(value: 'folder', child: Text('New folder')),
+            const PopupMenuDivider(),
+            const PopupMenuItem(value: 'config', child: Text('Printer config (read-only)')),
           ],
         ),
       ]),
@@ -1148,14 +1168,16 @@ class _FilesTabState extends State<FilesTab> {
           child: const Icon(Icons.travel_explore_rounded),
         ),
         const SizedBox(height: 12),
+        // While uploading: how far it is, and tap to cancel.
         FloatingActionButton.extended(
           heroTag: 'upload',
-          onPressed: _uploading ? null : _pick,
+          tooltip: _uploading ? 'Cancel the upload' : 'Upload a file',
+          onPressed: _uploading ? () => _cancel?.cancel() : _pick,
           icon: _uploading
-              ? const SizedBox(
-                  width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+              ? SizedBox(
+                  width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, value: _sent > 0 ? _sent : null))
               : const Icon(Icons.upload_rounded),
-          label: Text(_uploading ? 'Uploading…' : 'Upload'),
+          label: Text(_uploading ? 'Uploading ${(_sent * 100).round()}% · Cancel' : 'Upload'),
         ),
       ]),
       body: body,

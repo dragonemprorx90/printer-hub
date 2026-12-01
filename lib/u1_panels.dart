@@ -1029,19 +1029,9 @@ class RulesPanel extends StatefulWidget {
 class _RulesPanelState extends State<RulesPanel> {
   late Future<List<Map<String, dynamic>>> _rules = widget.client.rules();
 
-  /// The rules last shown. The printer answers a failed read with no rules,
-  /// so an empty answer when rules were showing is treated as a failed read:
-  /// saving "[] + the new rule" would wipe the others.
-  List<Map<String, dynamic>> _known = const [];
-
-  /// The printer's rules right now, for changing and saving them.
-  Future<List<Map<String, dynamic>>> _fresh() async {
-    final r = await widget.client.rules();
-    if (r.isEmpty && _known.isNotEmpty) {
-      throw MoonrakerError('Couldn\'t read the rules from the printer just now, so nothing was changed. Try again.');
-    }
-    return r;
-  }
+  /// The printer's rules right now, for changing and saving them. A failed
+  /// read throws (so "[] + the new rule" is never saved over the others).
+  Future<List<Map<String, dynamic>>> _fresh() => widget.client.rules();
   // When each rule last ran, written by the home bridge.
   late Future<Map> _ran = widget.client.dbGet('rules_ran').then((v) => v is Map ? v : const {}).catchError((_) => const {});
 
@@ -1367,7 +1357,6 @@ class _RulesPanelState extends State<RulesPanel> {
         future: _rules,
         builder: (context, snap) {
           final rules = snap.data ?? const [];
-          if (snap.hasData) _known = rules;
           return Panel(
             title: 'Rules',
             icon: Icons.rule_rounded,
@@ -1396,7 +1385,13 @@ class _RulesPanelState extends State<RulesPanel> {
               IconButton(tooltip: 'Add rule', icon: const Icon(Icons.add_rounded), onPressed: _add),
             ]),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              if (rules.isEmpty)
+              // Couldn't read them: say so (not "no rules"), with Retry.
+              if (snap.hasError)
+                Row(children: [
+                  Expanded(child: Hint('Couldn\'t read the rules: ${cleanError('${snap.error}')}', color: C.ink(C.warn))),
+                  TextButton(onPressed: () => setState(() => _rules = widget.client.rules()), child: const Text('Retry')),
+                ])
+              else if (rules.isEmpty)
                 Text('Run something automatically, like "print finishes → light off". '
                     'Your home bridge runs rules, even with the app closed.',
                     style: TextStyle(color: C.muted)),

@@ -657,8 +657,10 @@ class ProgressRing extends StatelessWidget {
       ));
 }
 
-(Color, String) statusStyle(String state, bool online) {
-  if (!online) return (C.muted, 'Connecting');
+/// [gaveUp]: several connection attempts failed, so say "Offline" rather
+/// than "Connecting" forever.
+(Color, String) statusStyle(String state, bool online, {bool gaveUp = false}) {
+  if (!online) return (C.muted, gaveUp ? 'Offline' : 'Connecting');
   return switch (state) {
     'printing' => (C.ink(C.accent), 'Printing'),
     'paused' => (C.ink(C.warn), 'Paused'),
@@ -675,11 +677,14 @@ class StatusPill extends StatelessWidget {
 
   /// Dot and coloured label only, for use inside a line of text.
   final bool dense;
-  const StatusPill({super.key, required this.state, required this.online, this.dense = false});
+
+  /// Shows "Offline" instead of "Connecting" (several attempts failed).
+  final bool gaveUp;
+  const StatusPill({super.key, required this.state, required this.online, this.dense = false, this.gaveUp = false});
 
   @override
   Widget build(BuildContext context) {
-    final (color, label) = statusStyle(state, online);
+    final (color, label) = statusStyle(state, online, gaveUp: gaveUp);
     final live = online && state == 'printing';
     return Semantics(
       label: 'Status: $label',

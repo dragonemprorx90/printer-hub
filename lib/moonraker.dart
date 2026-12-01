@@ -606,6 +606,16 @@ class MoonrakerClient {
 
   List<String> macros = const [];
 
+  /// Every macro, including helpers whose names start with _ ([macros]
+  /// leaves those out).
+  List<String> allMacros = const [];
+
+  /// Connection attempts that failed in a row (0 while connected).
+  int get connectionFailures => _failures;
+
+  /// When the printer was last heard from (null: never in this run).
+  DateTime? lastSeen;
+
   /// Every G-code command the printer accepts (upper case).
   Set<String> commands = const {};
 
@@ -768,6 +778,16 @@ class MoonrakerClient {
 
   void _open() => _openAsync();
 
+  /// Tries to connect again now instead of waiting for the next automatic
+  /// retry. Only the connection: it sends nothing to the printer.
+  void reconnect() {
+    if (_closed) return;
+    _reconnect?.cancel();
+    _failures = 0;
+    linkError = null;
+    _open();
+  }
+
   /// Direct on the LAN when the printer answers there; otherwise (when
   /// paired) through the home bridge. While remote, checks once a minute
   /// whether we're home again and switches back.
@@ -808,6 +828,11 @@ class MoonrakerClient {
         final q = apiKey != null ? '?token=$apiKey' : '';
         final ch = WebSocketChannel.connect(Uri.parse('ws://$host:$port/websocket$q'));
         _ch = ch;
+        // A refused handshake fails `ready` too; keep the reason for the UI
+        // (the stream's onError below schedules the retry).
+        ch.ready.then((_) {}, onError: (Object e) {
+          if (gen == _gen) linkError = '$e';
+        });
         _sendRaw = ch.sink.add;
         ch.stream.listen(
           _onMessage,
@@ -887,12 +912,12 @@ class MoonrakerClient {
       hasScreen = objs.contains('machine_state_manager'); // Snapmaker U1
       // A pen plotter: the plot macros and no extruder (heaters are commented out).
       status.plotter = objs.contains('gcode_macro PLOT_START') && !objs.contains('extruder');
-      macros = objs
+      allMacros = objs
           .where((o) => o.startsWith('gcode_macro '))
           .map((o) => o.substring('gcode_macro '.length))
-          .where((m) => !m.startsWith('_'))
           .toList()
         ..sort();
+      macros = allMacros.where((m) => !m.startsWith('_')).toList();
       _loadCommands();
       final sub = <String, dynamic>{
         for (final o in objs)
@@ -948,6 +973,7 @@ class MoonrakerClient {
   void _onMessage(dynamic raw) {
     final msg = jsonDecode(raw as String);
     if (msg is! Map) return;
+    lastSeen = DateTime.now();
     final id = msg['id'];
     if (id != null && _pending.containsKey(id)) {
       final c = _pending.remove(id)!;
@@ -1253,15 +1279,75 @@ class MoonrakerClient {
         headers: authHeaders));
   }
 
-  Future<void> upload(String name, Uint8List bytes, {String folder = ''}) async {
+  /// Uploads a print file. [onProgress] gets 0..1 as the bytes go out (on
+  /// the LAN); [cancel] stops it part-way (the upload then throws).
+  Future<void> upload(String name, Uint8List bytes,
+      {String folder = '', void Function(double)? onProgress, UploadCancel? cancel}) async {
+    // On the LAN each upload gets its own client, so cancelling closes only it.
+    final own = viaRelay ? null : http.Client();
+    cancel?._onCancel = own?.close;
+    Stream<List<int>> chunks() async* {
+      const step = 64 * 1024;
+      for (var i = 0; i < bytes.length; i += step) {
+        if (cancel?.cancelled ?? false) throw MoonrakerError('Upload cancelled');
+        yield bytes.sublist(i, i + step > bytes.length ? bytes.length : i + step);
+        onProgress?.call((i + step).clamp(0, bytes.length) / bytes.length);
+      }
+    }
     final req = http.MultipartRequest('POST', _uri(['server', 'files', 'upload']))
       ..headers.addAll(authHeaders)
       ..fields['root'] = 'gcodes'
       ..fields['path'] = folder
-      ..files.add(http.MultipartFile.fromBytes('file', bytes, filename: name));
-    final res = await _http.send(req);
-    if (res.statusCode >= 300) {
-      throw MoonrakerError('Upload failed (HTTP ${res.statusCode})');
+      ..files.add(http.MultipartFile('file', chunks(), bytes.length, filename: name));
+    try {
+      final res = await (own ?? _http).send(req);
+      if (res.statusCode >= 300) {
+        throw MoonrakerError('Upload failed (HTTP ${res.statusCode})');
+      }
+    } catch (e) {
+      if (cancel?.cancelled ?? false) throw MoonrakerError('Upload cancelled');
+      rethrow;
+    } finally {
+      own?.close();
+    }
+  }
+
+  // --- Config files (read-only) ---------------------------------------------
+
+  /// The printer's config files (printer.cfg and the files it includes).
+  Future<List<GcodeFile>> listConfigFiles() async {
+    final r = await _http.get(_uri(['server', 'files', 'list'], {'root': 'config'}), headers: authHeaders);
+    _check(r);
+    return [
+      for (final f in (jsonDecode(r.body)['result'] as List?) ?? const [])
+        GcodeFile('${f['path']}', (f['size'] as num?)?.toInt() ?? 0,
+            DateTime.fromMillisecondsSinceEpoch((((f['modified'] as num?) ?? 0) * 1000).round())),
+    ];
+  }
+
+  /// One config file's text. Read-only: the app never writes config files.
+  Future<String> readConfigFile(String path) async {
+    final r = await _http
+        .get(_uri(['server', 'files', 'config', ...path.split('/')]), headers: authHeaders)
+        .timeout(const Duration(seconds: 30));
+    _check(r);
+    return utf8.decode(r.bodyBytes, allowMalformed: true);
+  }
+
+  double? _minExtrude;
+
+  /// Klipper's min_extrude_temp for the extruder (default 170), read once
+  /// from its config. Null when it can't be read.
+  Future<double?> minExtrudeTemp() async {
+    if (_minExtrude != null) return _minExtrude;
+    try {
+      final res = await _call('printer.objects.query', {
+        'objects': {'configfile': ['settings']}
+      });
+      final ex = (res?['status']?['configfile']?['settings']?['extruder'] as Map?) ?? const {};
+      return _minExtrude = (ex['min_extrude_temp'] as num?)?.toDouble() ?? 170;
+    } catch (_) {
+      return null;
     }
   }
 
@@ -1396,7 +1482,10 @@ class MoonrakerClient {
   Future<dynamic> dbGet(String key) async {
     final r = await _http.get(_uri(['server', 'database', 'item'], {'namespace': 'printer_hub', 'key': key}),
         headers: authHeaders);
-    if (r.statusCode != 200) return null;
+    // 404: nothing stored yet. Any other failure is an error, not "empty":
+    // callers would otherwise save over data they couldn't read.
+    if (r.statusCode == 404) return null;
+    _check(r);
     final dynamic j = jsonDecode(r.body);
     return j['result']?['value'];
   }
@@ -1411,7 +1500,8 @@ class MoonrakerClient {
   Future<List<Map<String, dynamic>>> rules() async {
     final r = await _http.get(_uri(['server', 'database', 'item'], {'namespace': 'printer_hub', 'key': 'rules'}),
         headers: authHeaders);
-    if (r.statusCode != 200) return [];
+    if (r.statusCode == 404) return []; // no rules saved yet
+    _check(r); // a failed read throws, so nobody saves "[] + new rule" over them
     return [
       for (final x in (jsonDecode(r.body)['result']?['value'] as List?) ?? const [])
         Map<String, dynamic>.from(x as Map),
@@ -2041,4 +2131,14 @@ Map<String, dynamic> gcodeMeta(String text) {
   final changes = int.tryParse(kv['total toolchanges'] ?? kv['total filament change'] ?? '');
   if (changes != null) m['tool_changes'] = changes;
   return m;
+}
+
+/// Stops an [MoonrakerClient.upload] part-way.
+class UploadCancel {
+  bool cancelled = false;
+  void Function()? _onCancel;
+  void cancel() {
+    cancelled = true;
+    _onCancel?.call();
+  }
 }

@@ -278,7 +278,7 @@ class _PrinterPageState extends State<PrinterPage> {
                       child: Icon(Icons.public_rounded, color: C.accent, size: 20),
                     ),
                   ),
-                StatusPill(state: s.data!.state, online: s.data!.online),
+                StatusPill(state: s.data!.state, online: s.data!.online, gaveUp: _client.connectionFailures >= 3),
               ]),
             ),
             const SizedBox(width: 16),
@@ -726,8 +726,8 @@ class _JobPanel extends StatelessWidget {
                 Text(
                   s.online
                       ? (s.message ?? 'Pick a file to start a print')
-                      : (client.linkError ??
-                          'Check the printer is on and on the same network'),
+                      : '${client.lastSeen == null ? '' : 'Last seen ${fmtAgo(client.lastSeen!)}. '}'
+                          '${client.linkError ?? 'Check the printer is on and on the same network'}',
                   style: TextStyle(color: C.muted, fontSize: 13),
                 ),
                 // A Klipper error or a failed connection: say what it means and what to do.
@@ -757,6 +757,16 @@ class _JobPanel extends StatelessWidget {
                     ),
               ]),
             ),
+            // Offline: try now instead of waiting for the next automatic attempt.
+            if (!s.online)
+              FilledButton.tonalIcon(
+                onPressed: () {
+                  client.reconnect();
+                  toast(context, 'Trying to reach the printer…');
+                },
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text('Retry now'),
+              ),
             if (s.online)
               FilledButton.tonalIcon(
                 onPressed: onBrowseFiles,

@@ -341,7 +341,7 @@ class _WallTile extends StatelessWidget {
                           style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
                     ),
                   ),
-                  StatusPill(state: s.state, online: s.online),
+                  StatusPill(state: s.state, online: s.online, gaveUp: client.connectionFailures >= 3),
                 ]),
                 const SizedBox(height: 6),
                 Row(children: [
