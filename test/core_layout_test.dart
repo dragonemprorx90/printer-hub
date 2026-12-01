@@ -7,6 +7,7 @@ import 'package:printer_hub/console_page.dart';
 import 'package:printer_hub/control_page.dart';
 import 'package:printer_hub/files_page.dart';
 import 'package:printer_hub/history_page.dart';
+import 'package:printer_hub/charts.dart';
 import 'package:printer_hub/core_help_page.dart';
 import 'package:printer_hub/wall_page.dart';
 import 'package:printer_hub/main.dart' show PrinterListPage;
@@ -127,14 +128,13 @@ void main() {
 
       testWidgets('history lays out at $what', (t) async {
         addTearDown(t.view.reset);
-        // BarChart's value labels (charts.dart, another session's file) can
-        // wrap with the test font; any other overflow still fails.
+        // Any layout overflow fails the test.
         final errors = <FlutterErrorDetails>[];
         final old = FlutterError.onError;
         FlutterError.onError = errors.add;
         await _show(t, width, HistoryTab(client: _Fake(empty: empty)));
         FlutterError.onError = old;
-        expect([for (final e in errors) if (!e.toString().contains('charts.dart')) e.exceptionAsString()], isEmpty);
+        expect([for (final e in errors) e.exceptionAsString()], isEmpty);
         if (empty) {
           // Below the stats and charts: scroll down to it.
           await t.dragUntilVisible(find.textContaining('No prints yet'), find.byType(ListView).first, const Offset(0, -300));
@@ -171,7 +171,7 @@ void main() {
       FlutterError.onError = errors.add;
       await _show(t, 360, page(), text: 1.5);
       FlutterError.onError = old;
-      expect([for (final e in errors) if (!e.toString().contains('charts.dart')) e.toString().split('\n').take(12).join('\n')], isEmpty);
+      expect([for (final e in errors) e.toString().split('\n').take(12).join('\n')], isEmpty);
     });
   }
 
@@ -195,7 +195,7 @@ void main() {
       await t.pumpWidget(const SizedBox());
       dropClient(p);
       await t.pump(const Duration(minutes: 2));
-      expect([for (final e in errors) if (!e.toString().contains('charts.dart')) e.toString().split('\n').take(12).join('\n')], isEmpty);
+      expect([for (final e in errors) e.toString().split('\n').take(12).join('\n')], isEmpty);
     });
 
     testWidgets('home screen lays out offline at ${width.round()} px', (t) async {
@@ -252,10 +252,10 @@ void main() {
       final handle = t.ensureSemantics();
       final errors = <FlutterErrorDetails>[];
       final old = FlutterError.onError;
-      FlutterError.onError = errors.add; // charts.dart overflow: reported to its owner
+      FlutterError.onError = errors.add;
       await _show(t, 360, page());
       FlutterError.onError = old;
-      expect([for (final e in errors) if (!e.toString().contains('charts.dart')) e.exceptionAsString()], isEmpty);
+      expect([for (final e in errors) e.exceptionAsString()], isEmpty);
       await expectLater(t, meetsGuideline(labeledTapTargetGuideline));
       await expectLater(t, meetsGuideline(androidTapTargetGuideline)); // 48 px
       handle.dispose();
@@ -287,7 +287,7 @@ void main() {
     dropClient(p);
     await t.pump(const Duration(minutes: 2));
     handle.dispose();
-    expect([for (final e in errors) if (!e.toString().contains('charts.dart')) e.exceptionAsString()], isEmpty);
+    expect([for (final e in errors) e.exceptionAsString()], isEmpty);
     expect(problems, isEmpty);
   });
 
@@ -331,5 +331,22 @@ void main() {
     await t.pumpAndSettle();
     expect(find.byType(BottomSheet), findsOneWidget);
     expect(t.takeException(), isNull);
+  });
+
+  testWidgets('history: tapping a month bar shows only that month', (t) async {
+    t.view.physicalSize = const Size(1280, 900);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: HistoryTab(client: _Fake()))));
+    await t.pumpAndSettle();
+    // The weekly filament chart comes first, then prints per month.
+    final bars = find.descendant(of: find.byType(BarChart).at(1), matching: find.byType(GestureDetector));
+    await t.tap(bars.last); // this month
+    await t.pumpAndSettle();
+    expect(find.byType(InputChip), findsOneWidget);
+    expect(find.textContaining('Only '), findsOneWidget);
+    t.widget<InputChip>(find.byType(InputChip)).onDeleted!();
+    await t.pumpAndSettle();
+    expect(find.byType(InputChip), findsNothing);
   });
 }

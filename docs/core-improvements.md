@@ -2,7 +2,7 @@
 
 What changed in Printer Hub's core screens in this round: the printer page, Control, Files, History, the console, Settings, notifications, the home screen and printer list, the Wall, the camera, the U1 panels and printer screen, updates, and the shared widgets. Everything is on branch `core-2000`. Nothing here moves or heats a printer by itself: every action still needs your tap, and actions that move, heat or stop a printer ask first as before (more of them now ask during a print).
 
-**2150 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 132 code features (items 2019–2150).** The bugs found and fixed are listed in the audit below; they aren't counted.
+**2153 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 135 code features (items 2019–2153).** The bugs found and fixed are listed in the audit below; they aren't counted.
 
 ## How this list counts
 
@@ -2444,4 +2444,7 @@ The round stopped short of the planned two halves of about 250. The ideas left f
 2148. [tool] Config viewer: jump to any section from a menu
 2149. [tool] Config viewer: copy the whole file
 2150. [tool] Config viewer: errors show with Retry
+2151. [tool] History: tap a month's bar in Prints per month to show only that month's prints
+2152. [tool] History: tap a week's bar in Filament per week to show only that week's prints
+2153. [tool] History: the picked month or week shows as a chip you can clear; Clear filters and Export CSV follow it
 Bug fixed along the way (not counted): a refused websocket handshake no longer raises an uncaught error; its reason shows as the link error

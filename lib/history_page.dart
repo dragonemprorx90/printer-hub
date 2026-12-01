@@ -185,6 +185,11 @@ class _HistoryTabState extends State<HistoryTab> {
   late int _days = settings.number('histDays.$_pk', 0).round(); // 0 = all time
   late String _sort = historySorts.containsKey(settings.text('histSort.$_pk')) ? settings.text('histSort.$_pk') : 'newest';
   bool _notesOnly = false, _goodOnly = false;
+  // A month or week picked by tapping a chart bar: [start, end) and its name.
+  (DateTime, DateTime, String)? _span;
+
+  void _pickSpan(DateTime a, DateTime b, String name) =>
+      setState(() => _span = _span?.$1 == a && _span?.$2 == b ? null : (a, b, name));
 
   @override
   void initState() {
@@ -237,6 +242,7 @@ class _HistoryTabState extends State<HistoryTab> {
         _notesOnly = false;
         _goodOnly = false;
         _material = '';
+        _span = null;
         _search.clear();
         _query = '';
       });
@@ -305,6 +311,7 @@ class _HistoryTabState extends State<HistoryTab> {
         }
       }
     }
+    if (_span case (final a, final b, _)) shown.retainWhere((j) => !j.start.isBefore(a) && j.start.isBefore(b));
     final materials = {for (final j in jobs) ?j.material}.toList()..sort();
     // The chosen material is gone (jobs removed): don't keep filtering by it.
     if (_material.isNotEmpty && !materials.contains(_material)) _material = '';
@@ -336,10 +343,12 @@ class _HistoryTabState extends State<HistoryTab> {
                     padding: const EdgeInsets.only(bottom: 12),
                     child: Hint('Couldn\'t refresh: ${cleanError(_error!)}. Showing the last history loaded.', color: C.ink(C.warn)),
                   ),
-                _StatsPanel(jobs: jobs, totals: _totals, onExport: _export, exportCount: shown.length),
+                _StatsPanel(jobs: jobs, totals: _totals, onExport: _export, exportCount: shown.length,
+                    onWeek: (w) => _pickSpan(w, w.add(const Duration(days: 7)), 'week of ${w.day} ${_months[w.month - 1]}')),
                 const SizedBox(height: 16),
                 LayoutBuilder(builder: (context, c) {
-                  final monthly = _MonthlyPanel(jobs: jobs);
+                  final monthly = _MonthlyPanel(
+                      jobs: jobs, onMonth: (m) => _pickSpan(m, DateTime(m.year, m.month + 1), '${_months[m.month - 1]} ${m.year}'));
                   final materials = _MaterialsPanel(
                       jobs: jobs,
                       selected: _material,
@@ -354,6 +363,19 @@ class _HistoryTabState extends State<HistoryTab> {
                   ]);
                 }),
                 const SizedBox(height: 16),
+                if (_span case (_, _, final name))
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: InputChip(
+                        avatar: const Icon(Icons.date_range_rounded, size: 16),
+                        label: Text('Only $name'),
+                        tooltip: 'Picked from the chart. Tap × to show all dates',
+                        onDeleted: () => setState(() => _span = null),
+                      ),
+                    ),
+                  ),
                 Wrap(spacing: 8, children: [
                   for (final (key, label) in const [
                     ('all', 'All'),
@@ -483,7 +505,8 @@ class _StatsPanel extends StatelessWidget {
   final HistoryTotals? totals;
   final VoidCallback onExport;
   final int exportCount;
-  const _StatsPanel({required this.jobs, required this.totals, required this.onExport, required this.exportCount});
+  final ValueChanged<DateTime>? onWeek; // tap a week's bar to show only that week
+  const _StatsPanel({required this.jobs, required this.totals, required this.onExport, required this.exportCount, this.onWeek});
 
   @override
   Widget build(BuildContext context) {
@@ -539,6 +562,7 @@ class _StatsPanel extends StatelessWidget {
            labels: [for (final w in weeks) narrow ? '${w.$1.day}' : '${w.$1.day}/${w.$1.month}'],
            // The title already says grams; phones drop the unit so the numbers fit.
            format: (v) => narrow ? '${v.round()}' : '${v.round()} g',
+           onTap: onWeek == null ? null : (i) => onWeek!(weeks[i].$1),
          );
        }),
       ]),
@@ -548,15 +572,18 @@ class _StatsPanel extends StatelessWidget {
 
 class _MonthlyPanel extends StatelessWidget {
   final List<PrintJob> jobs;
-  const _MonthlyPanel({required this.jobs});
+  final ValueChanged<DateTime>? onMonth; // tap a month's bar to show only that month
+  const _MonthlyPanel({required this.jobs, this.onMonth});
 
   @override
   Widget build(BuildContext context) {
     final now = DateTime.now();
     final buckets = List<double>.filled(12, 0);
     final labels = <String>[];
+    final starts = <DateTime>[];
     for (var i = 11; i >= 0; i--) {
       final m = DateTime(now.year, now.month - i);
+      starts.add(m);
       labels.add(_months[m.month - 1]);
     }
     for (final j in jobs) {
@@ -568,7 +595,10 @@ class _MonthlyPanel extends StatelessWidget {
       icon: Icons.bar_chart_rounded,
       // Phones: one letter per month so twelve labels fit.
       child: LayoutBuilder(
-        builder: (_, box) => BarChart(values: buckets, labels: [for (final l in labels) box.maxWidth < 420 ? l.substring(0, 1) : l]),
+        builder: (_, box) => BarChart(
+            values: buckets,
+            labels: [for (final l in labels) box.maxWidth < 420 ? l.substring(0, 1) : l],
+            onTap: onMonth == null ? null : (i) => onMonth!(starts[i])),
       ),
     );
   }
