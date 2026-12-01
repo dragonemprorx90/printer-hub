@@ -32,6 +32,10 @@ class TwinModel {
   /// see-through in the cutaway view, [glassA] glass that is always see-through,
   /// [insideA] inner parts drawn only in the cutaway view.
   final Uint32List? frameTint, bedTint, gantryTint, headTint;
+
+  /// Smooth-shading normals per triangle corner (int8 x 9, scaled by 127), from
+  /// the export's `.nrm` files. Null: flat shading.
+  final Int8List? frameNormals, bedNormals, gantryNormals, headNormals;
   static const shellA = 0xFE, glassA = 0x40, insideA = 0xFD; // insideA: only drawn in the cutaway view
   const TwinModel(
     this.frame,
@@ -44,6 +48,10 @@ class TwinModel {
     this.bedTint,
     this.gantryTint,
     this.headTint,
+    this.frameNormals,
+    this.bedNormals,
+    this.gantryNormals,
+    this.headNormals,
   });
 
   /// A plain plate and a nozzle cone for printers without a model (plotter, others).
@@ -66,6 +74,15 @@ class TwinModel {
       final meta = jsonDecode(await rootBundle.loadString('assets/printers/$id/meta.json')) as Map;
       final parts = (meta['parts'] as Map?) ?? const {};
       final (st, bd, ga, hd) = (await part('static'), await part('bed'), await part('gantry'), await part('head'));
+      Future<Int8List?> normals(String p, Float32List v) async {
+        try {
+          final b = (await rootBundle.load('assets/printers/$id/$p.nrm')).buffer.asInt8List();
+          return b.length == v.length ? b : null; // 9 per triangle, else an older asset
+        } catch (_) {
+          return null;
+        }
+      }
+
       return TwinModel(
         st,
         bd,
@@ -77,6 +94,10 @@ class TwinModel {
         bedTint: partTints(parts['bed'] as List?, bd.length ~/ 9),
         gantryTint: partTints(parts['gantry'] as List?, ga.length ~/ 9),
         headTint: partTints(parts['head'] as List?, hd.length ~/ 9),
+        frameNormals: await normals('static', st),
+        bedNormals: await normals('bed', bd),
+        gantryNormals: await normals('gantry', ga),
+        headNormals: await normals('head', hd),
       );
     } catch (_) {
       return null;
@@ -225,26 +246,33 @@ class TwinPainter extends CustomPainter {
     final view = Projection(cam, size);
     // Every triangle of every group, moved into place, with its group's colour.
     final groups = [
-      (m.frame, 0.0, 0.0, 0.0, frame, m.frameTint),
-      (m.bed, 0.0, 0.0, pose.bedZ, bed, m.bedTint),
-      (m.gantry, 0.0, pose.hy, 0.0, metal, m.gantryTint),
-      (m.head, pose.hx, pose.hy, m.tipZ, head, m.headTint),
+      (m.frame, 0.0, 0.0, 0.0, frame, m.frameTint, m.frameNormals),
+      (m.bed, 0.0, 0.0, pose.bedZ, bed, m.bedTint, m.bedNormals),
+      (m.gantry, 0.0, pose.hy, 0.0, metal, m.gantryTint, m.gantryNormals),
+      (m.head, pose.hx, pose.hy, m.tipZ, head, m.headTint, m.headNormals),
     ];
     final total = groups.fold(0, (n, g) => n + g.$1.length ~/ 9);
-    final pos = Float32List(total * 6), depth = Float32List(total), shade = Float32List(total);
-    final color = List<Color>.filled(total, frame);
-    final order = <int>[];
-    final lx = -view.fx + view.ux * 0.6, ly = -view.fy + view.uy * 0.6, lz = -view.fz + view.uz * 0.6;
+    final pos = Float32List(total * 6), depth = Float32List(total), shade = Float32List(total * 3);
+    final color = Int32List(total), alpha = Float32List(total);
+    final kept = Int32List(total);
+    var nk = 0;
+    // Key light from over your shoulder.
+    var lx = -view.fx + view.ux * 0.6, ly = -view.fy + view.uy * 0.6, lz = -view.fz + view.uz * 0.6;
     final ll = math.sqrt(lx * lx + ly * ly + lz * lz);
+    lx /= ll;
+    ly /= ll;
+    lz /= ll;
     // Depth of the orbit centre: on models without part colours, frame triangles
     // nearer than this are the cutaway. Coloured models fade their covers instead.
     final cut = cutaway && m.frameTint == null ? view.project(cam.tx, cam.ty, cam.tz, Float32List(2), 0) * 3 : -1.0;
-    final alpha = Float32List(total);
     const cullSign = 1.0; // screen y points down
-    var t = 0;
-    for (final (v, dx, dy, dz, c, tint) in groups) {
+    var t = 0, dMin = double.infinity, dMax = -double.infinity;
+    for (final (v, dx, dy, dz, c, tint, nrm) in groups) {
       final isFrame = identical(v, m.frame);
       for (var i = 0; i < v.length; i += 9, t++) {
+        final tv = tint == null ? 0 : tint[i ~/ 9];
+        final mat = tv >>> 24;
+        if (!cutaway && mat == TwinModel.insideA) continue;
         var dd = 0.0, behind = false;
         for (var k = 0; k < 3; k++) {
           final z = view.project(v[i + k * 3] + dx, v[i + k * 3 + 1] + dy, v[i + k * 3 + 2] + dz, pos, t * 6 + k * 2);
@@ -252,57 +280,82 @@ class TwinPainter extends CustomPainter {
           dd += z;
         }
         if (behind || (isFrame && dd < cut)) continue;
-        final ax = v[i + 3] - v[i], ay = v[i + 4] - v[i + 1], az = v[i + 5] - v[i + 2];
-        final bx = v[i + 6] - v[i], by = v[i + 7] - v[i + 1], bz = v[i + 8] - v[i + 2];
-        final nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
-        final nl = math.sqrt(nx * nx + ny * ny + nz * nz);
-        shade[t] = nl == 0 ? 0.5 : ((nx * lx + ny * ly + nz * lz) / (nl * ll)).abs();
-        depth[t] = dd;
-        final tv = tint == null ? 0 : tint[i ~/ 9];
-        // Solid parts of coloured models: skip faces turned away (CAD winding is
-        // outward), so a thin cover's inside never sorts over its outside.
-        if (!cutaway && (tv >>> 24) == TwinModel.insideA) continue;
-        if (tint != null && ((tv >>> 24) == 0xFF || (tv >>> 24) == TwinModel.insideA)) {
+        // Coloured models (all but glass): skip faces turned away (CAD winding is
+        // outward), so a cover's inner wall never sorts over its outer wall.
+        if (tint != null && mat != TwinModel.glassA) {
           final o = t * 6;
           final area =
               (pos[o + 2] - pos[o]) * (pos[o + 5] - pos[o + 1]) - (pos[o + 4] - pos[o]) * (pos[o + 3] - pos[o + 1]);
           if (area * cullSign > 0) continue;
         }
+        if (nrm != null) {
+          // Smooth shading: each corner lit from its own normal (one-sided).
+          for (var k = 0; k < 3; k++) {
+            final q = i + k * 3;
+            final d = (nrm[q] * lx + nrm[q + 1] * ly + nrm[q + 2] * lz) / 127;
+            shade[t * 3 + k] = d > 0 ? d : 0;
+          }
+        } else {
+          final ax = v[i + 3] - v[i], ay = v[i + 4] - v[i + 1], az = v[i + 5] - v[i + 2];
+          final bx = v[i + 6] - v[i], by = v[i + 7] - v[i + 1], bz = v[i + 8] - v[i + 2];
+          final nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+          final nl = math.sqrt(nx * nx + ny * ny + nz * nz);
+          final f = nl == 0 ? 0.5 : ((nx * lx + ny * ly + nz * lz) / nl).abs();
+          shade.fillRange(t * 3, t * 3 + 3, f);
+        }
+        depth[t] = dd;
+        if (dd < dMin) dMin = dd;
+        if (dd > dMax) dMax = dd;
         if (tv == 0) {
-          color[t] = c;
+          color[t] = c.toARGB32();
           alpha[t] = 1;
         } else {
-          final a = tv >>> 24;
-          color[t] = Color(0xFF000000 | (tv & 0xFFFFFF));
-          alpha[t] = a == TwinModel.glassA
+          color[t] = 0xFF000000 | (tv & 0xFFFFFF);
+          alpha[t] = mat == TwinModel.glassA
               ? 0.22
-              : a == TwinModel.shellA && cutaway
+              : mat == TwinModel.shellA && cutaway
               ? 0.06
               : 1;
         }
-        order.add(t);
+        kept[nk++] = t;
       }
     }
-    order.sort((a, b) => depth[b].compareTo(depth[a]));
-    final out = Float32List(order.length * 6);
-    final cols = Int32List(order.length * 3);
-    for (var i = 0; i < order.length; i++) {
+    // Back to front by a counting sort on quantised depth: linear time, so the
+    // full-detail models orbit smoothly (a comparison sort was the slow part).
+    const buckets = 1 << 14;
+    final counts = Int32List(buckets + 1);
+    final span = dMax > dMin ? (buckets - 1) / (dMax - dMin) : 0.0;
+    final key = Int32List(nk);
+    for (var i = 0; i < nk; i++) {
+      final b = buckets - 1 - ((depth[kept[i]] - dMin) * span).toInt(); // far first
+      key[i] = b;
+      counts[b + 1]++;
+    }
+    for (var b = 0; b < buckets; b++) {
+      counts[b + 1] += counts[b];
+    }
+    final order = Int32List(nk);
+    for (var i = 0; i < nk; i++) {
+      order[counts[key[i]]++] = kept[i];
+    }
+    final out = Float32List(nk * 6);
+    final cols = Int32List(nk * 3);
+    for (var i = 0; i < nk; i++) {
       final j = order[i];
       out.setRange(i * 6, i * 6 + 6, pos, j * 6);
-      // Bright ambient so real colours (white covers, filament) read as colours, not greys.
-      final c = color[j], k = 0.5 + 0.55 * shade[j];
-      cols.fillRange(
-        i * 3,
-        i * 3 + 3,
-        Color.from(
-          alpha: alpha[j],
-          red: math.min(1, c.r * k),
-          green: math.min(1, c.g * k),
-          blue: math.min(1, c.b * k),
-        ).toARGB32(),
-      );
+      final c = color[j];
+      final r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, bl = c & 0xFF, a = (alpha[j] * 255).round() << 24;
+      for (var k = 0; k < 3; k++) {
+        // Bright ambient plus the key light, so real colours read as colours, not greys.
+        final f = 0.45 + 0.6 * shade[j * 3 + k];
+        cols[i * 3 + k] =
+            a |
+            (math.min(255, (r * f).round()) << 16) |
+            (math.min(255, (g * f).round()) << 8) |
+            math.min(255, (bl * f).round());
+      }
     }
-    if (order.isNotEmpty) {
+    if (nk > 0) {
       canvas.drawVertices(ui.Vertices.raw(ui.VertexMode.triangles, out, colors: cols), BlendMode.dst, Paint());
     }
 
