@@ -11,10 +11,9 @@ import 'charts.dart';
 import 'insights.dart';
 import 'moonraker.dart';
 import 'settings.dart';
-import 'tools_calc_page.dart';
 import 'tools_materials.dart' show findMaterial, metresOf;
 import 'tools_reference.dart' show problemSearchFor;
-import 'tools_reference_page.dart' show TroubleshootPage;
+import 'core_help_page.dart' show HelpPage, HelpTab;
 import 'ui.dart';
 
 /// Workshop: stats, records, maintenance log, parts, filament inventory and
@@ -23,7 +22,7 @@ import 'ui.dart';
 class WorkshopPage extends StatefulWidget {
   final MoonrakerClient client;
   final Printer printer;
-  final int initialTab; // 0 Stats, 1 Maintenance, 2 Filament, 3 Notes, 4 Quote, 5 Calculators
+  final int initialTab; // 0 Stats, 1 Maintenance, 2 Filament, 3 Notes, 4 Quote
   const WorkshopPage({super.key, required this.client, required this.printer, this.initialTab = 0});
   @override
   State<WorkshopPage> createState() => _WorkshopPageState();
@@ -57,7 +56,7 @@ class _WorkshopPageState extends State<WorkshopPage> {
 
   @override
   Widget build(BuildContext context) => DefaultTabController(
-        length: 6,
+        length: 5,
         initialIndex: widget.initialTab,
         child: Scaffold(
           appBar: AppBar(
@@ -68,7 +67,6 @@ class _WorkshopPageState extends State<WorkshopPage> {
               Tab(text: 'Filament'),
               Tab(text: 'Notes'),
               Tab(text: 'Quote'),
-              Tab(text: 'Calculators'),
             ]),
           ),
           // Quote and Calculators work without the printer; the history
@@ -79,14 +77,13 @@ class _WorkshopPageState extends State<WorkshopPage> {
                   ? ListView(children: [
                       const SizedBox(height: 48),
                       StateView.error(_error!, onRetry: _load),
-                      Text('Quote and Calculators still work.',
+                      Text('Quote still works.',
                           textAlign: TextAlign.center, style: T.small.copyWith(color: C.muted)),
                     ])
                   : _jobs == null
                       ? const Center(child: CircularProgressIndicator())
                       : _list(tab()),
             _QuoteTab(client: widget.client),
-            const CalculatorsView(footer: [_PrinterFit()]),
           ]),
         ),
       );
@@ -143,31 +140,6 @@ class _WorkshopPageState extends State<WorkshopPage> {
       Panel(
         title: 'The typical print',
         icon: Icons.straighten_rounded,
-        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-          IconButton(
-            tooltip: 'Save all prints as CSV (for a spreadsheet)',
-            icon: const Icon(Icons.table_chart_outlined, size: 18),
-            onPressed: () async {
-              try {
-                final saved = await FilePicker.saveFile(
-                  fileName: '${widget.printer.name.replaceAll(RegExp(r'[^\w-]+'), '-')}-prints.csv',
-                  bytes: Uint8List.fromList(utf8.encode(jobsCsv(jobs, density: density))),
-                );
-                if (saved != null && mounted) toast(context, 'Saved ${jobs.length} prints');
-              } catch (e) {
-                if (mounted) toast(context, 'Could not save: ${cleanError('$e')}', error: true);
-              }
-            },
-          ),
-          IconButton(
-            tooltip: 'Copy a summary of all prints',
-            icon: const Icon(Icons.copy_rounded, size: 18),
-            onPressed: () {
-              Clipboard.setData(ClipboardData(text: statsSummary(widget.printer.name, jobs, density: density)));
-              toast(context, 'Summary copied');
-            },
-          ),
-        ]),
         child: Column(children: [
           if (med != null) _row('Median length', fmtDuration(med)),
           if (done.isNotEmpty)
@@ -457,8 +429,8 @@ class _WorkshopPageState extends State<WorkshopPage> {
                   Align(
                     alignment: Alignment.centerLeft,
                     child: TextButton.icon(
-                      onPressed: () => Navigator.push(context,
-                          MaterialPageRoute(builder: (_) => TroubleshootPage(initialQuery: problemSearchFor(reason)))),
+                      onPressed: () => HelpPage.open(context,
+                          tab: HelpTab.problems, query: problemSearchFor(reason), client: widget.client),
                       icon: const Icon(Icons.healing_outlined, size: 16),
                       label: const Text('How to fix it'),
                     ),
@@ -496,8 +468,25 @@ class _WorkshopPageState extends State<WorkshopPage> {
       Panel(
         title: 'Export',
         icon: Icons.ios_share_rounded,
+        // All exports of this printer's history live here, one filled button.
         child: Wrap(spacing: 8, runSpacing: 8, children: [
           FilledButton.tonalIcon(
+            onPressed: () async {
+              try {
+                final saved = await FilePicker.saveFile(
+                  fileName: '${widget.printer.name.replaceAll(RegExp(r'[^\w-]+'), '-')}-prints.csv',
+                  bytes: Uint8List.fromList(
+                      utf8.encode(jobsCsv(jobs, density: settings.number('filamentDensity', 1.24)))),
+                );
+                if (saved != null && mounted) toast(context, 'Saved ${jobs.length} prints');
+              } catch (e) {
+                if (mounted) toast(context, 'Could not save: ${cleanError('$e')}', error: true);
+              }
+            },
+            icon: const Icon(Icons.table_chart_outlined),
+            label: const Text('Save all prints as CSV'),
+          ),
+          OutlinedButton.icon(
             onPressed: () => _copy(
                 const JsonEncoder.withIndent(' ').convert([
                   for (final j in jobs)
@@ -516,16 +505,16 @@ class _WorkshopPageState extends State<WorkshopPage> {
             icon: const Icon(Icons.data_object_rounded),
             label: const Text('Copy history as JSON'),
           ),
-          FilledButton.tonalIcon(
+          OutlinedButton.icon(
             onPressed: _saveCard,
             icon: const Icon(Icons.image_outlined),
             label: const Text('Save the odometer as a picture'),
           ),
-          FilledButton.tonalIcon(
+          OutlinedButton.icon(
+            // One summary (was also an icon on "The typical print").
             onPressed: () => _copy(
-                '${widget.printer.name}: ${jobs.length} prints, ${hours.toStringAsFixed(0)} h, '
-                '${(grams / 1000).toStringAsFixed(1)} kg of filament, ${pct(successRate(jobs))} success, '
-                'best run ${r.bestStreak} good prints in a row.',
+                '${statsSummary(widget.printer.name, jobs, density: settings.number('filamentDensity', 1.24)).replaceFirst(RegExp(r'\.$'), '')}'
+                ', best run ${r.bestStreak} good prints in a row.',
                 'Stats'),
             icon: const Icon(Icons.short_text_rounded),
             label: const Text('Copy stats summary'),
@@ -574,7 +563,6 @@ class _WorkshopPageState extends State<WorkshopPage> {
   List<Widget> _maintenance() {
     final jobs = _jobs!;
     final hours = jobs.fold(0.0, (a, j) => a + j.duration) / 3600;
-    final due = dueTasks(settings.jsonList(_maintKey), hours);
     final perDay = hoursPerDay(jobs);
     final upcoming = [
       for (final m in settings.jsonList(_maintKey))
@@ -586,56 +574,16 @@ class _WorkshopPageState extends State<WorkshopPage> {
     final nozzleLife = settings.number('nozzleLife', 500);
     return [
       Panel(
-        title: 'Due now',
-        icon: Icons.notification_important_outlined,
-        child: due.isEmpty
-            ? Hint('Nothing due. Reminders live in Tools → Maintenance.')
-            : Column(children: [for (final d in due) _row(d, 'due', color: C.ink(C.warn))]),
-      ),
-      Panel(
         title: 'Coming up',
         icon: Icons.event_outlined,
         child: perDay <= 0
-            ? Hint('Shows when each reminder falls due once you have printed in the last 30 days.')
+            ? Hint('Shows when each reminder falls due once you have printed in the last 30 days. '
+                'Reminders are set in Tools → Maintenance.')
             : Column(children: [
                 for (final (name, d) in upcoming.take(6))
                   _row(name, d == null ? '—' : d < 1 ? 'now' : 'in about ${d.round()} days'),
                 _row('Your pace', '${perDay.toStringAsFixed(1)} print hours a day'),
               ]),
-      ),
-      Panel(
-        title: 'Ready-made tasks',
-        icon: Icons.playlist_add_rounded,
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Text('Common reminders for this kind of printer. Adds any you don\'t have yet to Tools → Maintenance.',
-              style: T.small.copyWith(color: C.muted)),
-          const SizedBox(height: 8),
-          for (final (name, every) in maintenanceTemplate(widget.printer.name)) _row(name, 'every ${every.round()} h'),
-          const SizedBox(height: 8),
-          if (settings.strings('printers').length > 1 && settings.jsonList(_maintKey).isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: OutlinedButton.icon(
-                onPressed: _copyReminders,
-                icon: const Icon(Icons.copy_all_rounded),
-                label: const Text('Copy my reminders to the other printers'),
-              ),
-            ),
-          FilledButton.tonal(
-            onPressed: () {
-              final have = settings.jsonList(_maintKey);
-              final names = {for (final m in have) '${m['name']}'};
-              settings.setJsonList(_maintKey, [
-                ...have,
-                for (final (name, every) in maintenanceTemplate(widget.printer.name))
-                  if (!names.contains(name)) {'name': name, 'hours': every, 'since': hours},
-              ]);
-              toast(context, 'Added to Maintenance');
-              setState(() {});
-            },
-            child: const Text('Add these reminders'),
-          ),
-        ]),
       ),
       Panel(
         title: 'Nozzle wear',
@@ -775,32 +723,6 @@ class _WorkshopPageState extends State<WorkshopPage> {
   }
 
   /// This printer's reminders onto every other printer, counting from each one's hours now.
-  Future<void> _copyReminders() async {
-    final mine = settings.jsonList(_maintKey);
-    final others = [
-      for (final x in settings.strings('printers')) Printer.fromJson(jsonDecode(x)),
-    ].where((p) => p.key != _k).toList();
-    var n = 0;
-    await run(context, () async {
-      for (final p in others) {
-        final double hours;
-        try {
-          hours = (await clientFor(p).historyTotals()).printTime / 3600;
-        } catch (_) {
-          continue; // offline: skip it
-        }
-        final have = settings.jsonList('maint.${p.key}');
-        final names = {for (final m in have) '${m['name']}'};
-        settings.setJsonList('maint.${p.key}', [
-          ...have,
-          for (final m in mine)
-            if (!names.contains('${m['name']}')) {'name': m['name'], 'hours': m['hours'], 'since': hours},
-        ]);
-        n++;
-      }
-    }, done: 'Copied to $n printers (offline ones are skipped)');
-  }
-
   void _setPart(int i, int n) {
     final p = _parts;
     if (n < 0) {
@@ -1578,58 +1500,6 @@ class _QuoteTabState extends State<_QuoteTab> {
 
 /// Does a part fit each saved printer? Uses the build volume each printer
 /// reports, so it needs them online.
-class _PrinterFit extends StatefulWidget {
-  const _PrinterFit();
-  @override
-  State<_PrinterFit> createState() => _PrinterFitState();
-}
-
-class _PrinterFitState extends State<_PrinterFit> {
-  final _v = [200.0, 200.0, 100.0];
-
-  @override
-  Widget build(BuildContext context) {
-    final printers = [for (final s in settings.strings('printers')) Printer.fromJson(jsonDecode(s))];
-    return Panel(
-      title: 'Will it fit my printers?',
-      icon: Icons.aspect_ratio_rounded,
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Row(children: [
-          for (final (i, l) in ['X', 'Y', 'Z'].indexed) ...[
-            if (i > 0) const SizedBox(width: 8),
-            Expanded(
-              child: TextFormField(
-                initialValue: _v[i].toStringAsFixed(0),
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                decoration: InputDecoration(labelText: l, suffixText: 'mm', isDense: true),
-                onChanged: (t) {
-                  final n = double.tryParse(t.replaceAll(',', '.'));
-                  if (n != null && n > 0) setState(() => _v[i] = n);
-                },
-              ),
-            ),
-          ],
-        ]),
-        const SizedBox(height: 8),
-        if (printers.isEmpty) Text('Add a printer to check against it.', style: T.small.copyWith(color: C.muted)),
-        for (final p in printers)
-          Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: Row(children: [
-              Expanded(child: Text(p.name, overflow: TextOverflow.ellipsis)),
-              if (clientFor(p).status.buildVolume case final vol?) ...[
-                Text('${vol.map((x) => x.round()).join('×')}  ', style: T.caption.copyWith(color: C.muted)),
-                Text(fits(_v, vol) ? 'Fits' : 'Too big',
-                    style: TextStyle(fontWeight: FontWeight.w700, color: C.ink(fits(_v, vol) ? C.accent : C.danger))),
-              ] else
-                Text('size unknown (offline?)', style: T.small.copyWith(color: C.muted)),
-            ]),
-          ),
-      ]),
-    );
-  }
-}
-
 /// First-layer pictures of recent prints, side by side.
 class _FirstLayers extends StatefulWidget {
   final MoonrakerClient client;

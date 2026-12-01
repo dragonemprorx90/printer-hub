@@ -257,7 +257,9 @@ class _PrinterListPageState extends State<PrinterListPage> {
       await showWhatsNewIfUpdated(context, freshInstall: _printers.isEmpty);
       if (mounted) autoCheckForUpdate(context);
     });
-    if (Platform.isMacOS && settings.flag('orcaLink')) {
+    // Not under `flutter test`: a real local server there passes or fails depending on
+    // whether another Printer Hub already holds the port.
+    if (Platform.isMacOS && settings.flag('orcaLink') && !Platform.environment.containsKey('FLUTTER_TEST')) {
       orcaLink = OrcaLink(onUpload: _fromOrca, printers: () => _printers);
       orcaLink!.start().catchError((Object e) => debugPrint('Orca link: $e'));
     }

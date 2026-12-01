@@ -36,7 +36,7 @@ void main() {
       expect(c.how, isNotEmpty);
       expect(c.share(c.defaults), startsWith(c.title));
     }
-    expect(calculators.length, greaterThanOrEqualTo(230));
+    expect(calculators.length, greaterThanOrEqualTo(224));
   });
 
   test('input checks', () {
@@ -109,7 +109,7 @@ void main() {
   test('filament maths', () {
     // 1 kg PLA 1.75 mm ≈ 335 m.
     expect(double.parse(main1('weight_length').split(' ').first), closeTo(335, 1));
-    expect(double.parse(main1('length_weight', {'m': 1, 'dia': 1}).split(' ').first), closeTo(7.91, 0.05));
+    expect(double.parse(main1('weight_length', {'n': 1, 'u': 1, 'dia': 1}).split(' ').first), closeTo(7.91, 0.05));
     expect(main1('spool_left', {'gross': 1180, 'empty': 250}), '930 g');
     expect(main1('spool_left', {'gross': 100, 'empty': 250}), '0 g');
     expect(main1('enough', {'left': 150, 'need': 150, 'margin': 10}), 'No: swap spools');
@@ -168,8 +168,10 @@ void main() {
     expect(main1('start_by', {'hour': 8, 'h': 9}), 'today 23:00');
     expect(main1('start_by', {'hour': 22, 'h': 4}), 'Now (too late to finish on time)');
     expect(main1('power_cost', {'w': 350, 'h': 5, 'price': 0.3}), '0.53');
-    expect(main1('margin', {'cost': 6, 'price': 15}), '9.00');
-    expect(main1('price_for_margin', {'cost': 6, 'margin': 40}), '10.00');
+    expect(main1('margin', {'cost': 6, 'n': 15}), '9.00');
+    expect(main1('margin', {'cost': 6, 'n': 40, 'u': 1}), '10.00'); // was "Price for a margin"
+    expect(calcById('price_for_margin')!.id, 'margin');
+    expect(err('margin', {'cost': 6, 'n': 100, 'u': 1}), isNotNull);
     expect(main1('batch', {'need': 100, 'per': 12, 'h': 4, 'swap': 0, 'printers': 1}), '36 h 0 min');
     expect(main1('ohm', {'v': 24, 'r': 12}), '2.000 A');
     expect(main1('heater_swap', {'w': 40, 'rated': 24, 'use': 12}), '10.0 W');
@@ -180,7 +182,7 @@ void main() {
   });
 
   test('klipper helpers', () {
-    expect(main1('rd_from_steps', {'spm': 80, 'full': 200, 'micro': 16}), '40.0000');
+    expect(main1('rd_from_steps', {'n': 80, 'full': 200, 'micro': 16}), '40.0000');
     expect(main1('rd_belt', {'pitch': 2, 'teeth': 20}), '40.000');
     expect(main1('rd_screw', {'pitch': 2, 'starts': 4}), '8.000');
     expect(main1('mesh_area', {'bx': 350, 'by': 350, 'ox': -20, 'oy': 10, 'margin': 10}), '10, 20');
@@ -190,10 +192,12 @@ void main() {
   });
 
   test('units', () {
-    expect(main1('in_mm', {'n': 1}), '25.400 mm');
+    expect(main1('length_units', {'n': 1, 'u': 3}), '25.400 mm');
+    expect(calcById('in_mm')!.id, 'length_units'); // merged: the old id still opens it
     expect(main1('temp_units', {'n': 100}), '212.0 °F');
     expect(main1('feedrate', {'n': 150}), 'F9000');
-    expect(main1('f_to_speed', {'f': 9000}), '150.0 mm/s');
+    expect(main1('feedrate', {'n': 9000, 'u': 1}), '150.0 mm/s');
+    expect(calcById('f_to_speed')!.id, 'feedrate');
     expect(main1('weight_units', {'g': 453.592}), '16.00 oz');
   });
 
@@ -277,7 +281,7 @@ void main() {
     expect(main1('fuse', {'a': 6}), '7.5 A');
     expect(main1('fuse', {'a': 7}), '10 A');
     expect(main1('awg_info', {'awg': 3}), '0.52 mm²');
-    expect(main1('length_units', {'mm': 254}), '10.000');
+    expect(main1('length_units', {'n': 254}), '10.0000 in');
     expect(main1('area_units', {'mm2': 645.16}), '6.45');
     expect(main1('led_resistor', {'v': 5, 'vf': 2, 'ma': 20}), '150 Ω');
   });
@@ -296,7 +300,7 @@ void main() {
 
   test('batch 4', () {
     expect(main1('axis_check', {'rd': 40, 'req': 100, 'act': 99}), '39.6000');
-    expect(main1('steps_from_rd', {'rd': 40, 'full': 200, 'micro': 16}), '80.000');
+    expect(main1('rd_from_steps', {'n': 40, 'u': 1, 'full': 200, 'micro': 16}), '80.000');
     expect(main1('flow_weight', {'exp': 10, 'got': 10.5, 'flow': 1}), '0.952');
     expect(main1('weight_infill', {'cm3': 10, 'cm2': 10, 'wall': 10, 'infill': 0, 'mat': 0}), '12 g');
     expect(main1('colour_heights', {'lh': 0.2, 'first': 0.2, 'a': 4, 'b': 2, 'c': 0, 'd': 0}), '11, 21');
@@ -380,8 +384,12 @@ void main() {
     expect(main1('percent_of', {'p': 15, 'n': 200}), '30');
     expect(main1('combine_scales', {'a': 120, 'b': 90}), '108.00%');
     expect(main1('hm_decimal', {'h': 3, 'm': 45}), '3.750');
-    expect(main1('spool_after', {'left': 640, 'print': 180, 'next': 60}), '460 g');
-    expect(err('spool_after', {'left': 100, 'print': 180}), isNotNull);
+    // "Spool after this print" is merged into "Enough filament?".
+    final after = all('enough', {'left': 640, 'need': 180, 'margin': 0, 'next': 60});
+    expect(after.firstWhere((r) => r.label == 'Left after the print').value, '460 g');
+    expect(after.firstWhere((r) => r.label == 'Typical prints after that').value, '7');
+    expect(main1('enough', {'left': 100, 'need': 180}), 'No: swap spools');
+    expect(calcById('spool_after')!.id, 'enough');
     expect(main1('prints_per_spool', {'spool': 1000, 'part': 50, 'waste': 0}), '20');
     expect(all('hole_grid', {'nx': 2, 'ny': 1, 'px': 20, 'py': 10})[2].value, '-10.00, 0.00\n10.00, 0.00');
     expect(main1('flow_by_weight', {'feed': 10, 'len': 100, 'g': 0.2982, 'mat': 0}), '100%');

@@ -37,10 +37,10 @@ void main() {
     await phone(t);
     settings.setStrings('calc.recent', ['ringing', 'screw']);
     await t.pumpWidget(const MaterialApp(home: Scaffold(body: CalculatorsView())));
-    expect(find.text('RECENT'), findsOneWidget);
+    expect(find.text('Recent'), findsOneWidget);
     await t.tap(find.widgetWithText(TextButton, 'Clear'));
     await t.pump();
-    expect(find.text('RECENT'), findsNothing);
+    expect(find.text('Recent'), findsNothing);
     expect(settings.strings('calc.recent'), isEmpty);
   });
 
@@ -164,7 +164,7 @@ void main() {
     expect(keptAnswersText(), endsWith('Extruder rotation distance: New rotation_distance: 7.1250'));
     settings.setText('calc.v.rotation_distance', '{}'); // forget the typed numbers
     await t.pumpWidget(const MaterialApp(home: Scaffold(body: CalculatorsView())));
-    expect(find.text('KEPT ANSWERS'), findsOneWidget);
+    expect(find.text('Kept answers'), findsOneWidget);
     await t.tap(find.textContaining('7.1250'));
     await t.pumpAndSettle();
     expect(find.text('7.1250'), findsOneWidget); // reopened with 95 mm
@@ -211,6 +211,8 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('+10%'), findsOneWidget);
     expect(find.text('8.25 mm'), findsOneWidget);
+    await t.ensureVisible(find.widgetWithText(ChoiceChip, 'Actually extruded'));
+    await t.pump();
     await t.tap(find.widgetWithText(ChoiceChip, 'Actually extruded'));
     await t.pumpAndSettle();
     expect(find.text('110 mm'), findsOneWidget);
@@ -240,4 +242,25 @@ void main() {
     await t.pump();
     expect(find.widgetWithText(TextFormField, '6.6'), findsOneWidget);
   });
+
+  test('common searches find the right calculator', () {
+    for (final (word, title) in [
+      ('pa', 'Pressure advance tower'),
+      ('heat insert', 'Heat-set insert temperature'),
+      ('meters', 'Filament weight and length'),
+    ]) {
+      expect(searchCalcs(word).first.title, title, reason: word);
+    }
+    expect(searchCalcs('nozzle size'), isNotEmpty);
+  });
+
+  testWidgets('a big answer shows its unit muted and smaller', (t) async {
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: Column(children: [heroValue('25.400 mm'), heroValue('Yes')]))));
+    final rich = t.widget<SelectableText>(find.byType(SelectableText).first).textSpan!;
+    final parts = (rich.children!).cast<TextSpan>();
+    expect(parts.map((p) => p.text), ['25.400', ' mm']);
+    expect(parts[1].style!.fontSize, lessThan(parts[0].style!.fontSize!));
+    expect(find.text('Yes'), findsOneWidget);
+  });
 }
+

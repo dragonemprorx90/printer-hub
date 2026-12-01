@@ -7,7 +7,7 @@ import 'package:flutter/services.dart';
 
 import 'mesh.dart';
 import 'tools_materials.dart';
-import 'tools_slice_tools.dart' show roughPrintSeconds;
+import 'tools_slice_tools.dart' show ChipRow, roughPrintSeconds;
 import 'ui.dart';
 
 class MeshStats {
@@ -192,9 +192,8 @@ Future<void> showModelCheck(
                     label: const Text('Turn on tree supports'),
                   ),
                 ),
-              Wrap(
+              ChipRow(
                 spacing: 6,
-                runSpacing: 6,
                 children: [
                   for (final c in choices)
                     if (findMaterial(c) case final f?)

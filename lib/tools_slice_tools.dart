@@ -170,8 +170,22 @@ bool _valid(SliceOption o, String v) =>
     o.choices != null ? o.choices!.any((c) => c.$1 == v) : (v.isNotEmpty && sliceOptionError(o, v) == null);
 
 /// Slice option keys whose label, key, group or help mention [q].
+// Words from other slicers (Cura, Prusa) for the same settings.
+const _sliceSynonyms = {
+  'perimeters': 'wall',
+  'perimeter': 'wall',
+  'shells': 'wall',
+  'shell': 'wall',
+  'adhesion': 'brim',
+  'bed adhesion': 'brim',
+  'mouse ears': 'brim',
+  'cooling fan': 'fan',
+  'part cooling': 'fan',
+};
+
 Set<String> searchSliceOptions(String q) {
-  final t = q.trim().toLowerCase();
+  final raw = q.trim().toLowerCase();
+  final t = _sliceSynonyms[raw] ?? raw;
   return {
     for (final g in sliceGroups)
       for (final o in g.$3)
@@ -342,11 +356,14 @@ const toolShortcuts = [
   ('3D view', '+ / −', 'Zoom'),
   ('3D view', 'F, 0', 'Zoom to the model, reset the view'),
   ('3D view', '1–5', 'Top, front, right, left, angled'),
+  ('3D view', 'M, W, O, H, B', 'Measure, wireframe, overhangs, colour by height, size box'),
   ('Layer viewer', '↑ ↓ (⇧ for 10), Page Up / Down', 'Next or previous layer'),
   ('Layer viewer', 'Home / End', 'First or last layer'),
   ('Layer viewer', '1–9', 'Jump to 10–90% of the height'),
+  ('Layer viewer', '⇧ + scroll', 'Step through layers (plain scroll zooms)'),
   ('Layer viewer', 'Space', 'Play or stop'),
   ('Layer viewer', 'T, ⇧ + T', 'Next or previous colour change'),
+  ('Layer viewer', 'F, S, R, L, M, V', 'Feature colours, speed colours, travel, layers below, measure, side view'),
   ('G-code inspector', '⌘/Ctrl + O, ⌘/Ctrl + S', 'Open a file, save the report'),
   ('G-code inspector', '⌘/Ctrl + F', 'Find in the file'),
   ('Calculators', '⌘/Ctrl + F', 'Search'),
@@ -364,10 +381,7 @@ Future<void> showSlicerShortcuts(BuildContext context) => showModalBottomSheet(
           Text('Keyboard shortcuts', style: T.heading),
           for (final (i, (where, keys, what)) in toolShortcuts.indexed) ...[
             if (i == 0 || toolShortcuts[i - 1].$1 != where)
-              Padding(
-                padding: const EdgeInsets.only(top: 12, bottom: 4),
-                child: Text(where.toUpperCase(), style: T.label.copyWith(color: C.muted)),
-              ),
+              Padding(padding: const EdgeInsets.only(top: 12), child: ToolSection(where)),
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 3),
               child: Row(children: [
@@ -451,3 +465,57 @@ String settingsInWords(Map<String, String> values) {
         '$key $value',
   ].join(', ');
 }
+
+/// A section title inside a tools screen, in the studio style: sentence
+/// case, title weight, with a small muted icon.
+// ponytail: local until ui.dart grows a shared one; then swap the body.
+class ToolSection extends StatelessWidget {
+  final String text;
+  final IconData? icon;
+  final Widget? trailing;
+  const ToolSection(this.text, {super.key, this.icon, this.trailing});
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: Row(children: [
+          if (icon != null) ...[Icon(icon, size: 18, color: C.muted), const SizedBox(width: 8)],
+          Expanded(child: Text(text, style: T.title.copyWith(fontSize: 16, fontWeight: FontWeight.w600))),
+          ?trailing,
+        ]),
+      );
+}
+
+/// A group of chips on one row that scrolls sideways (the studio rule:
+/// choice groups never wrap into a lonely second line).
+// ponytail: local until ui.dart's one-row chip helper lands; then swap.
+class ChipRow extends StatelessWidget {
+  final List<Widget> children;
+  final double spacing;
+  const ChipRow({super.key, required this.children, this.spacing = 8});
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(children: [
+          for (final (i, c) in children.indexed) ...[if (i > 0) SizedBox(width: spacing), c],
+        ]),
+      );
+}
+
+/// A leading icon in the studio list style: a 36 px rounded square on
+/// surfaceHi with a muted 20 px icon.
+// ponytail: local until ui.dart's list row lands; then swap.
+class IconSquare extends StatelessWidget {
+  final IconData icon;
+  const IconSquare(this.icon, {super.key});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        width: 36,
+        height: 36,
+        decoration: BoxDecoration(color: C.surfaceHi, borderRadius: BorderRadius.circular(R.md)),
+        child: Icon(icon, size: 20, color: C.muted),
+      );
+}
+

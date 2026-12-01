@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -283,5 +284,47 @@ void main() {
     await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
     await t.pump();
     expect(find.textContaining('Layer 3/5'), findsOneWidget);
+  });
+
+  testWidgets('letter keys toggle the layer view options', (t) async {
+    final m = parseGcode('M83\nG1 Z0.2\n;TYPE:Outer wall\nG1 X0 Y0\nG1 X10 E1 F3000\nG1 Z0.4\nG1 X0 E1\n');
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: SizedBox(width: 1200, height: 700, child: LayerView(m, 100, 100)))));
+    await t.pump();
+    for (final k in [LogicalKeyboardKey.keyS, LogicalKeyboardKey.keyR, LogicalKeyboardKey.keyM, LogicalKeyboardKey.keyV, LogicalKeyboardKey.keyL]) {
+      await t.sendKeyEvent(k);
+    }
+    await t.pump();
+    expect(find.byTooltip('Stop colouring by speed'), findsOneWidget);
+    expect(find.byTooltip('Hide travel moves and retractions'), findsOneWidget);
+    expect(find.byTooltip('Stop measuring'), findsOneWidget);
+    expect(find.byTooltip('Look from above'), findsOneWidget);
+    expect(find.byTooltip('Show only the layer below'), findsOneWidget);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyF); // feature colours were on
+    await t.pump();
+    expect(find.byTooltip('Colour by feature (walls, infill…)'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('shift + scroll steps layers, plain scroll does not', (t) async {
+    final m = parseGcode('M83\nG1 Z0.2\nG1 X1 E1\nG1 Z0.4\nG1 X2 E1\nG1 Z0.6\nG1 X3 E1\n');
+    await t.pumpWidget(MaterialApp(
+        home: Scaffold(body: SizedBox(width: 1200, height: 700, child: LayerView(m, 100, 100, initialLayer: 0)))));
+    await t.pump();
+    final at = t.getCenter(find.byType(InteractiveViewer));
+    Future<void> scroll(double dy) async {
+      t.binding.handlePointerEvent(PointerScrollEvent(position: at, scrollDelta: Offset(0, dy)));
+      await t.pump();
+    }
+    await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await scroll(-20);
+    await scroll(-20);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    expect(find.textContaining('Layer 3/3'), findsOneWidget);
+    await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await scroll(20);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    expect(find.textContaining('Layer 2/3'), findsOneWidget);
+    await scroll(20); // no shift: zoom, layer stays
+    expect(find.textContaining('Layer 2/3'), findsOneWidget);
   });
 }

@@ -1060,7 +1060,7 @@ class _SliceEditorState extends State<SliceEditor> {
           ]),
           if (p.tools > 1 && !(_is3mf && !_moved)) ...[
             const SizedBox(height: 12),
-            Text('PRINT WITH', style: T.label.copyWith(color: C.muted, letterSpacing: 1.1)),
+            Text('Print with', style: T.small.copyWith(color: C.muted)),
             const SizedBox(height: 8),
             SegmentedButton<int>(
               segments: [for (var i = 0; i < p.tools; i++) ButtonSegment(value: i, label: Text('T${i + 1}'))],
@@ -1270,9 +1270,7 @@ class _SliceEditorState extends State<SliceEditor> {
               ),
             ],
           ),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
+          ChipRow(
             children: [
               FilterChip(
                 avatar: const Icon(Icons.touch_app_rounded, size: 16),
@@ -1449,9 +1447,7 @@ class _SliceEditorState extends State<SliceEditor> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
+        ChipRow(
           children: [
             for (final e in quickProfiles.entries)
               ChoiceChip(
@@ -1504,7 +1500,11 @@ class _SliceEditorState extends State<SliceEditor> {
       if (searchSliceOptions(_optQuery).isEmpty)
         Padding(
           padding: const EdgeInsets.only(bottom: 12),
-          child: Text('No setting matches "${_optQuery.trim()}".', style: T.small.copyWith(color: C.muted)),
+          child: Text(
+            'No setting here matches "${_optQuery.trim()}". Only the common settings can be changed here; '
+            'everything else comes from the process preset you picked (change it in OrcaSlicer).',
+            style: T.small.copyWith(color: C.muted),
+          ),
         ),
       for (final (title, icon, all) in sliceGroups)
         if ([
@@ -1572,6 +1572,25 @@ class _SliceEditorState extends State<SliceEditor> {
     ],
   );
 
+  /// A tool in the 3D view's strip: a plain 20 px icon, accent when on.
+  Widget _viewTool(String? tooltip, IconData icon, VoidCallback onPressed, {bool selected = false}) => IconButton(
+        tooltip: tooltip,
+        onPressed: onPressed,
+        iconSize: 20,
+        isSelected: selected,
+        icon: Icon(icon, color: C.muted),
+        selectedIcon: Icon(icon, color: C.accent),
+        style: IconButton.styleFrom(
+          backgroundColor: selected ? C.accent.withValues(alpha: 0.14) : null,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(R.md)),
+        ),
+      );
+
+  Widget _toolGap() => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: SizedBox(width: 24, child: Divider(height: 1, color: C.border)),
+      );
+
   Widget _viewer() {
     if (_done != null) {
       if (_layersError != null) return StateView.error(_layersError!);
@@ -1611,104 +1630,85 @@ class _SliceEditorState extends State<SliceEditor> {
                 ? (dx, dy) => _edit(_place.copyWith(x: _place.x + dx, y: _place.y + dy))
                 : null,
             onFace: _running || _meshBusy ? null : _onFace,
+            onToggled: () => setState(() {}),
           ),
         ),
+        // One quiet strip of view tools (studio style: no stack of filled
+        // buttons), grouped: view, check, then what the model shows.
         Positioned(
           top: 8,
           right: 8,
           bottom: 8,
           child: SingleChildScrollView(
-            child: Column(
-              children: [
-                IconButton.filledTonal(
-                  tooltip: 'Reset view',
-                  onPressed: () => _view.currentState?.reset(),
-                  icon: const Icon(Icons.threed_rotation_rounded),
-                ),
-                const SizedBox(height: 8),
-                IconButton.filledTonal(
-                  tooltip: 'Model check: size, weight, holes',
-                  onPressed: () => showModelCheck(
-                    context,
-                    widget.name,
-                    _mesh!.$1,
-                    bed: _bed,
-                    onSupports: _running || const ['normal(auto)', 'tree(auto)'].contains(_values['support'])
-                        ? null
-                        : () => setState(() => _values = {..._values, 'support': 'tree(auto)'}),
-                  ),
-                  icon: const Icon(Icons.fact_check_outlined),
-                ),
-                const SizedBox(height: 8),
-                IconButton.filledTonal(
-                  tooltip: 'Zoom to the model (F)',
-                  onPressed: () => _view.currentState?.fit(),
-                  icon: const Icon(Icons.zoom_in_map_rounded),
-                ),
-                const SizedBox(height: 8),
-                PopupMenuButton<String>(
-                  tooltip: 'Look from…',
-                  onSelected: (v) => _view.currentState?.look(v),
-                  itemBuilder: (_) => [
-                    for (final (v, l) in [
-                      ('top', 'Top (1)'),
-                      ('front', 'Front (2)'),
-                      ('right', 'Right (3)'),
-                      ('left', 'Left (4)'),
-                      ('back', 'Back'),
-                      ('iso', 'Angled (5)'),
-                    ])
-                      PopupMenuItem(value: v, child: Text(l)),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: C.surface.withValues(alpha: 0.92),
+                border: Border.all(color: C.border),
+                borderRadius: BorderRadius.circular(R.lg),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Column(
+                  children: [
+                    _viewTool('Reset view', Icons.threed_rotation_rounded, () => _view.currentState?.reset()),
+                    _viewTool('Zoom to the model (F)', Icons.zoom_in_map_rounded, () => _view.currentState?.fit()),
+                    PopupMenuButton<String>(
+                      tooltip: 'Look from…',
+                      onSelected: (v) => _view.currentState?.look(v),
+                      itemBuilder: (_) => [
+                        for (final (v, l) in [
+                          ('top', 'Top (1)'),
+                          ('front', 'Front (2)'),
+                          ('right', 'Right (3)'),
+                          ('left', 'Left (4)'),
+                          ('back', 'Back'),
+                          ('iso', 'Angled (5)'),
+                        ])
+                          PopupMenuItem(value: v, child: Text(l)),
+                      ],
+                      child: IgnorePointer(child: _viewTool(null, Icons.videocam_outlined, () {})),
+                    ),
+                    _toolGap(),
+                    _viewTool(
+                      'Model check: size, weight, holes',
+                      Icons.fact_check_outlined,
+                      () => showModelCheck(
+                        context,
+                        widget.name,
+                        _mesh!.$1,
+                        bed: _bed,
+                        onSupports: _running || const ['normal(auto)', 'tree(auto)'].contains(_values['support'])
+                            ? null
+                            : () => setState(() => _values = {..._values, 'support': 'tree(auto)'}),
+                      ),
+                    ),
+                    _toolGap(),
+                    _viewTool('Show overhangs that need support', Icons.warning_amber_rounded,
+                        () => setState(() => _view.currentState?.toggleOverhangs()),
+                        selected: _view.currentState?.overhangs ?? false),
+                    _viewTool('Measure between two points on the model', Icons.straighten_rounded,
+                        () => setState(() => _view.currentState?.toggleMeasure()),
+                        selected: _view.currentState?.measuring ?? false),
+                    _viewTool('Show the triangles (wireframe)', Icons.grid_3x3_rounded,
+                        () => setState(() => _view.currentState?.toggleWireframe()),
+                        selected: _view.currentState?.wireframe ?? false),
+                    _viewTool('Colour by height', Icons.gradient_rounded,
+                        () => setState(() => _view.currentState?.toggleHeight()),
+                        selected: _view.currentState?.byHeight ?? false),
+                    _viewTool('Show the size box', Icons.view_in_ar_outlined,
+                        () => setState(() => _view.currentState?.toggleBox()),
+                        selected: _view.currentState?.box ?? false),
+                    _viewTool(
+                      'Section view: cut the model at a height',
+                      Icons.content_cut_rounded,
+                      () => setState(
+                        () => _view.currentState?.setClip(_view.currentState?.clipZ == null ? _size[2] / 2 : null),
+                      ),
+                      selected: _view.currentState?.clipZ != null,
+                    ),
                   ],
-                  child: const IgnorePointer(
-                    child: IconButton.filledTonal(onPressed: null, icon: Icon(Icons.videocam_outlined)),
-                  ),
                 ),
-                const SizedBox(height: 8),
-                IconButton.filledTonal(
-                  tooltip: 'Show overhangs that need support',
-                  isSelected: _view.currentState?.overhangs ?? false,
-                  onPressed: () => setState(() => _view.currentState?.toggleOverhangs()),
-                  icon: const Icon(Icons.warning_amber_rounded),
-                ),
-                const SizedBox(height: 8),
-                IconButton.filledTonal(
-                  tooltip: 'Measure between two points on the model',
-                  isSelected: _view.currentState?.measuring ?? false,
-                  onPressed: () => setState(() => _view.currentState?.toggleMeasure()),
-                  icon: const Icon(Icons.straighten_rounded),
-                ),
-                const SizedBox(height: 8),
-                IconButton.filledTonal(
-                  tooltip: 'Show the triangles (wireframe)',
-                  isSelected: _view.currentState?.wireframe ?? false,
-                  onPressed: () => setState(() => _view.currentState?.toggleWireframe()),
-                  icon: const Icon(Icons.grid_3x3_rounded),
-                ),
-                const SizedBox(height: 8),
-                IconButton.filledTonal(
-                  tooltip: 'Colour by height',
-                  isSelected: _view.currentState?.byHeight ?? false,
-                  onPressed: () => setState(() => _view.currentState?.toggleHeight()),
-                  icon: const Icon(Icons.gradient_rounded),
-                ),
-                const SizedBox(height: 8),
-                IconButton.filledTonal(
-                  tooltip: 'Show the size box',
-                  isSelected: _view.currentState?.box ?? false,
-                  onPressed: () => setState(() => _view.currentState?.toggleBox()),
-                  icon: const Icon(Icons.view_in_ar_outlined),
-                ),
-                const SizedBox(height: 8),
-                IconButton.filledTonal(
-                  tooltip: 'Section view: cut the model at a height',
-                  isSelected: _view.currentState?.clipZ != null,
-                  onPressed: () => setState(
-                    () => _view.currentState?.setClip(_view.currentState?.clipZ == null ? _size[2] / 2 : null),
-                  ),
-                  icon: const Icon(Icons.content_cut_rounded),
-                ),
-              ],
+              ),
             ),
           ),
         ),
@@ -1821,6 +1821,11 @@ class _SliceEditorState extends State<SliceEditor> {
             ),
           ],
           const SizedBox(height: 16),
+          if (const {'printing', 'paused'}.contains(widget.client.status.state))
+            const Hint(
+              'The printer is busy with another print. The file is already in its list; '
+              'start it when that print is done.',
+            ),
           FilledButton.icon(
             onPressed: () => Navigator.pop(context, files),
             icon: const Icon(Icons.print_rounded),
