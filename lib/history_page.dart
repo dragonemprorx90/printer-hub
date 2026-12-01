@@ -7,13 +7,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'charts.dart';
+import 'files_page.dart' show confirmPrint;
 import 'gcode.dart';
 import 'insights.dart';
 import 'core_help_page.dart';
 import 'moonraker.dart';
 import 'settings.dart';
 import 'ui.dart';
-import 'workshop_page.dart';
 
 const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -1092,8 +1092,7 @@ class _JobTile extends StatelessWidget {
                   if (v == 'queue') {
                     run(context, () => client.enqueue(job.filename), done: 'Added to the queue');
                   } else if (v == 'again') {
-                    if (await confirm(context, 'Print $name again?', action: 'Print') &&
-                        context.mounted && await preflight(context) && context.mounted) {
+                    if (await confirmPrint(context, client, job.filename, title: 'Print $name again?') && context.mounted) {
                       run(context, () => client.startPrint(job.filename), done: 'Print started');
                     }
                   } else if (v == 'remove' && context.mounted) {
@@ -1136,8 +1135,7 @@ class _JobTile extends StatelessWidget {
                   tooltip: 'Print again',
                   icon: const Icon(Icons.replay_rounded),
                   onPressed: () async {
-                    if (await confirm(context, 'Print $name again?', action: 'Print') &&
-                        context.mounted && await preflight(context) && context.mounted) {
+                    if (await confirmPrint(context, client, job.filename, title: 'Print $name again?') && context.mounted) {
                       run(context, () => client.startPrint(job.filename),
                           done: 'Print started');
                     }

@@ -1655,11 +1655,7 @@ class _Actions extends StatelessWidget {
             FilledButton.tonalIcon(
               onPressed: () async {
                 final f = s.filename!;
-                if (await confirm(context, 'Print ${f.split('/').last} again?',
-                        message: 'Make sure the plate is clear first.', action: 'Print') &&
-                    context.mounted &&
-                    await preflight(context) &&
-                    context.mounted) {
+                if (await confirmPrint(context, client, f, title: 'Print ${f.split('/').last} again?') && context.mounted) {
                   run(context, () => client.startPrint(f), done: 'Print started');
                 }
               },

@@ -27,6 +27,32 @@ enum _Sort { newest, oldest, name, nameDesc, size, smallest, popular, lastPrinte
 const _gcodeExt = ['gcode', 'g', 'gco', '3mf'];
 final _isDesktop = !kIsWeb && (Platform.isMacOS || Platform.isWindows || Platform.isLinux);
 
+/// Before starting [path] on [c] (print again, send and print): the same
+/// checks as printing from Files: the file's material, nozzle, CFS and
+/// temperature warnings, a clear plate, then your preflight checklist.
+/// True when you said Print. Nothing is sent here.
+Future<bool> confirmPrint(BuildContext context, MoonrakerClient c, String path, {String? title}) async {
+  // At most 5 s each: a slow printer mustn't hold the dialog (it shows without the warnings).
+  final meta = await c.metadata(path).timeout(const Duration(seconds: 5)).catchError((_) => <String, dynamic>{});
+  final nozzle = await c.nozzleDiameter().timeout(const Duration(seconds: 5)).catchError((_) => null);
+  if (!context.mounted) return false;
+  final st = c.status;
+  final mat = '${meta['filament_type'] ?? ''}'.split(';').first;
+  final est = (meta['estimated_time'] as num?)?.toDouble();
+  final lines = [
+    if (est != null && est > 0) 'Done about ${fmtTime(DateTime.now().add(Duration(seconds: est.round())))}.',
+    ?nozzleWarning(meta['nozzle_diameter'] as num?, nozzle),
+    ?materialWarning(mat, hasChamber: st.chamberHeatable, chamberTemp: st.hasChamber ? st.chamber : null),
+    ?cfsWarning(mat, hasCfs: st.cfs.isNotEmpty),
+    ?tempWarning(mat, (meta['first_layer_extr_temp'] ?? meta['nozzle_temperature']) as num?),
+    'Make sure the plate is clear first.',
+  ];
+  return await confirm(context, title ?? 'Print ${path.split('/').last}?', message: lines.join('\n\n'), action: 'Print') &&
+      context.mounted &&
+      await preflight(context) &&
+      context.mounted;
+}
+
 class FilesTab extends StatefulWidget {
   final MoonrakerClient client;
   final Printer printer;
@@ -589,7 +615,7 @@ class _FilesTabState extends State<FilesTab> {
         final meta = await c.metadataWhenReady(dest);
         if (mounted) await snapmakerPrintSetup(context, c, dest, meta);
       } else {
-        if (await preflight(context) && mounted) run(context, () => c.startPrint(dest), done: 'Print started');
+        if (await confirmPrint(context, c, dest) && mounted) run(context, () => c.startPrint(dest), done: 'Print started');
       }
     }
     return true;

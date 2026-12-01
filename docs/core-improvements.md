@@ -2,7 +2,7 @@
 
 What changed in Printer Hub's core screens in this round: the printer page, Control, Files, History, the console, Settings, notifications, the home screen and printer list, the Wall, the camera, the U1 panels and printer screen, updates, and the shared widgets. Everything is on branch `core-2000`. Nothing here moves or heats a printer by itself: every action still needs your tap, and actions that move, heat or stop a printer ask first as before (more of them now ask during a print).
 
-**2286 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 268 code features (items 2019–2286).** The bugs found and fixed are listed in the audit below; they aren't counted.
+**2287 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 269 code features (items 2019–2287).** The bugs found and fixed are listed in the audit below; they aren't counted.
 
 ## How this list counts
 
@@ -2580,6 +2580,7 @@ The round stopped short of the planned two halves of about 250. The ideas left f
 2284. [tool] Camera: a camera out of sight for 5 s (another tab, a page on top, the Wall behind a printer) stops streaming and starts again when it shows
 2285. [tool] Alerts and the Mac menu bar: durations written like the rest of the app ("1h 5m")
 2286. [tool] Files and History: searching long lists waits for a pause in typing instead of re-sorting on every key
+2287. [tool] Print again and send-and-print: the same checks as printing from Files everywhere (material, nozzle, CFS and temperature warnings, clear plate, your preflight checklist)
 Bug fixed along the way (not counted): a refused websocket handshake no longer raises an uncaught error; its reason shows as the link error
 Bug fixed in the audit (not counted): upload progress and Cancel over the home bridge were not real; there it now shows "Uploading · Stop after this file" and stops the rest of a batch
 Bug fixed in the audit (not counted): tapping Retry now twice could open a second, leaked websocket

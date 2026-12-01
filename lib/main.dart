@@ -16,6 +16,7 @@ import 'core_util.dart';
 import 'discovery.dart';
 import 'gcode.dart';
 import 'insights.dart';
+import 'files_page.dart' show confirmPrint;
 import 'moonraker.dart';
 import 'notify.dart';
 import 'orca_link.dart';
@@ -398,7 +399,7 @@ class _PrinterListPageState extends State<PrinterListPage> {
     if (c.isSnapmaker) {
       final meta = await c.metadataWhenReady(name);
       if (mounted) await snapmakerPrintSetup(context, c, name, meta);
-    } else if (await confirm(context, 'Print $name on ${to.name}?', action: 'Print') && mounted && await preflight(context) && mounted) {
+    } else if (await confirmPrint(context, c, name, title: 'Print $name on ${to.name}?') && mounted) {
       await run(context, () => c.startPrint(name), done: 'Printing on ${to.name}');
     }
   }
@@ -1331,10 +1332,7 @@ class _PrinterCard extends StatelessWidget {
                 title: Text('Print ${s.filename!.split('/').last} again'),
                 onTap: () async {
                   Navigator.pop(ctx);
-                  if (await confirm(context, 'Print it again?', message: 'Make sure the plate is clear first.', action: 'Print') &&
-                      context.mounted &&
-                      await preflight(context) &&
-                      context.mounted) {
+                  if (await confirmPrint(context, client, s.filename!, title: 'Print it again?') && context.mounted) {
                     run(context, () => client.startPrint(s.filename!), done: 'Print started');
                   }
                 },
