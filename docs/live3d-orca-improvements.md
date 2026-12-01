@@ -105,3 +105,4 @@ Dev only (nothing released). Each item is real, working and checked: `flutter an
 45v. Door button: the U1 door (with the Bullet Bill knob) and the K2 door swing open and shut on their hinges, animated.
 45w. "Removed from bed" clears the printer's finished state after a confirmation (SDCARD_RESET_FILE: back to Ready, nothing moves or heats).
 45x. Drawn on the GPU on Mac and iPhone (packages/twin3d: SceneKit on Metal, shown as a Flutter Texture): dragging, zooming and the door swing follow your hand at full sharpness. The CPU renderer (45o) stays as the fallback on other platforms.
+45y. Green textured PEI build plates on both printers (the user's plates, approved): a lighter emerald sheet with fine grain, faint glints and a thin edge line, as flat decals on the plate. The plate keeps its colour instead of the old grey that glowed red when hot.
