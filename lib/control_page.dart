@@ -423,7 +423,7 @@ class _ControlTabState extends State<ControlTab> {
                 color: C.ink(C.warn)),
           ),
         const SizedBox(height: 10),
-        Wrap(spacing: 8, runSpacing: 8, children: [
+        ChoiceRow(children: [
           step('Closer 0.05', -0.05, Icons.keyboard_double_arrow_down_rounded),
           step('Closer 0.01', -0.01, Icons.keyboard_arrow_down_rounded),
           step('Higher 0.01', 0.01, Icons.keyboard_arrow_up_rounded),
@@ -519,8 +519,8 @@ class _ControlTabState extends State<ControlTab> {
                 ),
             ]),
           ),
-        Wrap(spacing: 8, children: [
-          Text('Speed', style: T.small.copyWith(color: C.muted)),
+        // Each group of choices on one row that scrolls sideways.
+        ChoiceRow(lead: Text('Speed', style: T.small.copyWith(color: C.muted)), children: [
           for (final (label, pct) in const [('Quiet 75%', 75), ('Normal', 100), ('Fast 125%', 125)])
             ActionChip(label: Text(label), onPressed: () => run(context, () => c.setSpeed(pct))),
           if ((s.speedFactor - 1).abs() > 0.01 || (s.flowFactor - 1).abs() > 0.01)
@@ -533,8 +533,8 @@ class _ControlTabState extends State<ControlTab> {
               }),
             ),
         ]),
-        Wrap(spacing: 8, children: [
-          Text('Flow', style: T.small.copyWith(color: C.muted)),
+        const SizedBox(height: 8),
+        ChoiceRow(lead: Text('Flow', style: T.small.copyWith(color: C.muted)), children: [
           for (final pct in const [95, 100, 105])
             ActionChip(label: Text('$pct%'), tooltip: 'Set flow to $pct%', onPressed: () => run(context, () => c.setFlow(pct))),
         ]),
