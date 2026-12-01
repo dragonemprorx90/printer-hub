@@ -305,7 +305,11 @@ class _SettingsPageState extends State<SettingsPage> {
     try {
       final saved = await FilePicker.saveFile(
         fileName: 'printer-hub-backup-${fmtDate(DateTime.now())}.json',
-        bytes: utf8.encode(const JsonEncoder.withIndent('  ').convert(settings.exportAll())),
+        // When and from which version, so a restore can say.
+        bytes: utf8.encode(const JsonEncoder.withIndent('  ').convert({
+          '_meta': {'app': kAppVersion, 'saved': DateTime.now().toIso8601String()},
+          ...settings.exportAll(),
+        })),
       );
       if (saved != null) settings.setNumber('lastBackup', DateTime.now().millisecondsSinceEpoch.toDouble());
       if (saved != null && mounted) toast(context, 'Backup saved');
@@ -324,14 +328,17 @@ class _SettingsPageState extends State<SettingsPage> {
       if (m is! Map<String, dynamic> || !m.containsKey('printers')) throw 'Not a Printer Hub backup';
       // Say what's in it before replacing anything.
       final printers = (m['printers'] is List) ? (m['printers'] as List).length : 0;
+      final meta = m['_meta'] is Map ? m['_meta'] as Map : const {};
+      final saved = DateTime.tryParse('${meta['saved'] ?? ''}');
       if (!await confirm(context, 'Restore this backup?',
-              message: 'It has $printers printer${printers == 1 ? '' : 's'} and ${m.length - 1} settings. '
-                  'It replaces your printers and settings.',
+              message: '${saved == null ? '' : 'Saved ${fmtDateTime(saved.toLocal())}${meta['app'] == null ? '' : ' by Printer Hub ${meta['app']}'}. '}'
+                  'It has $printers printer${printers == 1 ? '' : 's'} and ${m.length - 1 - (m.containsKey('_meta') ? 1 : 0)} settings. '
+                  'It replaces your printers and settings (sign-ins on this device stay).',
               action: 'Restore', danger: true) ||
           !mounted) {
         return;
       }
-      await settings.importAll(m);
+      await settings.importAll(m, replace: true);
       widget.onRestore?.call();
       if (mounted) toast(context, widget.onRestore == null ? 'Restored. Close and reopen the app.' : 'Restored');
     } catch (e) {
@@ -936,7 +943,10 @@ class _SettingsPageState extends State<SettingsPage> {
                     label: const Text('Copy version'),
                     tooltip: 'For a bug report',
                     onPressed: () {
-                      Clipboard.setData(ClipboardData(text: 'Printer Hub $kAppVersion (${Platform.operatingSystem})'));
+                      // What a bug report needs: app, system and its version, how many printers.
+                      Clipboard.setData(ClipboardData(
+                          text: 'Printer Hub $kAppVersion · ${Platform.operatingSystem} ${Platform.operatingSystemVersion} · '
+                              '${widget.printers.length} printer${widget.printers.length == 1 ? '' : 's'}'));
                       toast(context, 'Version copied');
                     },
                   ),

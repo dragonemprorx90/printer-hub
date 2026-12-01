@@ -126,39 +126,59 @@ String? busiestDay(List<PrintJob> jobs) {
 /// (error, klippy_shutdown, klippy_disconnected, interrupted, server_exit).
 bool endedBadly(PrintJob j) => !const {'completed', 'cancelled', 'in_progress'}.contains(j.status);
 
+/// "2026-02-03T18:42:00+04:00": local time with its offset, so a
+/// spreadsheet elsewhere reads the right moment.
+String isoWithOffset(DateTime t) {
+  final o = t.timeZoneOffset;
+  final sign = o.isNegative ? '-' : '+';
+  final h = o.inHours.abs().toString().padLeft(2, '0'), m = (o.inMinutes.abs() % 60).toString().padLeft(2, '0');
+  return '${t.toIso8601String().split('.').first}$sign$h:$m';
+}
+
+double _grams(PrintJob j) => filamentGrams(j.filament,
+    diameter: settings.number('filamentDiameter', 1.75), density: settings.number('filamentDensity', 1.24));
+
 /// History as JSON (a list of jobs with the same fields as the CSV).
-String historyJson(List<PrintJob> jobs, {(int?, String) Function(PrintJob)? notes}) => const JsonEncoder.withIndent('  ').convert([
+String historyJson(List<PrintJob> jobs,
+        {(int?, String) Function(PrintJob)? notes, String? Function(PrintJob)? reason, String? printer}) =>
+    const JsonEncoder.withIndent('  ').convert([
       for (final j in jobs)
         {
           'file': j.filename,
           'status': j.status,
-          'started': j.start.toIso8601String(),
+          'started': isoWithOffset(j.start),
           'duration_s': j.duration.round(),
           'filament_mm': j.filament.round(),
+          'filament_g': double.parse(_grams(j).toStringAsFixed(1)),
           'material': j.material,
           'est_cost': double.parse(jobCost(j).toStringAsFixed(2)),
           if (notes != null) ...{'rating': notes(j).$1, 'note': notes(j).$2},
+          'estimate_s': j.estimate?.round(),
+          if (reason != null) 'reason': reason(j),
+          'printer': ?printer,
         },
     ]);
 
 /// History as CSV (one row per job).
 /// [notes] gives a job's rating (1-5 or null) and note, when known.
-String historyCsv(List<PrintJob> jobs, {(int?, String) Function(PrintJob)? notes}) {
+String historyCsv(List<PrintJob> jobs,
+    {(int?, String) Function(PrintJob)? notes, String? Function(PrintJob)? reason, String printer = ''}) {
   final rows = [
-    ['file', 'status', 'started', 'duration_s', 'filament_mm', 'filament_g', 'material', 'est_cost', 'rating', 'note'],
+    ['file', 'status', 'started', 'duration_s', 'filament_mm', 'filament_g', 'material', 'est_cost', 'rating', 'note', 'estimate_s', 'reason', 'printer'],
     for (final j in jobs)
       [
         j.filename,
         j.status,
-        j.start.toIso8601String(),
+        isoWithOffset(j.start),
         j.duration.round(),
         j.filament.round(),
-        filamentGrams(j.filament,
-                diameter: settings.number('filamentDiameter', 1.75), density: settings.number('filamentDensity', 1.24))
-            .toStringAsFixed(1),
+        _grams(j).toStringAsFixed(1),
         j.material ?? '',
         jobCost(j).toStringAsFixed(2),
         if (notes != null) ...[notes(j).$1 ?? '', notes(j).$2] else ...['', ''],
+        j.estimate?.round() ?? '',
+        reason?.call(j) ?? '',
+        printer,
       ],
   ];
   return '${rows.map((r) => r.map(_csvCell).join(',')).join('\n')}\n';
@@ -246,6 +266,27 @@ class _HistoryTabState extends State<HistoryTab> {
     return (r > 0 ? r : null, settings.text('jobNote.$_pk.${jobKey(j)}'));
   }
 
+  /// The reason you picked for a failed or cancelled print, if any.
+  String? _reasonOf(PrintJob j) {
+    try {
+      final m = jsonDecode(settings.text('failReasons.$_pk', '{}'));
+      return m is Map ? m[jobKey(j)] as String? : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// This printer's name in your list, for the export.
+  String? get _printerName {
+    for (final x in settings.strings('printers')) {
+      try {
+        final p = Printer.fromJson(jsonDecode(x));
+        if ('${p.host}:${p.port}' == _pk) return p.name;
+      } catch (_) {}
+    }
+    return null;
+  }
+
   void _clearFilters() => setState(() {
         settings.setText('histFilter.$_pk', 'all');
         settings.setNumber('histDays.$_pk', 0);
@@ -279,7 +320,10 @@ class _HistoryTabState extends State<HistoryTab> {
         // Which printer it came from, in the file name.
         fileName: 'print-history-${widget.client.host.replaceAll(RegExp(r'[^\w.-]'), '_')}-${fmtDate(DateTime.now())}.${json ? 'json' : 'csv'}',
         // Your ratings and notes go along.
-        bytes: Uint8List.fromList(utf8.encode(json ? historyJson(jobs, notes: _notesOf) : historyCsv(jobs, notes: _notesOf))),
+        // CSV starts with a byte-order mark so Excel reads accented names right.
+        bytes: Uint8List.fromList(json
+            ? utf8.encode(historyJson(jobs, notes: _notesOf, reason: _reasonOf, printer: _printerName))
+            : [0xEF, 0xBB, 0xBF, ...utf8.encode(historyCsv(jobs, notes: _notesOf, reason: _reasonOf, printer: _printerName ?? ''))]),
         mimeType: json ? 'application/json' : 'text/csv',
       );
       if (saved != null && mounted) toast(context, 'Exported ${jobs.length} jobs');

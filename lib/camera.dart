@@ -613,6 +613,17 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
               style: const TextStyle(color: Colors.white54, fontSize: 11),
             ),
           ),
+        // The whole error, for a bug report (it's cut to two lines above).
+        if (detail != null)
+          TextButton.icon(
+            style: TextButton.styleFrom(foregroundColor: Colors.white70),
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: '$text\n$detail${_url == null ? '' : '\nCamera: $_url'}'));
+              toast(context, 'Error copied');
+            },
+            icon: const Icon(Icons.copy_rounded, size: 16),
+            label: const Text('Copy error'),
+          ),
         if (retry)
           TextButton.icon(
             onPressed: restart,
@@ -894,7 +905,9 @@ class _CameraFullscreenState extends State<CameraFullscreen> {
     if (bytes == null || cam == null) return toast(context, 'No picture yet', error: true);
     try {
       final saved = await FilePicker.saveFile(
-          fileName: '${widget.title.replaceAll(RegExp(r'[^\w.-]'), '_')}-${fmtDate(DateTime.now())}-${fmtClock(DateTime.now()).replaceAll(':', '')}.${cam.snapshotExtension}',
+          fileName: switch (DateTime.now()) {
+            final now => '${widget.title.replaceAll(RegExp(r'[^\w.-]'), '_')}-${fmtDate(now)}-${now.toIso8601String().substring(11, 19).replaceAll(':', '')}.${cam.snapshotExtension}',
+          },
           bytes: bytes);
       if (saved != null && mounted) toast(context, 'Snapshot saved');
     } catch (e) {

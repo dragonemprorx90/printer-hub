@@ -511,4 +511,16 @@ void main() {
     expect(find.text('Print time'), findsOneWidget);
     await t.pump(const Duration(seconds: 30)); // let the picture lookups give up
   });
+
+  testWidgets('files: opens in the folder and filters used last time', (t) async {
+    const p = Printer(name: 'P', host: 'fake.local', port: 7125);
+    settings.setText('filesView.${p.key}', '{"path":"folder_with_a_long_name_too"}');
+    await _show(t, 400, FilesTab(client: _Fake(), printer: p));
+    expect(find.widgetWithText(TextButton, 'folder_with_a_long_name_too'), findsOneWidget); // the breadcrumb
+    await t.pumpWidget(const SizedBox());
+    settings.setText('filesView.${p.key}', '{"path":"","fav":true}');
+    await _show(t, 400, FilesTab(client: _Fake(), printer: p));
+    expect(find.textContaining('Favourites'), findsWidgets); // the filter is on again
+    settings.setText('filesView.${p.key}', '');
+  });
 }

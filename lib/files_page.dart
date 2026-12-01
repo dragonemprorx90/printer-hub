@@ -74,13 +74,28 @@ class _FilesTabState extends State<FilesTab> {
   @override
   void initState() {
     super.initState();
-    if (c.lastDir[''] case final d?) {
+    // Where you were and which quick filters were on, from last time.
+    try {
+      final v = jsonDecode(settings.text(_viewKey, '{}'));
+      if (v is Map) {
+        _path = '${v['path'] ?? ''}';
+        _favOnly = v['fav'] == true;
+        _recentOnly = v['recent'] == true;
+        _newOnly = v['new'] == true;
+      }
+    } catch (_) {} // a damaged value: start at the top
+    _savedView = _viewJson;
+    if (c.lastDir[_path] case final d?) {
       _dirs = d.$1;
       _files = d.$2;
     }
     _load();
     _changes = c.fileChanges.listen(_filesChanged);
   }
+
+  String get _viewKey => 'filesView.${widget.printer.key}';
+  String get _viewJson => jsonEncode({'path': _path, 'fav': _favOnly, 'recent': _recentOnly, 'new': _newOnly});
+  String? _savedView;
 
   @override
   void didUpdateWidget(covariant FilesTab old) {
@@ -114,6 +129,11 @@ class _FilesTabState extends State<FilesTab> {
         _files = files;
       });
     } catch (e) {
+      // The remembered folder is gone (moved or deleted elsewhere): back to the top.
+      if (mounted && path == _path && path.isNotEmpty && '$e'.contains('HTTP 404')) {
+        setState(() => _path = '');
+        return _load();
+      }
       if (mounted && path == _path) setState(() => _error = '$e');
     }
     // Searching or filtering lists every file: refill it after a reload.
@@ -689,6 +709,11 @@ class _FilesTabState extends State<FilesTab> {
 
   @override
   Widget build(BuildContext context) {
+    // Remember the folder and filters (after this frame: a settings write rebuilds listeners).
+    if (_viewJson case final v when v != _savedView) {
+      _savedView = v;
+      WidgetsBinding.instance.addPostFrameCallback((_) => settings.setText(_viewKey, v));
+    }
     final browsing = _query.isEmpty && !_favOnly && !_recentOnly && !_newOnly;
     final files = _visible;
     final crumbs = _path.isEmpty ? <String>[] : _path.split('/');

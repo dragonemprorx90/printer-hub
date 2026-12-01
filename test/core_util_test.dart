@@ -102,7 +102,7 @@ void main() {
       PrintJob('a\rb.gcode', 'error', DateTime(2026), 60, 100, true)]);
     expect(csv, contains('"\'=HYPERLINK(""x"").gcode"'));
     expect(csv, contains('"a\rb.gcode"'));
-    expect(csv.split('\n').first, endsWith('rating,note'));
+    expect(csv.split('\n').first, endsWith('rating,note,estimate_s,reason,printer'));
     final withNotes = historyCsv([PrintJob('n.gcode', 'completed', DateTime(2026), 1, 1, true)], notes: (_) => (4, 'warped'));
     expect(withNotes, contains(',4,warped'));
     for (final s in ['error', 'klippy_shutdown', 'klippy_disconnected', 'interrupted', 'server_exit']) {

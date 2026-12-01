@@ -57,10 +57,15 @@ class _PrinterPageState extends State<PrinterPage> {
   late bool _plotter = _client.status.plotter || settings.flag('plotter.${widget.printer.key}', false);
   StreamSubscription<PrinterStatus>? _kind;
 
+  // On top (not under Settings, the console or a fullscreen camera): alerts
+  // for this printer needn't pop up.
+  bool _shown() => mounted && (ModalRoute.of(context)?.isCurrent ?? true);
+
   @override
   void initState() {
     super.initState();
     open = widget.printer.key;
+    (printerPages[widget.printer.key] ??= []).add(_shown);
     awakeOff = false;
     if (_tab == 4) _markHistorySeen(); // opened straight on History
     _kind = _client.stream.listen((s) {
@@ -84,6 +89,7 @@ class _PrinterPageState extends State<PrinterPage> {
     _kind?.cancel();
     Awake.release('printer.${widget.printer.key}');
     if (open == widget.printer.key) open = null;
+    printerPages[widget.printer.key]?.remove(_shown);
     super.dispose();
   }
 

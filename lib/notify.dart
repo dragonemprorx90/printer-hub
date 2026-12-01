@@ -4,7 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/semantics.dart';
-import 'package:flutter/widgets.dart' show WidgetsBinding;
+import 'package:flutter/widgets.dart' show WidgetsBinding, AppLifecycleState;
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:http/http.dart' as http;
@@ -141,8 +141,6 @@ Future<void> notify(String title, String body,
               maxProgress: 100,
               progress: progress ?? 0,
               onlyAlertOnce: progress != null,
-              // One group per printer in the shade, like Apple's threads.
-              groupKey: printerKey,
               styleInformation: image == null ? null : BigPictureStyleInformation(FilePathAndroidBitmap(image))),
         },
       );
@@ -226,12 +224,14 @@ void watchPrinter(Printer p, MoonrakerClient c) {
   final humidityAlerted = <String, DateTime>{};
   String? remindersDay; // reminders run once a day, also in a long-running app
   DateTime? lostSince; // offline while a print was running
+  var lastProgress = 0.0; // the print's progress as last seen while it ran
   // Last seen survives restarts: an offline card can still say when, and what it was doing.
   c.lastSeen ??= DateTime.tryParse(settings.text('lastSeen.${p.key}'));
   DateTime? seenSaved;
   String? seenState; // save at once when the state changes (a print just ended)
   var lostAlerted = false, shutdownAlerted = false;
   final sub = c.stream.listen((s) {
+    flushQuietAlerts(); // quiet hours over: say what happened
     final today = DateTime.now().toIso8601String().substring(0, 10);
     if (s.online && remindersDay != today) {
       remindersDay = today;
@@ -254,7 +254,7 @@ void watchPrinter(Printer p, MoonrakerClient c) {
         // The file's own name, and how far it got.
         final job = [
           if ((milestoneFile ?? '').isNotEmpty) milestoneFile!.split('/').last,
-          if (s.progress > 0) '${(s.progress * 100).round()}%',
+          if (lastProgress > 0) '${(lastProgress * 100).round()}%',
         ].join(' · ');
         if (offlineAlert(c.klippy?.$1, lostSince ??= DateTime.now(), DateTime.now(),
                 shutdownAlerted: shutdownAlerted, lostAlerted: lostAlerted)
@@ -286,9 +286,16 @@ void watchPrinter(Printer p, MoonrakerClient c) {
     final state = s.state, file = s.filename ?? '';
     // In alert text: the file's own name, not its folder path.
     final name = file.split('/').last;
-    String withProgress() => '$name · ${(s.progress * 100).round()}% · ${_short(s.printDuration)} in';
+    // Progress as last seen while printing: a cancel resets the file position to 0.
+    if (s.state == 'printing' || s.state == 'paused') lastProgress = s.progress;
+    String withProgress() => [
+          name,
+          if (lastProgress > 0) '${(lastProgress * 100).round()}%',
+          if (s.printDuration > 0) '${_short(s.printDuration)} in',
+        ].join(' · ');
     if (file != milestoneFile) {
       milestoneFile = file;
+      lastProgress = 0; // a new print's alerts don't quote the last one's progress
       // Joining a print already past these points shouldn't alert.
       sent = {
         if ((s.currentLayer ?? 0) >= 2) 'first',
@@ -437,10 +444,38 @@ void unwatchPrinter(String key) {
 
 /// Local alerts, unless this printer is muted or it's quiet hours
 /// (Settings → Notifications). [urgent] ones still come in quiet hours.
+/// Open printer pages, per printer: each says whether it's the page on top.
+/// No banner for a printer whose page you're looking at with the app in front.
+final printerPages = <String, List<bool Function()>>{};
+
+bool _onScreen(String key) => printerPages[key]?.any((shown) => shown()) ?? false;
+
+bool _quietNow() {
+  final from = settings.text('quietFrom'), to = settings.text('quietTo');
+  return from.isNotEmpty && to.isNotEmpty && inWindow(DateTime.now(), from: from, to: to);
+}
+
+/// Alerts held during quiet hours go out as one summary once they end.
+void flushQuietAlerts() {
+  final held = settings.strings('quietHeld');
+  if (held.isEmpty || _quietNow() || !_ready) return; // kept until alerts can be shown
+  settings.setStrings('quietHeld', const []);
+  notify('While it was quiet: ${held.length} alert${held.length == 1 ? '' : 's'}',
+      held.length <= 3 ? held.join('\n') : '${held.take(3).join('\n')}\n…and ${held.length - 3} more');
+}
+
 void _say(String key, String title, String body, {bool urgent = false, int? replace, int? progress, String? imagePath}) {
   if (alertsMuted(key)) return;
-  final from = settings.text('quietFrom'), to = settings.text('quietTo');
-  if (!urgent && from.isNotEmpty && to.isNotEmpty && inWindow(DateTime.now(), from: from, to: to)) return;
+  if (!urgent && _quietNow()) {
+    // Kept for the summary (not progress updates, which are out of date by morning).
+    if (replace == null) {
+      final held = [...settings.strings('quietHeld'), title];
+      settings.setStrings('quietHeld', held.sublist(math.max(0, held.length - 20))); // the newest 20
+    }
+    return;
+  }
+  // Looking at that printer right now: the page already shows it.
+  if (!urgent && _onScreen(key) && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) return;
   notify(title, body, printerKey: key, replace: replace, urgent: urgent, progress: progress, imagePath: imagePath);
 }
 

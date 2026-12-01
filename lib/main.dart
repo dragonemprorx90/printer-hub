@@ -425,7 +425,14 @@ class _PrinterListPageState extends State<PrinterListPage> {
             _save();
           },
         ),
-      ));
+      )).closed.then((why) {
+        // Not undone: forget its mute and this device's state, so adding it
+        // again later doesn't bring it back silently muted. Notes and rules stay.
+        if (why == SnackBarClosedReason.action || _printers.any((x) => x.key == p.key)) return;
+        for (final k in ['mute.', 'muteAlways.', 'lastSeen.', 'lastWas.', 'failSeen.', 'lastTab.']) {
+          settings.remove('$k${p.key}');
+        }
+      });
   }
 
   /// First run on a new device: paste the code from Settings on another one.

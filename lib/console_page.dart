@@ -111,8 +111,10 @@ class _ConsoleTabState extends State<ConsoleTab> {
 
   // Per printer (one's macros aren't another's); the old shared list seeds it the first time.
   String get _histKey => 'console.history.${widget.client.host}:${widget.client.port}';
+  // The old shared list only seeds a printer that never had its own (an
+  // emptied list stays empty).
   late final _history = CommandHistory(
-      settings.strings(_histKey).isNotEmpty ? settings.strings(_histKey) : settings.strings('console.history'));
+      settings.has(_histKey) ? settings.strings(_histKey) : settings.strings('console.history'));
   bool _errorsOnly = false, _hideTemps = true, _sentOnly = false;
   int _running = 0; // commands sent and not answered yet (homing can take a while)
   DateTime? _clearedAt; // "Clear" hides what came before, it doesn't delete it
@@ -764,8 +766,8 @@ class _ReferenceState extends State<_Reference> {
   // This printer's recent commands (the console keeps them per printer).
   List<String> get _recent {
     final c = widget.client;
-    final own = c == null ? const <String>[] : settings.strings('console.history.${c.host}:${c.port}');
-    return own.isNotEmpty ? own : settings.strings('console.history');
+    final key = c == null ? null : 'console.history.${c.host}:${c.port}';
+    return key != null && settings.has(key) ? settings.strings(key) : settings.strings('console.history');
   }
   String _q = '';
   Risk? _risk;

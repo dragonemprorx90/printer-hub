@@ -9,6 +9,7 @@ import 'package:printer_hub/camera.dart';
 import 'package:printer_hub/discovery.dart';
 import 'package:printer_hub/settings.dart';
 import 'package:printer_hub/moonraker.dart';
+import 'package:printer_hub/history_page.dart' show isoWithOffset, historyCsv, historyJson;
 import 'package:printer_hub/notify.dart';
 import 'package:printer_hub/u1_panels.dart';
 import 'package:printer_hub/ui.dart';
@@ -348,5 +349,39 @@ void main() {
     expect(imageExtension([0xFF, 0xD8, 0xFF]), 'jpg');
     expect(imageExtension([0x89, 0x50, 0x4E, 0x47, 0x0D]), 'png');
     expect(imageExtension([0x3C, 0x68]), isNull); // an HTML error page
+  });
+
+  test('history export: offset times, estimate, reason and printer', () async {
+    SharedPreferences.setMockInitialValues({});
+    await settings.load();
+    final t = DateTime(2026, 2, 3, 18, 42);
+    expect(isoWithOffset(t), matches(RegExp(r'^2026-02-03T18:42:00[+-]\d\d:\d\d$')));
+    final j = PrintJob('a.gcode', 'error', t, 60, 100, true, estimate: 3600);
+    final csv = historyCsv([j], reason: (_) => 'Warping', printer: 'K2').trim().split('\n');
+    expect(csv.first, endsWith('estimate_s,reason,printer'));
+    expect(csv.last, endsWith(',3600,Warping,K2'));
+    final js = jsonDecode(historyJson([j], reason: (_) => 'Warping', printer: 'K2')) as List;
+    expect(js.single, allOf(containsPair('estimate_s', 3600), containsPair('reason', 'Warping'), containsPair('printer', 'K2')));
+    expect(js.single['filament_g'], isA<double>());
+  });
+
+  test('restore replaces settings; device state and sign-ins stay out of backups', () async {
+    SharedPreferences.setMockInitialValues({'muteAlways.a:1': true, 'lastSeen.a:1': 'x', 'models.thingiverse': 'secret', 'theme': 'dark'});
+    await settings.load();
+    final b = settings.exportAll();
+    expect(b.keys, isNot(contains('lastSeen.a:1')));
+    expect(b.keys, isNot(contains('models.thingiverse')));
+    await settings.importAll({'theme': 'light', 'printers': <String>[]}, replace: true);
+    expect(settings.has('muteAlways.a:1'), isFalse); // not in the backup: gone
+    expect(settings.text('theme'), 'light');
+    expect(settings.has('lastSeen.a:1'), isTrue); // this device's own
+    expect(settings.has('models.thingiverse'), isTrue);
+  });
+
+  test('quiet hours: alerts held, then one summary', () async {
+    SharedPreferences.setMockInitialValues({'quietHeld': ['K2: print finished']});
+    await settings.load();
+    flushQuietAlerts(); // alerts aren't set up in tests: kept, not thrown away
+    expect(settings.strings('quietHeld'), ['K2: print finished']);
   });
 }

@@ -14,15 +14,29 @@ class AppSettings extends ChangeNotifier {
   /// Sign-ins to model sites: kept on this device, never in a backup file.
   static const secretKeys = {'models.creality.token', 'models.creality.uid', 'models.thingiverse'};
 
-  /// Everything except [secretKeys], for a backup file.
+  /// Kept per device, not carried in a backup: when this device last saw a
+  /// printer, which alerts it already sent, which tab it last showed.
+  static const deviceOnlyPrefixes = ['lastSeen.', 'lastWas.', 'reminded.', 'failSeen.', 'lastTab.'];
+  static bool _deviceOnly(String k) =>
+      const {'lastBackup', 'quietHeld', 'orcaProxyPorts'}.contains(k) || deviceOnlyPrefixes.any(k.startsWith);
+
+  /// Everything except [secretKeys] and device-only state, for a backup file.
   Map<String, Object?> exportAll() => {
         for (final k in _p.getKeys())
-          if (!secretKeys.contains(k)) k: _p.get(k),
+          if (!secretKeys.contains(k) && !_deviceOnly(k)) k: _p.get(k),
       };
 
   /// Restores a backup made by [exportAll]; unknown value types are skipped.
-  Future<void> importAll(Map<String, dynamic> m) async {
+  /// [replace]: clear the current settings first (sign-ins and this
+  /// device's own state stay), so the result is exactly the backup.
+  Future<void> importAll(Map<String, dynamic> m, {bool replace = false}) async {
+    if (replace) {
+      for (final k in _p.getKeys().toList()) {
+        if (!secretKeys.contains(k) && !_deviceOnly(k)) await _p.remove(k);
+      }
+    }
     for (final e in m.entries) {
+      if (_deviceOnly(e.key) || secretKeys.contains(e.key)) continue; // an older backup may carry them
       final v = e.value;
       if (v is bool) await _p.setBool(e.key, v);
       if (v is int) await _p.setInt(e.key, v);
