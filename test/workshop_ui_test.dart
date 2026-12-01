@@ -52,14 +52,12 @@ void main() {
     ));
     await t.pumpAndSettle();
     expect(find.textContaining('ODOMETER'), findsOneWidget);
-    for (final tab in ['Maintenance', 'Filament', 'Notes', 'Quote', 'Calculators']) {
+    for (final tab in ['Maintenance', 'Filament', 'Notes', 'Quote']) {
       await t.ensureVisible(find.text(tab)); // the tab bar scrolls on a phone
       await t.tap(find.text(tab));
       await t.pumpAndSettle();
       expect(t.takeException(), isNull, reason: tab);
     }
-    // The calculator catalogue lists its calculators.
-    expect(find.text('Extruder rotation distance'), findsOneWidget);
   });
 
   // The printer list with one (unreachable) printer: summary, Needs you, quick sheet.

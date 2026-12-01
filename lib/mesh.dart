@@ -567,6 +567,10 @@ class MeshView extends StatefulWidget {
   final bool layFlat;
   final void Function(double dx, double dy)? onMove;
   final void Function(int triangle)? onFace;
+
+  /// Called after a key toggled a view option (measure, wireframe…), so
+  /// the parent's buttons can show it.
+  final VoidCallback? onToggled;
   const MeshView({
     super.key,
     required this.mesh,
@@ -575,6 +579,7 @@ class MeshView extends StatefulWidget {
     this.layFlat = false,
     this.onMove,
     this.onFace,
+    this.onToggled,
   });
   @override
   State<MeshView> createState() => MeshViewState();
@@ -647,7 +652,21 @@ class MeshViewState extends State<MeshView> {
     super.dispose();
   }
 
-  /// Arrows orbit, +/− zoom, 0 resets, F fits, 1–5 pick a view.
+  /// The view toggle for a plain letter key (no ⌘/Ctrl), or null.
+  VoidCallback? _toggleFor(KeyEvent e) {
+    final hw = HardwareKeyboard.instance;
+    if (e is! KeyDownEvent || hw.isMetaPressed || hw.isControlPressed) return null;
+    return {
+      LogicalKeyboardKey.keyM: toggleMeasure,
+      LogicalKeyboardKey.keyW: toggleWireframe,
+      LogicalKeyboardKey.keyO: toggleOverhangs,
+      LogicalKeyboardKey.keyH: toggleHeight,
+      LogicalKeyboardKey.keyB: toggleBox,
+    }[e.logicalKey];
+  }
+
+  /// Arrows orbit, +/− zoom, 0 resets, F fits, 1–5 pick a view;
+  /// M measure, W wireframe, O overhangs, H colour by height, B size box.
   KeyEventResult _key(FocusNode _, KeyEvent e) {
     if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
     final k = e.logicalKey;
@@ -673,6 +692,9 @@ class MeshViewState extends State<MeshView> {
       fit();
     } else if (const {'1': 'top', '2': 'front', '3': 'right', '4': 'left', '5': 'iso'}[k.keyLabel] case final v?) {
       look(v);
+    } else if (_toggleFor(e) case final toggle?) {
+      toggle();
+      widget.onToggled?.call();
     } else {
       return KeyEventResult.ignored;
     }

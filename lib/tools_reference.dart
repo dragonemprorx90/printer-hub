@@ -494,8 +494,29 @@ const problems = <Problem>[
 ];
 
 /// Problems matching [q], title hits first.
+/// Everyday words people type, mapped to words the problems use.
+// ponytail: grown from a probe of common searches that found nothing.
+const _problemSynonyms = {
+  'spider web': 'stringing',
+  'cobweb': 'stringing',
+  'skipping': 'layer shift',
+  'skipped steps': 'layer shift',
+  'pimples': 'zits',
+  'sagging': 'sag',
+  'drooping': 'overhangs',
+  'cracking': 'cracks',
+  'cracked': 'cracks',
+  'squished': 'elephant foot',
+  'jammed': 'clog',
+  'jam': 'clog',
+  'vibration': 'ghosting',
+  'lines on walls': 'banding',
+  'lines on the side': 'banding',
+};
+
 List<Problem> searchProblems(String q) {
-  final t = q.trim().toLowerCase();
+  final raw = q.trim().toLowerCase();
+  final t = _problemSynonyms[raw] ?? raw;
   final hits = [for (final p in problems) if (p.matches(t)) p];
   if (t.isEmpty) return hits;
   return hits..sort((a, b) => (a.title.toLowerCase().contains(t) ? 0 : 1).compareTo(b.title.toLowerCase().contains(t) ? 0 : 1));
@@ -701,16 +722,35 @@ const gcodeRefs = <GcodeRef>[
 ];
 
 /// Commands matching [q] by code or description; exact code first.
+const _gcodeSynonyms = {
+  'heat nozzle': 'm104',
+  'heat the nozzle': 'm104',
+  'babystep': 'set_gcode_offset',
+  'babystepping': 'set_gcode_offset',
+  'disable steppers': 'm84',
+  'light': 'set_led',
+  'lights': 'set_led',
+};
+
 List<GcodeRef> searchGcode(String q, {String? fw}) {
-  final t = q.trim().toLowerCase();
+  final raw = q.trim().toLowerCase();
+  final t = _gcodeSynonyms[raw] ?? raw;
+  // "exclude object" finds EXCLUDE_OBJECT too.
+  final underscored = t.replaceAll(' ', '_');
   final hits = [
     for (final g in gcodeRefs)
       if ((fw == null || g.fw == fw || g.fw == 'both') &&
-          (t.isEmpty || g.code.toLowerCase().contains(t) || g.what.toLowerCase().contains(t)))
+          (t.isEmpty ||
+              g.code.toLowerCase().contains(t) ||
+              g.code.toLowerCase().contains(underscored) ||
+              g.what.toLowerCase().contains(t)))
         g,
   ];
   if (t.isEmpty) return hits;
-  int score(GcodeRef g) => g.code.toLowerCase() == t ? 0 : g.code.toLowerCase().startsWith(t) ? 1 : 2;
+  int score(GcodeRef g) {
+    final c = g.code.toLowerCase();
+    return c == t || c == underscored ? 0 : c.startsWith(t) || c.startsWith(underscored) ? 1 : 2;
+  }
   return hits..sort((a, b) => score(a).compareTo(score(b)));
 }
 
@@ -734,5 +774,8 @@ String warningSearchFor(String warning) {
   if (w.contains('part fan never on')) return 'overhangs';
   if (w.contains('thick for a')) return 'weak layers';
   if (w.contains('print cold')) return 'under-extrusion';
+  if (w.contains('first layer prints at')) return 'stick';
+  if (w.contains('elephant foot')) return 'elephant';
+  if (w.startsWith('bed') && w.contains('may not stick')) return 'stick';
   return '';
 }

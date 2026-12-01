@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:printer_hub/core_help_page.dart' show HelpPage, HelpTab;
 import 'package:printer_hub/gcode.dart';
 import 'package:printer_hub/insights.dart' show failureReasons;
 import 'package:printer_hub/moonraker.dart' show MoonrakerClient, GcodeFile;
@@ -57,6 +58,11 @@ class _FlakyPrinter extends MoonrakerClient {
     return utf8.encode('M83\nG1 Z0.2\nG1 X10 E1\n');
   }
 }
+
+/// A panel title, whichever case the current Panel style draws it in.
+Finder panelTitle(String title, {bool skipOffstage = true}) => find.byWidgetPredicate(
+    (w) => w is Text && w.data?.toLowerCase() == title.toLowerCase(),
+    skipOffstage: skipOffstage);
 
 void main() {
   test('inspector adds up a sliced file', () {
@@ -211,9 +217,15 @@ void main() {
     testWidgets('panel opens each page', (t) async {
       await phone(t);
       await t.pumpWidget(const MaterialApp(home: Scaffold(body: SingleChildScrollView(child: ReferencePanel()))));
+      // Materials and print problems have one home: Help, on that tab.
+      for (final (row, tab) in [('Materials', HelpTab.materials), ('Fix a print problem', HelpTab.problems)]) {
+        await t.tap(find.text(row).first);
+        await t.pumpAndSettle();
+        expect(t.widget<HelpPage>(find.byType(HelpPage)).initialTab, tab, reason: row);
+        await t.pageBack();
+        await t.pumpAndSettle();
+      }
       for (final (row, title) in [
-        ('Materials', 'Materials'),
-        ('Fix a print problem', 'Fix a print problem'),
         ('G-code reference', 'G-code reference'),
         ('Inspect a G-code file', 'Inspect G-code'),
         ('Calculators', 'Calculators'),
@@ -225,6 +237,16 @@ void main() {
         await t.pageBack();
         await t.pumpAndSettle();
       }
+    });
+
+    testWidgets('calculators from Tools hold "Will it fit my printers?"', (t) async {
+      await phone(t);
+      await t.pumpWidget(const MaterialApp(home: Scaffold(body: SingleChildScrollView(child: ReferencePanel()))));
+      await t.tap(find.text('Calculators').first);
+      await t.pumpAndSettle();
+      await t.enterText(find.byType(TextField).first, 'fits on');
+      await t.pumpAndSettle();
+      expect(panelTitle('Will it fit my printers?'), findsOneWidget);
     });
 
     testWidgets('materials: filter, detail and compare', (t) async {
@@ -384,8 +406,9 @@ void main() {
       await t.scrollUntilVisible(find.text('How to fix it'), 200, scrollable: find.byType(Scrollable).first);
       await t.tap(find.text('How to fix it'));
       await t.pumpAndSettle();
-      expect(find.text('Fix a print problem'), findsOneWidget);
-      expect(find.text('Poor overhangs'), findsOneWidget);
+      final help = t.widget<HelpPage>(find.byType(HelpPage));
+      expect(help.initialTab, HelpTab.problems);
+      expect(help.initialQuery, 'overhangs');
     });
 
     testWidgets('materials can be sorted from the list header', (t) async {
@@ -454,6 +477,108 @@ void main() {
       expect(find.text('SET_PRESSURE_ADVANCE ADVANCE=0.04'), findsOneWidget);
     });
 
+    testWidgets('inspector reads a plate from a sliced 3MF', (t) async {
+      await phone(t);
+      final twoPlates = base64.decode('UEsDBBQAAAAIAJkAaV0HvkU1FQAAAFgCAAAWAAAATWV0YWRhdGEvcGxhdGVfMS5nY29kZbMuyEksSTXkcjey4LIeZY+yqcQGAFBLAwQUAAAAAACZAGld2lJtLQgAAAAIAAAAFgAAAE1ldGFkYXRhL3BsYXRlXzIuZ2NvZGU7cGxhdGUyClBLAwQUAAAACACZAGldz8h5VgoAAAAIAAAAEAAAADNELzNkbW9kZWwubW9kZWyzyc1PSc3RtwMAUEsBAhQDFAAAAAgAmQBpXQe+RTUVAAAAWAIAABYAAAAAAAAAAAAAAIABAAAAAE1ldGFkYXRhL3BsYXRlXzEuZ2NvZGVQSwECFAMUAAAAAACZAGld2lJtLQgAAAAIAAAAFgAAAAAAAAAAAAAAgAFJAAAATWV0YWRhdGEvcGxhdGVfMi5nY29kZVBLAQIUAxQAAAAIAJkAaV3PyHlWCgAAAAgAAAAQAAAAAAAAAAAAAACAAYUAAAAzRC8zZG1vZGVsLm1vZGVsUEsFBgAAAAADAAMAxgAAAL0AAAAAAA==');
+      await t.pumpWidget(MaterialApp(home: GcodeInspectorPage(key: UniqueKey(), file: ('part.gcode.3mf', twoPlates))));
+      await t.pumpAndSettle();
+      expect(find.text('2 plates in part.gcode.3mf'), findsOneWidget);
+      await t.tap(find.text('Plate 1'));
+      await t.pumpAndSettle();
+      expect(find.text('part.gcode · plate 1'), findsOneWidget);
+      final unsliced = base64.decode('UEsDBBQAAAAAAIdggV3PyHlWCAAAAAgAAAAQAAAAM0QvM2Rtb2RlbC5tb2RlbDxtb2RlbC8+UEsBAhQDFAAAAAAAh2CBXc/IeVYIAAAACAAAABAAAAAAAAAAAAAAAIABAAAAADNELzNkbW9kZWwubW9kZWxQSwUGAAAAAAEAAQA+AAAANgAAAAAA');
+      await t.pumpWidget(MaterialApp(home: GcodeInspectorPage(key: UniqueKey(), file: ('model.3mf', unsliced))));
+      await t.pumpAndSettle();
+      expect(find.textContaining('no sliced G-code'), findsOneWidget);
+    });
+
+    testWidgets('inspector cost uses the price you set for the file\'s material', (t) async {
+      await phone(t);
+      settings.setNumber('price.PETG', 100);
+      const g = '; filament_type = PETG\nM83\nG1 Z0.2\nG1 X0 Y0\nG1 X100 E100 F1200\n';
+      await t.pumpWidget(MaterialApp(home: GcodeInspectorPage(key: UniqueKey(), file: ('p.gcode', utf8.encode(g)))));
+      await t.pumpAndSettle();
+      final s = analyzeGcode(g);
+      final want = fileCost(s,
+          pricePerKg: 100, watts: settings.number('printerWatts', 350), kwhPrice: settings.number('kwhPrice', 0.30));
+      expect(find.text('\$${want.toStringAsFixed(2)}'), findsOneWidget);
+    });
+
+    testWidgets('inspector checks your local spools without Spoolman', (t) async {
+      await phone(t);
+      settings.setJsonList('localSpools', [
+        {'name': 'Grey', 'material': 'PETG', 'grams': 5.0},
+      ]);
+      const g = '; filament_type = PETG\nM83\nG1 Z0.2\nG1 X0 Y0\nG1 X100 E1000 F1200\n';
+      await t.pumpWidget(MaterialApp(home: GcodeInspectorPage(key: UniqueKey(), file: ('p.gcode', utf8.encode(g)))));
+      await t.pumpAndSettle();
+      expect(panelTitle('Your spools', skipOffstage: false), findsOneWidget);
+      expect(find.text('Grey', skipOffstage: false), findsOneWidget);
+      settings.setJsonList('localSpools', const []);
+    });
+
+    testWidgets('inspector says when the printer cannot skip objects', (t) async {
+      await phone(t);
+      const g = 'EXCLUDE_OBJECT_DEFINE NAME=a\nEXCLUDE_OBJECT_DEFINE NAME=b\nM83\nG1 Z0.2\nG1 X0 Y0\nG1 X10 E1\n';
+      final without = MoonrakerClient(host: '127.0.0.1', port: 1)..commands = {'G28', 'M104'};
+      await t.pumpWidget(MaterialApp(
+          home: GcodeInspectorPage(key: UniqueKey(), client: without, file: ('o.gcode', utf8.encode(g)))));
+      await t.pumpAndSettle();
+      expect(find.textContaining('add [exclude_object]', skipOffstage: false), findsOneWidget);
+      final withIt = MoonrakerClient(host: '127.0.0.1', port: 1)..commands = {'G28', 'EXCLUDE_OBJECT'};
+      await t.pumpWidget(MaterialApp(
+          home: GcodeInspectorPage(key: UniqueKey(), client: withIt, file: ('o.gcode', utf8.encode(g)))));
+      await t.pumpAndSettle();
+      expect(find.textContaining('add [exclude_object]', skipOffstage: false), findsNothing);
+    });
+
+    testWidgets('inspector drops the arc warning when the printer knows G2', (t) async {
+      await phone(t);
+      const g = 'G28\nM104 S200\nM83\nG1 Z0.2\nG1 X0 Y0\nG2 X10 Y0 I5 J0 E1\n';
+      Future<void> open(MoonrakerClient c) async {
+        await t.pumpWidget(MaterialApp(home: GcodeInspectorPage(key: UniqueKey(), client: c, file: ('a.gcode', utf8.encode(g)))));
+        await t.pumpAndSettle();
+      }
+      await open(MoonrakerClient(host: '127.0.0.1', port: 1)..commands = {'G28', 'G2', 'G3'});
+      expect(find.textContaining('[gcode_arcs]', skipOffstage: false), findsNothing);
+      await open(MoonrakerClient(host: '127.0.0.1', port: 1)..commands = {'G28'});
+      expect(find.textContaining('[gcode_arcs]', skipOffstage: false), findsOneWidget);
+    });
+
+    testWidgets('inspector flags macros the printer does not have', (t) async {
+      await phone(t);
+      const g = 'PRINT_START BED=60\nSET_PRESSURE_ADVANCE ADVANCE=0.04\nM83\nG1 Z0.2\nG1 X0 Y0\nG1 X10 E1\n';
+      Future<void> open(MoonrakerClient c) async {
+        await t.pumpWidget(MaterialApp(home: GcodeInspectorPage(key: UniqueKey(), client: c, file: ('m.gcode', utf8.encode(g)))));
+        await t.pumpAndSettle();
+      }
+      await open(MoonrakerClient(host: '127.0.0.1', port: 1)..commands = {'G28', 'SET_PRESSURE_ADVANCE'});
+      expect(find.textContaining('Calls PRINT_START, which this printer doesn\'t have', skipOffstage: false), findsOneWidget);
+      await open(MoonrakerClient(host: '127.0.0.1', port: 1)..commands = {'PRINT_START', 'SET_PRESSURE_ADVANCE'});
+      expect(find.textContaining('which this printer doesn\'t have', skipOffstage: false), findsNothing);
+      await open(MoonrakerClient(host: '127.0.0.1', port: 1)); // commands not known yet: no guess
+      expect(find.textContaining('which this printer doesn\'t have', skipOffstage: false), findsNothing);
+    });
+
+    testWidgets('the tab views follow a live query and hide their own search', (t) async {
+      await phone(t);
+      Future<void> show(Widget w) => t.pumpWidget(MaterialApp(home: Scaffold(body: w)));
+      await show(const TroubleshootView(query: 'warping'));
+      expect(find.byType(TextField), findsNothing);
+      expect(find.byType(AppBar), findsNothing);
+      expect(find.text('Warping'), findsOneWidget);
+      await show(const TroubleshootView(query: 'stringing')); // the host's search changed
+      expect(find.text('Stringing'), findsOneWidget);
+      expect(find.text('Warping'), findsNothing);
+      await show(const MaterialsView(query: 'petg'));
+      expect(find.byType(AppBar), findsNothing);
+      expect(find.text('PETG'), findsOneWidget);
+      expect(find.text('ABS'), findsNothing);
+      expect(find.text('Help me choose'), findsOneWidget); // moved out of the app bar
+      await show(const MaterialsView(query: 'abs'));
+      expect(find.text('ABS'), findsOneWidget);
+    });
+
     testWidgets('troubleshoot opens already searched', (t) async {
       await phone(t);
       await t.pumpWidget(const MaterialApp(home: TroubleshootPage(initialQuery: 'warping')));
@@ -471,7 +596,7 @@ void main() {
       expect(find.textContaining('tried 1/3'), findsOneWidget);
       await t.tap(find.text('Clear the ticks'));
       await t.pump();
-      expect(find.textContaining('tried'), findsNothing);
+      expect(find.textContaining('· tried'), findsNothing);
     });
 
     testWidgets('troubleshoot: started problems first, checklist copy marks ticks', (t) async {
@@ -500,7 +625,7 @@ void main() {
       await t.pumpWidget(const MaterialApp(home: TroubleshootPage()));
       await t.enterText(find.byType(TextField), 'ghosting');
       await t.pumpAndSettle();
-      expect(find.text('LIKELY CAUSES'), findsOneWidget);
+      expect(find.text('Likely causes'), findsOneWidget);
       await t.tap(find.text('Ringing frequency'));
       await t.pumpAndSettle();
       expect(find.widgetWithText(AppBar, 'Ringing frequency'), findsOneWidget);
@@ -595,6 +720,76 @@ void main() {
     final s = analyzeGcode('G28\nM104 S200\nM104 S210\nG1 X1\nG0 X2\nT1\nG92 E0\n');
     expect(s.codes, {'G28': 1, 'M104': 2, 'G92': 1});
     expect(statsRows(s).map((r) => r.$1), contains('G and M codes'));
+  });
+
+  test('objects for exclude-object are listed', () {
+    final s = analyzeGcode('EXCLUDE_OBJECT_DEFINE NAME=cube_1 CENTER=10,10\n'
+        'EXCLUDE_OBJECT_DEFINE NAME="clip part" CENTER=20,20\nEXCLUDE_OBJECT_DEFINE NAME=cube_1\nM83\nG1 Z0.2\nG1 X1 E1\n');
+    expect(s.objects, ['cube_1', 'clip part']);
+    String row(GcodeStats s) => statsRows(s).first.$2.firstWhere((r) => r.$1.startsWith('Objects')).$2;
+    expect(row(s), '2: cube_1, clip part');
+    expect(row(analyzeGcode('M83\nG1 Z0.2\nG1 X1 E1\n')), contains('Label objects'));
+  });
+
+  test('a fast first layer is flagged and links to sticking problems', () {
+    final fast = analyzeGcode('M83\nG1 Z0.2\nG1 X0 Y0\nG1 X100 E1 F9000\nG1 Z0.4\nG1 X0 E1 F9000\n');
+    final w = fast.warnings.firstWhere((w) => w.startsWith('The first layer'));
+    expect(w, contains('150 mm/s'));
+    expect(searchProblems(warningSearchFor(w)), isNotEmpty);
+    final slow = analyzeGcode('M83\nG1 Z0.2\nG1 X0 Y0\nG1 X100 E1 F3000\nG1 Z0.4\nG1 X0 E1 F9000\n');
+    expect(slow.warnings.join(), isNot(contains('first layer prints')));
+  });
+
+  test('nozzle temperatures outside the material range are flagged', () {
+    final pla = findMaterial('PLA')!;
+    String w(String g) => analyzeGcode(g).warnings.join('\n');
+    expect(w('; filament_type = PLA\nM104 S150\nM104 S${pla.nozzle.$2 + 30}\n'), contains('outside PLA'));
+    expect(w('; filament_type = PLA\nM104 S150\nM104 S${pla.nozzle.$1 + 5}\n'), isNot(contains('outside')));
+    expect(w('; filament_type = PLA;PETG\nM104 S300\n'), isNot(contains('outside'))); // multi-material: skipped
+  });
+
+  test('bed temperatures well off the material range are flagged and linked', () {
+    final abs = findMaterial('ABS')!;
+    List<String> w(String g) => analyzeGcode(g).warnings;
+    final cool = w('; filament_type = ABS\nM140 S${abs.bed.$1 - 30}\n').where((x) => x.startsWith('Bed')).single;
+    expect(cool, contains('cool for ABS'));
+    expect(searchProblems(warningSearchFor(cool)), isNotEmpty);
+    final pla = findMaterial('PLA')!;
+    final hot = w('; filament_type = PLA\nM140 S${pla.bed.$2 + 30}\n').where((x) => x.startsWith('Bed')).single;
+    expect(searchProblems(warningSearchFor(hot)).first.title, 'Elephant foot');
+    expect(w('; filament_type = PLA\nM140 S${pla.bed.$2}\n').where((x) => x.startsWith('Bed')), isEmpty);
+  });
+
+  test('everyday words find the right problem', () {
+    for (final (word, title) in [
+      ('spider web', 'Stringing'),
+      ('skipping', 'Layer shift'),
+      ('squished', 'Elephant foot'),
+      ('jammed', 'Clogged nozzle'),
+      ('vibration', 'Ghosting / ringing'),
+      ('lines on walls', 'Banding / Z wobble'),
+      ('cracking', 'Cracks in tall ABS / ASA parts'),
+    ]) {
+      expect(searchProblems(word).first.title, title, reason: word);
+    }
+  });
+
+  test('common G-code and material searches find something useful', () {
+    for (final (word, code) in [
+      ('exclude object', 'EXCLUDE_OBJECT'),
+      ('firmware restart', 'FIRMWARE_RESTART'),
+      ('heat nozzle', 'M104'),
+      ('babystep', 'SET_GCODE_OFFSET'),
+      ('disable steppers', 'M84'),
+      ('light', 'SET_LED'),
+    ]) {
+      expect(searchGcode(word).first.code, code, reason: word);
+    }
+    expect(searchGcode('G28').first.code, 'G28'); // exact codes still first
+    for (final word in ['heat resistant', 'carbon fiber', 'food safe', 'transparent', 'easy']) {
+      expect(searchMaterials(word), isNotEmpty, reason: word);
+    }
+    expect(searchMaterials('carbon fibre').every((m) => m.name.contains('CF')), isTrue);
   });
 
   test('regression: a z hop counts once (up and back down), not twice', () {

@@ -327,9 +327,26 @@ Filament? findMaterial(String? text) {
 
 /// Materials matching a search ([query] in name, family or use) and the
 /// filters. Empty query and no filters: all of them.
+const _materialSynonyms = {
+  'heat resistant': 'heat',
+  'high temp': 'heat',
+  'high temperature': 'heat',
+  'temperature': 'heat',
+  'carbon fiber': 'cf',
+  'carbon fibre': 'cf',
+  'fiber': 'cf',
+  'fibre': 'cf',
+  'food safe': 'food',
+  'transparent': 'clear',
+  'translucent': 'clear',
+  'beginner': 'pla',
+  'easy': 'pla',
+};
+
 List<Filament> searchMaterials(String query,
     {bool? enclosure, bool? abrasive, bool? flexible, bool? soluble, int? maxDifficulty}) {
-  final q = query.trim().toLowerCase();
+  final raw = query.trim().toLowerCase();
+  final q = _materialSynonyms[raw] ?? raw;
   return [
     for (final m in materials)
       if ((q.isEmpty ||

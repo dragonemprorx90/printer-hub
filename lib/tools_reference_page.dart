@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'charts.dart';
+import 'core_help_page.dart' show HelpPage, HelpTab;
 import 'gcode.dart';
 import 'moonraker.dart';
 import 'settings.dart';
@@ -20,6 +21,7 @@ import 'tools_gcode.dart';
 import 'tools_materials.dart';
 import 'tools_reference.dart';
 import 'tools_shapes.dart';
+import 'tools_slice_tools.dart' show ChipRow, IconSquare, ToolSection;
 import 'ui.dart';
 
 void _copy(BuildContext context, String text, [String? what]) {
@@ -79,13 +81,14 @@ class ReferencePanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    Widget row(IconData icon, String title, String sub, Widget Function() page) => ListTile(
+    Widget row(IconData icon, String title, String sub, Widget Function()? page, {VoidCallback? open}) => ListTile(
       contentPadding: EdgeInsets.zero,
-      leading: Icon(icon, color: C.muted),
+      minTileHeight: 60,
+      leading: IconSquare(icon),
       title: Text(title),
       subtitle: Text(sub, style: T.small.copyWith(color: C.muted)),
       trailing: const Icon(Icons.chevron_right_rounded),
-      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => page())),
+      onTap: open ?? () => Navigator.push(context, MaterialPageRoute(builder: (_) => page!())),
     );
     return Panel(
       title: 'Reference and calculators',
@@ -96,19 +99,23 @@ class ReferencePanel extends StatelessWidget {
             Icons.calculate_outlined,
             'Calculators',
             '${calculators.length} for calibration, filament, fit, cost and wiring',
-            () => const CalculatorsView(embedded: false),
+            () => const CalculatorsView(embedded: false, footer: [PrinterFitPanel()]),
           ),
           row(
             Icons.science_outlined,
             'Materials',
             '${materials.length} filaments: temperatures, drying, what they need',
-            () => const MaterialsPage(),
+            null,
+            // One home: Help's Materials tab shows this screen.
+            open: () => HelpPage.open(context, tab: HelpTab.materials, client: client),
           ),
           row(
             Icons.healing_outlined,
             'Fix a print problem',
             '${problems.length} common problems, causes and fixes',
-            () => const TroubleshootPage(),
+            null,
+            // One home: Help's Print problems tab shows this screen.
+            open: () => HelpPage.open(context, tab: HelpTab.problems, client: client),
           ),
           row(
             Icons.code_rounded,
@@ -125,7 +132,8 @@ class ReferencePanel extends StatelessWidget {
           if (client case final c?)
             ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: Icon(Icons.category_outlined, color: C.muted),
+              minTileHeight: 60,
+              leading: const IconSquare(Icons.category_outlined),
               title: const Text('Test shapes'),
               subtitle: Text(
                 'A cube, cylinder or disc at any size, straight into the slice editor',
@@ -140,10 +148,34 @@ class ReferencePanel extends StatelessWidget {
   }
 }
 
+/// The Materials screen as a tab (Help's "Materials"): no app bar, and
+/// [query] from the host's search box, re-filtering live.
+class MaterialsView extends StatelessWidget {
+  final String query;
+  const MaterialsView({super.key, this.query = ''});
+  @override
+  Widget build(BuildContext context) => MaterialsPage(query: query, embedded: true);
+}
+
+/// The print-problem screen as a tab (Help's "Print problems"): no app
+/// bar, and [query] from the host's search box, re-filtering live.
+class TroubleshootView extends StatelessWidget {
+  final String query;
+  const TroubleshootView({super.key, this.query = ''});
+  @override
+  Widget build(BuildContext context) => TroubleshootPage(query: query, embedded: true);
+}
+
 // ------------------------------------------------------------------ materials
 
 class MaterialsPage extends StatefulWidget {
-  const MaterialsPage({super.key});
+  /// A search from outside (Help's one search box), re-applied on every
+  /// change; this screen's own search field is hidden while it is set.
+  final String? query;
+
+  /// Without the Scaffold and app bar, for a tab inside another page.
+  final bool embedded;
+  const MaterialsPage({super.key, this.query, this.embedded = false});
   @override
   State<MaterialsPage> createState() => _MaterialsPageState();
 }
@@ -173,10 +205,12 @@ class _MaterialsPageState extends State<MaterialsPage> {
     tooltip: 'Tap to cycle: needs it → doesn\'t → any',
   );
 
+  String get _text => widget.query ?? _q.text;
+
   @override
   Widget build(BuildContext context) {
     final found = searchMaterials(
-      _q.text,
+      _text,
       enclosure: _enclosure,
       abrasive: _abrasive,
       flexible: _flexible,
@@ -192,9 +226,233 @@ class _MaterialsPageState extends State<MaterialsPage> {
     // index, not the position in the filtered list.
     final mine = [
       for (final (k, j) in settings.jsonList('materials.mine').indexed)
-        if (_q.text.trim().isEmpty || '${j['name']}'.toLowerCase().contains(_q.text.trim().toLowerCase()))
+        if (_text.trim().isEmpty || '${j['name']}'.toLowerCase().contains(_text.trim().toLowerCase()))
           (k, myFilament(j)),
     ];
+    final body = ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        if (widget.query == null) ...[
+          _search(_q, 'Search (PETG, outdoor, flexible…)', () => setState(() {}), _qFocus),
+          const SizedBox(height: 12),
+        ],
+        if (widget.embedded)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: () => showDialog(context: context, builder: (_) => const _ChooseDialog()),
+              icon: const Icon(Icons.help_outline_rounded, size: 18),
+              label: const Text('Help me choose'),
+            ),
+          ),
+        ChipRow(
+          children: [
+            _filter('Enclosure', _enclosure, (v) => _enclosure = v),
+            _filter('Hardened nozzle', _abrasive, (v) => _abrasive = v),
+            _filter('Flexible', _flexible, (v) => _flexible = v),
+            FilterChip(
+              label: const Text('Easy to print'),
+              selected: _easy,
+              onSelected: (v) => setState(() => _easy = v),
+            ),
+          ],
+        ),
+        if (_compare != null) ...[
+          const SizedBox(height: 12),
+          Hint('Comparing with ${_compare!.name}: pick another material.', color: C.accent),
+        ],
+        const SizedBox(height: 12),
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          alignment: WrapAlignment.spaceBetween,
+          children: [
+            const ToolSection('Your materials', icon: Icons.inventory_2_outlined),
+            IconButton(
+              tooltip: 'Copy your materials (to paste on another device)',
+              icon: const Icon(Icons.copy_rounded, size: 18),
+              onPressed: settings.jsonList('materials.mine').isEmpty
+                  ? null
+                  : () {
+                      Clipboard.setData(
+                        ClipboardData(text: jsonEncode({'printerHubMaterials': settings.jsonList('materials.mine')})),
+                      );
+                      toast(context, 'Copied your materials');
+                    },
+            ),
+            IconButton(
+              tooltip: 'Paste materials',
+              icon: const Icon(Icons.paste_rounded, size: 18),
+              onPressed: () async {
+                final added = importMyMaterials((await Clipboard.getData('text/plain'))?.text ?? '');
+                if (!context.mounted) return;
+                setState(() {});
+                toast(
+                  context,
+                  added == 0 ? 'Nothing to paste' : 'Added $added material${added == 1 ? '' : 's'}',
+                  error: added == 0,
+                );
+              },
+            ),
+            TextButton.icon(
+              onPressed: () async {
+                await editMyMaterial(context);
+                setState(() {});
+              },
+              icon: const Icon(Icons.add_rounded, size: 18),
+              label: const Text('Add your own'),
+            ),
+          ],
+        ),
+        for (final (i, m) in mine)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Tile(
+              onTap: () => _showMaterial(context, m),
+              child: ListTile(
+                title: Text(m.name),
+                subtitle: Text('${tempRange(m.nozzle)} · bed ${tempRange(m.bed)} · ${m.density} g/cm³'),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: 'Edit ${m.name}',
+                      icon: const Icon(Icons.edit_outlined, size: 18),
+                      onPressed: () async {
+                        await editMyMaterial(context, index: i);
+                        setState(() {});
+                      },
+                    ),
+                    IconButton(
+                      tooltip: 'Delete ${m.name}',
+                      icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                      onPressed: () => setState(
+                        () => settings.setJsonList('materials.mine', settings.jsonList('materials.mine')..removeAt(i)),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        if (mine.isEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text('Add the spools you use with their own temperatures.', style: T.small.copyWith(color: C.muted)),
+          ),
+        Row(
+          children: [
+            const Expanded(child: ToolSection('All materials', icon: Icons.science_outlined)),
+            Flexible(
+              child: PopupMenuButton<String>(
+                tooltip: 'Sort the materials',
+                initialValue: _sort,
+                onSelected: (v) => setState(() {
+                  _sort = v;
+                  settings.setText('materials.sort', v);
+                }),
+                itemBuilder: (_) => [for (final (k, l) in materialSorts) PopupMenuItem(value: k, child: Text(l))],
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.sort_rounded, size: 16, color: C.muted),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          materialSorts.firstWhere((x) => x.$1 == _sort).$2,
+                          style: T.small.copyWith(color: C.muted),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (list.isEmpty)
+          StateView.empty(
+            Icons.science_outlined,
+            'No material matches. Clear a filter or the search.',
+            action: FilledButton.tonal(
+              onPressed: () => setState(() {
+                _q.clear();
+                _enclosure = _abrasive = _flexible = null;
+                _easy = false;
+              }),
+              child: const Text('Show all materials'),
+            ),
+          ),
+        for (final m in list)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Tile(
+              onTap: () {
+                if (_compare != null && _compare != m) {
+                  final a = _compare!;
+                  setState(() => _compare = null);
+                  _showCompare(context, a, m);
+                } else {
+                  _showMaterial(context, m, onCompare: () => setState(() => _compare = m));
+                }
+              },
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(m.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                          const SizedBox(height: 2),
+                          Text(
+                            m.use,
+                            style: T.small.copyWith(color: C.muted),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: [
+                              _tag(tempRange(m.nozzle)),
+                              _tag('bed ${m.bed.$1}–${m.bed.$2}'),
+                              if (m.enclosure) _tag('enclosure', C.warn),
+                              if (m.abrasive) _tag('hardened nozzle', C.hot),
+                              if (m.flexible) _tag('flexible', C.bed),
+                              if (m.soluble) _tag('soluble', C.chamber),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    _Difficulty(m.difficulty),
+                    IconButton(
+                      tooltip: settings.isFavourite('material', m.name) ? 'Unstar ${m.name}' : 'Star ${m.name}',
+                      icon: Icon(
+                        settings.isFavourite('material', m.name) ? Icons.star_rounded : Icons.star_outline_rounded,
+                        color: settings.isFavourite('material', m.name) ? C.accent : C.muted,
+                      ),
+                      onPressed: () => setState(() => settings.toggleFavourite('material', m.name)),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        Text(
+          'Typical values. The spool\'s label and your own tests win.',
+          textAlign: TextAlign.center,
+          style: T.caption.copyWith(color: C.muted),
+        ),
+      ],
+    );
+    if (widget.embedded) return body;
     return _findKeys(
       _qFocus,
       _q,
@@ -210,221 +468,7 @@ class _MaterialsPageState extends State<MaterialsPage> {
             ),
           ],
         ),
-        body: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            _search(_q, 'Search (PETG, outdoor, flexible…)', () => setState(() {}), _qFocus),
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                _filter('Enclosure', _enclosure, (v) => _enclosure = v),
-                _filter('Hardened nozzle', _abrasive, (v) => _abrasive = v),
-                _filter('Flexible', _flexible, (v) => _flexible = v),
-                FilterChip(
-                  label: const Text('Easy to print'),
-                  selected: _easy,
-                  onSelected: (v) => setState(() => _easy = v),
-                ),
-              ],
-            ),
-            if (_compare != null) ...[
-              const SizedBox(height: 12),
-              Hint('Comparing with ${_compare!.name}: pick another material.', color: C.accent),
-            ],
-            const SizedBox(height: 12),
-            Wrap(
-              crossAxisAlignment: WrapCrossAlignment.center,
-              alignment: WrapAlignment.spaceBetween,
-              children: [
-                Text('YOUR MATERIALS', style: T.label.copyWith(color: C.muted)),
-                IconButton(
-                  tooltip: 'Copy your materials (to paste on another device)',
-                  icon: const Icon(Icons.copy_rounded, size: 18),
-                  onPressed: settings.jsonList('materials.mine').isEmpty
-                      ? null
-                      : () {
-                          Clipboard.setData(
-                            ClipboardData(
-                              text: jsonEncode({'printerHubMaterials': settings.jsonList('materials.mine')}),
-                            ),
-                          );
-                          toast(context, 'Copied your materials');
-                        },
-                ),
-                IconButton(
-                  tooltip: 'Paste materials',
-                  icon: const Icon(Icons.paste_rounded, size: 18),
-                  onPressed: () async {
-                    final added = importMyMaterials((await Clipboard.getData('text/plain'))?.text ?? '');
-                    if (!context.mounted) return;
-                    setState(() {});
-                    toast(
-                      context,
-                      added == 0 ? 'Nothing to paste' : 'Added $added material${added == 1 ? '' : 's'}',
-                      error: added == 0,
-                    );
-                  },
-                ),
-                TextButton.icon(
-                  onPressed: () async {
-                    await editMyMaterial(context);
-                    setState(() {});
-                  },
-                  icon: const Icon(Icons.add_rounded, size: 18),
-                  label: const Text('Add your own'),
-                ),
-              ],
-            ),
-            for (final (i, m) in mine)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Tile(
-                  onTap: () => _showMaterial(context, m),
-                  child: ListTile(
-                    title: Text(m.name),
-                    subtitle: Text('${tempRange(m.nozzle)} · bed ${tempRange(m.bed)} · ${m.density} g/cm³'),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          tooltip: 'Edit ${m.name}',
-                          icon: const Icon(Icons.edit_outlined, size: 18),
-                          onPressed: () async {
-                            await editMyMaterial(context, index: i);
-                            setState(() {});
-                          },
-                        ),
-                        IconButton(
-                          tooltip: 'Delete ${m.name}',
-                          icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                          onPressed: () => setState(
-                            () => settings.setJsonList(
-                              'materials.mine',
-                              settings.jsonList('materials.mine')..removeAt(i),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            if (mine.isEmpty)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: Text(
-                  'Add the spools you use with their own temperatures.',
-                  style: T.small.copyWith(color: C.muted),
-                ),
-              ),
-            Row(children: [
-              Expanded(child: Text('ALL MATERIALS', style: T.label.copyWith(color: C.muted))),
-              Flexible(child: PopupMenuButton<String>(
-                tooltip: 'Sort the materials',
-                initialValue: _sort,
-                onSelected: (v) => setState(() {
-                  _sort = v;
-                  settings.setText('materials.sort', v);
-                }),
-                itemBuilder: (_) => [for (final (k, l) in materialSorts) PopupMenuItem(value: k, child: Text(l))],
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    Icon(Icons.sort_rounded, size: 16, color: C.muted),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        materialSorts.firstWhere((x) => x.$1 == _sort).$2,
-                        style: T.small.copyWith(color: C.muted),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ]),
-                ),
-              )),
-            ]),
-            const SizedBox(height: 8),
-            if (list.isEmpty)
-              StateView.empty(
-                Icons.science_outlined,
-                'No material matches. Clear a filter or the search.',
-                action: FilledButton.tonal(
-                  onPressed: () => setState(() {
-                    _q.clear();
-                    _enclosure = _abrasive = _flexible = null;
-                    _easy = false;
-                  }),
-                  child: const Text('Show all materials'),
-                ),
-              ),
-            for (final m in list)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Tile(
-                  onTap: () {
-                    if (_compare != null && _compare != m) {
-                      final a = _compare!;
-                      setState(() => _compare = null);
-                      _showCompare(context, a, m);
-                    } else {
-                      _showMaterial(context, m, onCompare: () => setState(() => _compare = m));
-                    }
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(m.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-                              const SizedBox(height: 2),
-                              Text(
-                                m.use,
-                                style: T.small.copyWith(color: C.muted),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              const SizedBox(height: 6),
-                              Wrap(
-                                spacing: 6,
-                                runSpacing: 4,
-                                children: [
-                                  _tag(tempRange(m.nozzle)),
-                                  _tag('bed ${m.bed.$1}–${m.bed.$2}'),
-                                  if (m.enclosure) _tag('enclosure', C.warn),
-                                  if (m.abrasive) _tag('hardened nozzle', C.hot),
-                                  if (m.flexible) _tag('flexible', C.bed),
-                                  if (m.soluble) _tag('soluble', C.chamber),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                        _Difficulty(m.difficulty),
-                        IconButton(
-                          tooltip: settings.isFavourite('material', m.name) ? 'Unstar ${m.name}' : 'Star ${m.name}',
-                          icon: Icon(
-                            settings.isFavourite('material', m.name) ? Icons.star_rounded : Icons.star_outline_rounded,
-                            color: settings.isFavourite('material', m.name) ? C.accent : C.muted,
-                          ),
-                          onPressed: () => setState(() => settings.toggleFavourite('material', m.name)),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            Text(
-              'Typical values. The spool\'s label and your own tests win.',
-              textAlign: TextAlign.center,
-              style: T.caption.copyWith(color: C.muted),
-            ),
-          ],
-        ),
+        body: body,
       ),
     );
   }
@@ -522,8 +566,7 @@ void _showMaterial(BuildContext context, Filament m, {VoidCallback? onCompare}) 
             const SizedBox(height: 8),
             Hint(m.tips, color: C.accent),
             // Your own notes from Workshop → Filament.
-            for (final n in notesAbout(m, settings.jsonList('materialNotes')))
-              Hint('Your note, ${n['m']}: ${n['t']}'),
+            for (final n in notesAbout(m, settings.jsonList('materialNotes'))) Hint('Your note, ${n['m']}: ${n['t']}'),
             for (final w in materialChecks(m, enclosed: false, hardenedNozzle: false, cfs: false))
               Hint(w.replaceFirst(' on an open printer', ' without an enclosure')),
             Wrap(
@@ -558,7 +601,12 @@ void _showMaterial(BuildContext context, Filament m, {VoidCallback? onCompare}) 
                   ),
                 OutlinedButton.icon(
                   onPressed: () async {
-                    final t = await askText(ctx, 'Note for ${m.name}', hint: 'Brand, temperatures, what worked', action: 'Save');
+                    final t = await askText(
+                      ctx,
+                      'Note for ${m.name}',
+                      hint: 'Brand, temperatures, what worked',
+                      action: 'Save',
+                    );
                     if (t == null || t.trim().isEmpty) return;
                     settings.setJsonList('materialNotes', [
                       ...settings.jsonList('materialNotes'),
@@ -640,7 +688,14 @@ void _showCompare(BuildContext context, Filament a, Filament b) => showModalBott
 class TroubleshootPage extends StatefulWidget {
   /// Search to start with (e.g. a failure reason from Workshop).
   final String initialQuery;
-  const TroubleshootPage({super.key, this.initialQuery = ''});
+
+  /// A search from outside (Help's one search box), re-applied on every
+  /// change; this screen's own search field is hidden while it is set.
+  final String? query;
+
+  /// Without the Scaffold and app bar, for a tab inside another page.
+  final bool embedded;
+  const TroubleshootPage({super.key, this.initialQuery = '', this.query, this.embedded = false});
   @override
   State<TroubleshootPage> createState() => _TroubleshootPageState();
 }
@@ -656,113 +711,124 @@ class _TroubleshootPageState extends State<TroubleshootPage> {
     super.dispose();
   }
 
+  String get _text => widget.query ?? _q.text;
+
   @override
   Widget build(BuildContext context) {
-    final found = searchProblems(_q.text);
+    final found = searchProblems(_text);
     bool started(Problem p) => settings.strings('tried.${p.title}').isNotEmpty;
     // Problems you're part-way through come first.
     final list = [...found.where(started), ...found.where((p) => !started(p))];
+    final body = ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        if (widget.query == null) ...[
+          _search(_q, 'What do you see? (stringing, warping, gaps…)', () => setState(() {}), _qFocus),
+          const SizedBox(height: 12),
+        ],
+        if (list.isEmpty)
+          StateView.empty(
+            Icons.healing_outlined,
+            'Nothing about "$_text". Try another word for it.',
+            action: widget.query != null
+                ? null
+                : FilledButton.tonal(onPressed: () => setState(_q.clear), child: const Text('Show all problems')),
+          ),
+        for (final p in list)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Panel(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 0),
+              child: ExpansionTile(
+                key: PageStorageKey(p.title),
+                shape: const Border(),
+                initiallyExpanded: list.length == 1,
+                title: Text(
+                  '${p.title}${settings.strings('tried.${p.title}').isEmpty ? '' : ' · tried ${settings.strings('tried.${p.title}').length}/${p.fixes.length}'}',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(p.looks, style: T.small.copyWith(color: C.muted)),
+                childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Likely causes', style: T.small.copyWith(fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 4),
+                  for (final c in p.causes) _bullet(c),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Try, in this order (tick what you tried)',
+                    style: T.small.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 4),
+                  for (final (i, f) in p.fixes.indexed)
+                    CheckboxListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      value: settings.strings('tried.${p.title}').contains('$i'),
+                      title: Text('${i + 1}. $f', style: T.small),
+                      onChanged: (v) => setState(() {
+                        final t = settings.strings('tried.${p.title}');
+                        settings.setStrings('tried.${p.title}', v == true ? [...t, '$i'] : ([...t]..remove('$i')));
+                      }),
+                    ),
+                  if (settings.strings('tried.${p.title}').isNotEmpty)
+                    TextButton(
+                      onPressed: () => setState(() => settings.setStrings('tried.${p.title}', [])),
+                      child: const Text('Clear the ticks'),
+                    ),
+                  if (p.calcs.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final id in p.calcs)
+                          if (calcById(id) case final c?)
+                            ActionChip(
+                              avatar: const Icon(Icons.calculate_outlined, size: 16),
+                              label: Text(c.title),
+                              onPressed: () =>
+                                  Navigator.push(context, MaterialPageRoute(builder: (_) => CalcPage(calc: c))),
+                            ),
+                      ],
+                    ),
+                  ],
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton.icon(
+                      onPressed: () => _copy(
+                        context,
+                        [
+                          p.title,
+                          'Causes:',
+                          ...p.causes.map((c) => '- $c'),
+                          'Fixes:',
+                          ...p.fixes.indexed.map(
+                            (e) =>
+                                '${settings.strings('tried.${p.title}').contains('${e.$1}') ? '[x]' : '[ ]'} ${e.$1 + 1}. ${e.$2}',
+                          ),
+                        ].join('\n'),
+                        'Copied the checklist',
+                      ),
+                      icon: const Icon(Icons.copy_rounded, size: 16),
+                      label: const Text('Copy checklist'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+    if (widget.embedded) return body;
     return _findKeys(
       _qFocus,
       _q,
       () => setState(() {}),
       Scaffold(
         appBar: AppBar(title: const Text('Fix a print problem')),
-        body: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            _search(_q, 'What do you see? (stringing, warping, gaps…)', () => setState(() {}), _qFocus),
-            const SizedBox(height: 12),
-            if (list.isEmpty)
-              StateView.empty(
-                Icons.healing_outlined,
-                'Nothing about "${_q.text}". Try another word for it.',
-                action: FilledButton.tonal(onPressed: () => setState(_q.clear), child: const Text('Show all problems')),
-              ),
-            for (final p in list)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Panel(
-                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 0),
-                  child: ExpansionTile(
-                    key: PageStorageKey(p.title),
-                    shape: const Border(),
-                    initiallyExpanded: list.length == 1,
-                    title: Text(
-                      '${p.title}${settings.strings('tried.${p.title}').isEmpty ? '' : ' · tried ${settings.strings('tried.${p.title}').length}/${p.fixes.length}'}',
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    subtitle: Text(p.looks, style: T.small.copyWith(color: C.muted)),
-                    childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                    expandedCrossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('LIKELY CAUSES', style: T.label.copyWith(color: C.muted)),
-                      const SizedBox(height: 4),
-                      for (final c in p.causes) _bullet(c),
-                      const SizedBox(height: 12),
-                      Text('TRY, IN THIS ORDER (TICK WHAT YOU TRIED)', style: T.label.copyWith(color: C.muted)),
-                      const SizedBox(height: 4),
-                      for (final (i, f) in p.fixes.indexed)
-                        CheckboxListTile(
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          controlAffinity: ListTileControlAffinity.leading,
-                          value: settings.strings('tried.${p.title}').contains('$i'),
-                          title: Text('${i + 1}. $f', style: T.small),
-                          onChanged: (v) => setState(() {
-                            final t = settings.strings('tried.${p.title}');
-                            settings.setStrings('tried.${p.title}', v == true ? [...t, '$i'] : ([...t]..remove('$i')));
-                          }),
-                        ),
-                      if (settings.strings('tried.${p.title}').isNotEmpty)
-                        TextButton(
-                          onPressed: () => setState(() => settings.setStrings('tried.${p.title}', [])),
-                          child: const Text('Clear the ticks'),
-                        ),
-                      if (p.calcs.isNotEmpty) ...[
-                        const SizedBox(height: 12),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            for (final id in p.calcs)
-                              if (calcById(id) case final c?)
-                                ActionChip(
-                                  avatar: const Icon(Icons.calculate_outlined, size: 16),
-                                  label: Text(c.title),
-                                  onPressed: () =>
-                                      Navigator.push(context, MaterialPageRoute(builder: (_) => CalcPage(calc: c))),
-                                ),
-                          ],
-                        ),
-                      ],
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: TextButton.icon(
-                          onPressed: () => _copy(
-                            context,
-                            [
-                              p.title,
-                              'Causes:',
-                              ...p.causes.map((c) => '- $c'),
-                              'Fixes:',
-                              ...p.fixes.indexed.map(
-                                (e) =>
-                                    '${settings.strings('tried.${p.title}').contains('${e.$1}') ? '[x]' : '[ ]'} ${e.$1 + 1}. ${e.$2}',
-                              ),
-                            ].join('\n'),
-                            'Copied the checklist',
-                          ),
-                          icon: const Icon(Icons.copy_rounded, size: 16),
-                          label: const Text('Copy checklist'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-          ],
-        ),
+        body: body,
       ),
     );
   }
@@ -846,9 +912,9 @@ class _GcodeRefPageState extends State<GcodeRefPage> {
               ],
               selected: {_fw},
               onSelectionChanged: (v) => setState(() {
-              _fw = v.first;
-              settings.setText('gcode.fw', _fw ?? '');
-            }),
+                _fw = v.first;
+                settings.setText('gcode.fw', _fw ?? '');
+              }),
             ),
             const SizedBox(height: 8),
             FilterChip(
@@ -950,7 +1016,7 @@ class _GcodeRefPageState extends State<GcodeRefPage> {
   return (analyzeGcode(text, bed: a.$2), parseGcode(text), text);
 }
 
-const _gcodeExt = ['gcode', 'gco', 'g', 'bgcode', 'txt'];
+const _gcodeExt = ['gcode', 'gco', 'g', 'bgcode', 'txt', '3mf'];
 
 class GcodeInspectorPage extends StatefulWidget {
   final MoonrakerClient? client;
@@ -1022,6 +1088,44 @@ class _GcodeInspectorPageState extends State<GcodeInspectorPage> {
       });
       return;
     }
+    // A sliced 3MF (.gcode.3mf): read the G-code of one of its plates.
+    if (name.toLowerCase().endsWith('.3mf')) {
+      Map<int, Uint8List> plates;
+      try {
+        plates = platesIn3mf(bytes);
+      } catch (e) {
+        plates = {};
+      }
+      if (!mounted) return;
+      if (plates.isEmpty) {
+        setState(() {
+          _busy = false;
+          _error =
+              'This 3MF has no sliced G-code in it. Slice it first and export the plate sliced file '
+              '(.gcode.3mf), or open the .gcode.';
+        });
+        return;
+      }
+      final keys = plates.keys.toList()..sort();
+      // A file handed in at open time arrives during initState: wait for the
+      // first frame before asking.
+      if (keys.length > 1) await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      final plate = keys.length == 1
+          ? keys.single
+          : await showDialog<int>(
+              context: context,
+              builder: (ctx) => SimpleDialog(
+                title: Text('${keys.length} plates in $name'),
+                children: [
+                  for (final k in keys)
+                    SimpleDialogOption(onPressed: () => Navigator.pop(ctx, k), child: Text('Plate $k')),
+                ],
+              ),
+            );
+      if (plate == null || !mounted) return;
+      return _load('${name.substring(0, name.length - 4)} · plate $plate', plates[plate]!);
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -1045,6 +1149,29 @@ class _GcodeInspectorPageState extends State<GcodeInspectorPage> {
     }
   }
 
+  /// The file's warnings checked against the connected printer: macros it
+  /// lacks are added, and the arc warning is dropped when it knows G2.
+  List<String> _warnings(GcodeStats s) {
+    final c = widget.client;
+    final knows = c != null && c.commands.isNotEmpty;
+    // Macros the file calls that this printer doesn't have: Klipper only
+    // answers "Unknown command" and carries on, so that step never happens.
+    // (EXCLUDE_OBJECT_* has its own hint below.)
+    final missing = knows
+        ? [
+            for (final m in s.macros.keys)
+              if (!c.has(m) && !m.startsWith('EXCLUDE_OBJECT')) m,
+          ]
+        : const <String>[];
+    return [
+      if (missing.isNotEmpty)
+        'Calls ${missing.take(4).join(', ')}${missing.length > 4 ? '…' : ''}, which this printer doesn\'t have: '
+            'Klipper skips unknown commands, so ${missing.length == 1 ? 'that step' : 'those steps'} won\'t happen.',
+      for (final w in s.warnings)
+        if (!(knows && c.has('G2') && w.contains('[gcode_arcs]'))) w,
+    ];
+  }
+
   Future<void> _pickLocal() async {
     final picked = await FilePicker.pickFiles(type: FileType.custom, allowedExtensions: _gcodeExt);
     if (picked.isEmpty) return;
@@ -1054,13 +1181,22 @@ class _GcodeInspectorPageState extends State<GcodeInspectorPage> {
 
   /// Spoolman spools on the printer's bridge, when it has Spoolman.
   Future<void> _loadSpools() async {
+    // Without Spoolman, the spools kept on this device (Workshop → Filament).
+    List<(String, String, double?)> local() => [
+      for (final j in settings.jsonList('localSpools'))
+        ('${j['name']}', '${j['material']}', (j['grams'] as num?)?.toDouble()),
+    ];
     final c = widget.client;
-    if (c == null) return;
     try {
-      if (!await c.hasSpoolman()) return;
+      if (c == null || !await c.hasSpoolman()) {
+        if (mounted && local().isNotEmpty) setState(() => _spools = local());
+        return;
+      }
       final l = await c.spools();
       if (mounted) setState(() => _spools = [for (final x in l) (x.name, x.material, x.remaining)]);
-    } catch (_) {}
+    } catch (_) {
+      if (mounted && local().isNotEmpty) setState(() => _spools = local());
+    }
   }
 
   void _openLayers(int? layer) => Navigator.push(
@@ -1342,7 +1478,7 @@ class _GcodeInspectorPageState extends State<GcodeInspectorPage> {
                         label: const Text('Open a file (⌘O)'),
                       ),
                       if (widget.client != null)
-                        FilledButton.tonalIcon(
+                        OutlinedButton.icon(
                           onPressed: _busy ? null : _pickPrinter,
                           icon: const Icon(Icons.print_rounded, size: 18),
                           label: const Text('From the printer'),
@@ -1380,24 +1516,32 @@ class _GcodeInspectorPageState extends State<GcodeInspectorPage> {
                     if (widget.client case final c?)
                       if (printerMismatch(s.printerModel, snapmaker: c.isSnapmaker) case final w?)
                         Hint(w, color: C.danger),
-                    for (final w in s.warnings)
+                    for (final w in _warnings(s))
                       if (warningSearchFor(w) case final q when q.isNotEmpty)
-                        Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                          Hint(w),
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: TextButton.icon(
-                              icon: const Icon(Icons.healing_outlined, size: 16),
-                              label: const Text('How to fix it'),
-                              onPressed: () => Navigator.push(
-                                context,
-                                MaterialPageRoute(builder: (_) => TroubleshootPage(initialQuery: q)),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Hint(w),
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: TextButton.icon(
+                                icon: const Icon(Icons.healing_outlined, size: 16),
+                                label: const Text('How to fix it'),
+                                onPressed: () =>
+                                    HelpPage.open(context, tab: HelpTab.problems, query: q, client: widget.client),
                               ),
                             ),
-                          ),
-                        ])
+                          ],
+                        )
                       else
                         Hint(w),
+                    // The file can skip objects, but only if the printer has [exclude_object].
+                    if (widget.client case final c?
+                        when s.objects.isNotEmpty && c.commands.isNotEmpty && !c.has('EXCLUDE_OBJECT'))
+                      Hint(
+                        'This file has ${s.objects.length} objects you could skip mid-print, but this printer has no '
+                        'EXCLUDE_OBJECT: add [exclude_object] to printer.cfg to use it.',
+                      ),
                     if (_spools case final sp? when sp.isNotEmpty)
                       Panel(
                         title: 'Your spools',
@@ -1407,7 +1551,7 @@ class _GcodeInspectorPageState extends State<GcodeInspectorPage> {
                             final rows = spoolCheck(s, sp);
                             if (rows.isEmpty) {
                               return Text(
-                                'No spool of ${s.filamentType ?? 'this material'} in Spoolman.',
+                                'No spool of ${s.filamentType ?? 'this material'} in your inventory.',
                                 style: T.small.copyWith(color: C.muted),
                               );
                             }
@@ -1437,7 +1581,7 @@ class _GcodeInspectorPageState extends State<GcodeInspectorPage> {
                         ),
                       ),
                     if (_spools?.isNotEmpty ?? false) const SizedBox(height: 12),
-                    if (s.warnings.isEmpty) Hint('Nothing unusual found.', color: C.accent),
+                    if (_warnings(s).isEmpty) Hint('Nothing unusual found.', color: C.accent),
                     StatGrid(
                       columns: 2,
                       children: [
@@ -1457,7 +1601,7 @@ class _GcodeInspectorPageState extends State<GcodeInspectorPage> {
                         StatTile(
                           label: 'Cost',
                           value:
-                              '${settings.text('currency', r'$')}${fileCost(s, pricePerKg: settings.number('filamentPrice', 20), watts: settings.number('printerWatts', 350), kwhPrice: settings.number('kwhPrice', 0.30)).toStringAsFixed(2)}',
+                              '${settings.text('currency', r'$')}${fileCost(s, pricePerKg: settings.pricePerKg(s.filamentType), watts: settings.number('printerWatts', 350), kwhPrice: settings.number('kwhPrice', 0.30)).toStringAsFixed(2)}',
                         ),
                         StatTile(label: 'Takes at least', value: fmtLong(s.minSeconds)),
                         StatTile(label: 'Filament', value: '${s.grams().toStringAsFixed(1)} g'),
@@ -1637,7 +1781,8 @@ class _GcodeInspectorPageState extends State<GcodeInspectorPage> {
                                       children: [
                                         Expanded(
                                           // Commands in the reference open it, already searched.
-                                          child: (title == 'Macros and commands' || title == 'G and M codes') &&
+                                          child:
+                                              (title == 'Macros and commands' || title == 'G and M codes') &&
                                                   searchGcode(k).any((g) => g.code.toUpperCase() == k.toUpperCase())
                                               ? InkWell(
                                                   onTap: () => Navigator.push(

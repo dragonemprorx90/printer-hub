@@ -490,26 +490,27 @@ final List<Calc> calculators = [
       tags: ['level', 'tramming']),
 
   // --------------------------------------------------------------- Filament
-  Calc('weight_length', 'Filament weight to length', 'Filament', 'How many metres are in a spool.', [
-    const CalcInput('g', 'Weight', 1000, unit: 'g', min: 0, max: 100000),
+  // One filament weight/length converter (was also "Filament length to weight").
+  Calc('weight_length', 'Filament weight and length', 'Filament', 'Metres in some grams, or grams in some metres.', [
+    const CalcInput('n', 'Amount', 1000, min: 0, max: 100000),
+    const CalcInput('u', 'From', 0, choices: ['grams', 'metres']),
     _matInput(),
     _diaInput,
   ], (v) {
     final m = _mat(v);
-    final metres = v['g']! / (m.density * filamentArea(_dia(v)) / 1000) / 1000;
+    final gPerM = m.density * filamentArea(_dia(v)); // mm² × 1 m = that many cm³
+    final fromG = v['u']!.round() == 0;
+    final g = fromG ? v['n']! : v['n']! * gPerM;
+    final metres = fromG ? v['n']! / gPerM : v['n']!;
     return [
-      CalcResult('Length', '${fx(metres, 1)} m', main: true),
-      CalcResult('Volume', '${fx(v['g']! / m.density, 1)} cm³'),
+      if (fromG)
+        CalcResult('Length', '${fx(metres, 1)} m', main: true)
+      else
+        CalcResult('Weight', '${fx(g, 1)} g', main: true),
+      CalcResult('Volume', '${fx(g / m.density, 1)} cm³'),
+      CalcResult('Per metre', '${fx(gPerM, 2)} g'),
     ];
-  }, how: 'length = weight ÷ (density × cross-section).', tags: ['metres', 'spool']),
-  Calc('length_weight', 'Filament length to weight', 'Filament', 'Grams in a length of filament.', [
-    const CalcInput('m', 'Length', 10, unit: 'm', min: 0, max: 100000),
-    _matInput(),
-    _diaInput,
-  ], (v) {
-    final g = v['m']! * 1000 * filamentArea(_dia(v)) / 1000 * _mat(v).density;
-    return [CalcResult('Weight', '${fx(g, 1)} g', main: true)];
-  }, how: 'weight = length × cross-section × density.', tags: ['grams']),
+  }, how: 'weight = length × cross-section × density.', tags: ['metres', 'spool', 'grams']),
   Calc('spool_left', 'Weigh a spool', 'Filament', 'What is left on a spool you put on the scale.', [
     const CalcInput('gross', 'On the scale', 1180, unit: 'g', min: 0, max: 20000),
     const CalcInput('empty', 'Empty spool', 250, unit: 'g', min: 0, max: 5000,
@@ -524,21 +525,26 @@ final List<Calc> calculators = [
       if (g < 100) const CalcResult.warn('Under 100 g: enough for small prints only.'),
     ];
   }, how: 'left = scale − empty spool; length from the material density.', tags: ['spool', 'remaining']),
-  Calc('enough', 'Enough filament?', 'Filament', 'Will this spool finish the print?', const [
+  // One spool check (was also "Spool after this print").
+  Calc('enough', 'Enough filament?', 'Filament', 'Will this spool finish the print, and what is left after?', const [
     CalcInput('left', 'On the spool', 180, unit: 'g', min: 0, max: 20000),
     CalcInput('need', 'The print needs', 150, unit: 'g', min: 0, max: 20000),
     CalcInput('margin', 'Safety margin', 10, unit: '%', min: 0, max: 100),
+    CalcInput('next', 'A typical print of yours', 60, unit: 'g', min: 0.1, max: 20000),
   ], (v) {
     final need2 = v['need']! * (1 + v['margin']! / 100);
     final ok = v['left']! >= need2;
+    final after = v['left']! - v['need']!;
     return [
       CalcResult('Answer', ok ? 'Yes' : 'No: swap spools', main: true),
-      CalcResult('Spare after the print', '${fx(v['left']! - v['need']!, 0)} g'),
+      CalcResult('Left after the print', '${fx(after, 0)} g'),
+      if (after > 0) CalcResult('Typical prints after that', '${(after / v['next']!).floor()}'),
       CalcResult('Needed with margin', '${fx(need2, 0)} g'),
       if (!ok && v['left']! >= v['need']!)
         const CalcResult.warn('Only just: the purge, skirt and estimate error can eat the rest.'),
     ];
-  }, how: 'Compare what is left with the slicer\'s weight plus a margin.', tags: ['run out']),
+  }, how: 'Compare what is left with the slicer\'s weight plus a margin; then how many typical prints still fit.',
+      tags: ['run out', 'remaining']),
   Calc('diameter', 'Filament diameter check', 'Filament', 'Average three caliper readings and fix flow.', const [
     CalcInput('a', 'Reading 1', 1.74, unit: 'mm', min: 1, max: 4),
     CalcInput('b', 'Reading 2', 1.76, unit: 'mm', min: 1, max: 4),
@@ -1062,26 +1068,24 @@ final List<Calc> calculators = [
       CalcResult('Spare parts', '${plates * v['per']!.round() - v['need']!.round()}'),
     ];
   }, how: 'plates = ⌈parts ÷ per plate⌉, shared between printers, plus plate changes.', tags: ['production']),
-  Calc('margin', 'Profit margin', 'Cost and time', 'Margin and markup from cost and price.', const [
+  // One margin calculator (was also "Price for a margin").
+  Calc('margin', 'Profit margin', 'Cost and time', 'Margin from a price, or the price for a margin.', const [
     CalcInput('cost', 'Cost', 6, min: 0, max: 1000000),
-    CalcInput('price', 'Price', 15, min: 0.01, max: 1000000),
-  ], (v) => [
-        CalcResult('Profit', fx(v['price']! - v['cost']!, 2), main: true),
-        CalcResult('Margin', _pct((v['price']! - v['cost']!) / v['price']! * 100)),
-        if (v['cost']! > 0) CalcResult('Markup', _pct((v['price']! - v['cost']!) / v['cost']! * 100)),
-        if (v['price']! < v['cost']!) const CalcResult.warn('Selling below cost.'),
-      ], how: 'margin = profit ÷ price; markup = profit ÷ cost.', tags: ['sell', 'price']),
-  Calc('price_for_margin', 'Price for a margin', 'Cost and time', 'What to charge for the margin you want.', const [
-    CalcInput('cost', 'Cost', 6, min: 0, max: 1000000),
-    CalcInput('margin', 'Margin wanted', 40, unit: '%', min: 0, max: 99),
+    CalcInput('n', 'Value', 15, min: 0.01, max: 1000000),
+    CalcInput('u', 'The value is', 0, choices: ['the price you charge', 'the margin you want (%)']),
   ], (v) {
-    final p = v['cost']! / (1 - v['margin']! / 100);
+    final cost = v['cost']!;
+    final wantMargin = v['u']!.round() == 1;
+    need(!wantMargin || v['n']! < 100, 'A margin has to be under 100%.');
+    final price = wantMargin ? cost / (1 - v['n']! / 100) : v['n']!;
     return [
-      CalcResult('Price', fx(p, 2), main: true),
-      CalcResult('Profit', fx(p - v['cost']!, 2)),
-      CalcResult('Same as a markup of', _pct((p - v['cost']!) / math.max(1e-9, v['cost']!) * 100)),
+      if (wantMargin) CalcResult('Price', fx(price, 2), main: true),
+      CalcResult('Profit', fx(price - cost, 2), main: !wantMargin),
+      if (!wantMargin) CalcResult('Margin', _pct((price - cost) / price * 100)),
+      if (cost > 0) CalcResult('Markup', _pct((price - cost) / cost * 100)),
+      if (price < cost) const CalcResult.warn('Selling below cost.'),
     ];
-  }, how: 'price = cost ÷ (1 − margin).', tags: ['sell']),
+  }, how: 'margin = profit ÷ price; markup = profit ÷ cost; price = cost ÷ (1 − margin).', tags: ['sell', 'price']),
   Calc('machine_rate', 'Machine cost per hour', 'Cost and time', 'What each print hour costs in wear.', const [
     CalcInput('price', 'Printer price', 1200, min: 0, max: 1000000),
     CalcInput('life', 'Expected life', 5000, unit: 'h', min: 1, max: 1000000),
@@ -1212,15 +1216,21 @@ final List<Calc> calculators = [
   }, how: 'minutes = Wh × efficiency ÷ load × 60.', tags: ['power cut', 'battery']),
 
   // ------------------------------------------------------- Klipper config
-  Calc('rd_from_steps', 'rotation_distance from steps/mm', 'Klipper config', 'Move a Marlin steps/mm to Klipper.',
-      const [
-    CalcInput('spm', 'Steps per mm', 80, min: 0.01, max: 100000),
+  // One Marlin/Klipper converter (was also "Steps per mm from rotation_distance").
+  Calc('rd_from_steps', 'rotation_distance and steps/mm', 'Klipper config',
+      'Marlin steps/mm to Klipper rotation_distance, or back.', const [
+    CalcInput('n', 'Value', 80, min: 0.01, max: 100000),
+    CalcInput('u', 'From', 0, choices: ['steps/mm (Marlin)', 'rotation_distance (Klipper)']),
     CalcInput('full', 'Full steps per turn', 200, min: 1, max: 1000, integer: true),
     CalcInput('micro', 'Microsteps', 16, min: 1, max: 256, integer: true),
   ], (v) {
-    final rd = v['full']! * v['micro']! / v['spm']!;
-    return [CalcResult('rotation_distance', fx(rd, 4), main: true, copy: 'rotation_distance: ${fx(rd, 4)}')];
-  }, how: 'rotation_distance = full steps × microsteps ÷ steps per mm.', tags: ['marlin', 'migrate']),
+    // The same formula both ways: one = full steps × microsteps ÷ the other.
+    final other = v['full']! * v['micro']! / v['n']!;
+    return v['u']!.round() == 0
+        ? [CalcResult('rotation_distance', fx(other, 4), main: true, copy: 'rotation_distance: ${fx(other, 4)}')]
+        : [CalcResult('Steps per mm', fx(other, 3), main: true)];
+  }, how: 'rotation_distance = full steps × microsteps ÷ steps per mm (and the other way round).',
+      tags: ['marlin', 'migrate']),
   Calc('rd_belt', 'rotation_distance for a belt', 'Klipper config', 'Belt-driven X/Y axes.', const [
     CalcInput('pitch', 'Belt pitch', 2, unit: 'mm', min: 0.5, max: 20, help: 'GT2: 2 mm'),
     CalcInput('teeth', 'Pulley teeth', 20, min: 5, max: 200, integer: true),
@@ -1328,14 +1338,6 @@ final List<Calc> calculators = [
   }, how: 'Split the total in the ratio A : B (by weight if the label gives weight).', tags: ['epoxy', 'post-processing']),
 
   // -------------------------------------------------------------------- Units
-  Calc('in_mm', 'Inches and millimetres', 'Units', 'Convert lengths both ways.', const [
-    CalcInput('n', 'Value', 1, min: -1e6, max: 1e6),
-  ], (v) => [
-        CalcResult('Inches → mm', '${fx(v['n']! * 25.4, 3)} mm', main: true),
-        CalcResult('mm → inches', '${fx(v['n']! / 25.4, 4)} in'),
-        CalcResult('As a fraction', '${inchFraction(v['n']! / 25.4)}" (mm → in)'),
-        CalcResult('Thou', '${fx(v['n']! / 0.0254, 1)} thou (mm → thou)'),
-      ], how: '1 in = 25.4 mm.', tags: ['imperial']),
   Calc('fraction', 'Inch fractions', 'Units', 'Decimal inches to the nearest 1/64".', const [
     CalcInput('n', 'Inches', 0.3125, min: -1e5, max: 1e5),
   ], (v) => [
@@ -1348,17 +1350,21 @@ final List<Calc> calculators = [
         CalcResult('°C → °F', '${fx(v['n']! * 9 / 5 + 32, 1)} °F', main: true),
         CalcResult('°F → °C', '${fx((v['n']! - 32) * 5 / 9, 1)} °C'),
       ], how: '°F = °C × 9/5 + 32.', tags: ['fahrenheit']),
-  Calc('feedrate', 'Speed and feedrate', 'Units', 'mm/s and the F value in G-code.', const [
-    CalcInput('n', 'Speed', 150, unit: 'mm/s', min: 0, max: 100000),
-  ], (v) => [
-        CalcResult('F value', 'F${fx(v['n']! * 60, 0)}', main: true),
-        CalcResult('mm/min', fx(v['n']! * 60, 0)),
-        CalcResult('Inches/min', fx(v['n']! * 60 / 25.4, 1)),
-      ], how: 'G-code feedrates are mm per minute: F = mm/s × 60.', tags: ['f', 'mm/min']),
-  Calc('f_to_speed', 'Feedrate to speed', 'Units', 'An F value from G-code back to mm/s.', const [
-    CalcInput('f', 'F value', 9000, min: 0, max: 1e7),
-  ], (v) => [CalcResult('Speed', '${fx(v['f']! / 60, 1)} mm/s', main: true)],
-      how: 'mm/s = F ÷ 60.', tags: ['f']),
+  // One speed converter (was also "Feedrate to speed").
+  Calc('feedrate', 'Speed and feedrate', 'Units', 'mm/s and the F value in G-code, either way.', const [
+    CalcInput('n', 'Value', 150, min: 0, max: 1e7),
+    CalcInput('u', 'From', 0, choices: ['mm/s', 'F value (mm/min)']),
+  ], (v) {
+    final mms = v['u']!.round() == 1 ? v['n']! / 60 : v['n']!;
+    return [
+      if (v['u']!.round() == 1)
+        CalcResult('Speed', '${fx(mms, 1)} mm/s', main: true)
+      else
+        CalcResult('F value', 'F${fx(mms * 60, 0)}', main: true),
+      CalcResult('mm/min', fx(mms * 60, 0)),
+      CalcResult('Inches/min', fx(mms * 60 / 25.4, 1)),
+    ];
+  }, how: 'G-code feedrates are mm per minute: F = mm/s × 60, mm/s = F ÷ 60.', tags: ['f', 'mm/min']),
   Calc('weight_units', 'Weight', 'Units', 'Grams, ounces and pounds.', const [
     CalcInput('g', 'Grams', 1000, min: 0, max: 1e7),
   ], (v) => [
@@ -2120,14 +2126,26 @@ final List<Calc> calculators = [
       CalcResult('Rough current limit', '${fmtNum(_awgAmps[i])} A'),
     ];
   }, how: 'Standard AWG table for solid copper.', tags: ['cable']),
-  Calc('length_units', 'Length', 'Units', 'mm, cm, m, inches, feet.', const [
-    CalcInput('mm', 'Millimetres', 1000, min: 0, max: 1e9),
-  ], (v) => [
-        CalcResult('Centimetres', fx(v['mm']! / 10, 2)),
-        CalcResult('Metres', fx(v['mm']! / 1000, 4)),
-        CalcResult('Inches', fx(v['mm']! / 25.4, 3), main: true),
-        CalcResult('Feet', fx(v['mm']! / 304.8, 3)),
-      ], how: '1 in = 25.4 mm, 1 ft = 304.8 mm.', tags: ['imperial']),
+  // One length converter (was also "Inches and millimetres").
+  Calc('length_units', 'Length', 'Units', 'mm, cm, m, inches, feet and thou, either way.', const [
+    CalcInput('n', 'Value', 1000, min: -1e9, max: 1e9),
+    CalcInput('u', 'From', 0, choices: ['mm', 'cm', 'm', 'inches', 'feet', 'thou']),
+  ], (v) {
+    const toMm = [1.0, 10.0, 1000.0, 25.4, 304.8, 0.0254];
+    final from = v['u']!.round().clamp(0, 5);
+    final mm = v['n']! * toMm[from];
+    return [
+      CalcResult(from == 3 ? 'Millimetres' : 'Inches', from == 3 ? '${fx(mm, 3)} mm' : '${fx(mm / 25.4, 4)} in',
+          main: true),
+      if (from != 0 && from != 3) CalcResult('Millimetres', '${fx(mm, 3)} mm'),
+      if (from == 3) CalcResult('As a fraction', '${inchFraction(mm / 25.4)}"'),
+      if (from != 3) CalcResult('As a fraction', '${inchFraction(mm / 25.4)}"'),
+      if (from != 1) CalcResult('Centimetres', fx(mm / 10, 2)),
+      if (from != 2) CalcResult('Metres', fx(mm / 1000, 4)),
+      if (from != 4) CalcResult('Feet', fx(mm / 304.8, 3)),
+      if (from != 5) CalcResult('Thou', fx(mm / 0.0254, 1)),
+    ];
+  }, how: '1 in = 25.4 mm, 1 ft = 304.8 mm, 1 thou = 0.0254 mm.', tags: ['imperial', 'inches', 'mm']),
   Calc('area_units', 'Area', 'Units', 'mm², cm² and square inches.', const [
     CalcInput('mm2', 'Square millimetres', 10000, min: 0, max: 1e12),
   ], (v) => [
@@ -2150,14 +2168,6 @@ final List<Calc> calculators = [
     ];
   }, how: 'Same as the extruder: new = old × actual ÷ requested. Measure with a dial gauge or a long ruler.',
       tags: ['steps', 'belt']),
-  Calc('steps_from_rd', 'Steps per mm from rotation_distance', 'Klipper config', 'Klipper\'s rotation_distance as Marlin steps/mm.',
-      const [
-    CalcInput('rd', 'rotation_distance', 40, unit: 'mm', min: 0.01, max: 200),
-    CalcInput('full', 'Full steps per turn', 200, min: 1, max: 1000, integer: true),
-    CalcInput('micro', 'Microsteps', 16, min: 1, max: 256, integer: true),
-  ], (v) => [
-        CalcResult('Steps per mm', fx(v['full']! * v['micro']! / v['rd']!, 3), main: true),
-      ], how: 'steps/mm = full steps × microsteps ÷ rotation_distance.', tags: ['marlin']),
   Calc('flow_weight', 'Flow from weighing a print', 'Calibration', 'Correct flow by weighing a solid test print.', const [
     CalcInput('exp', 'Slicer says it weighs', 10, unit: 'g', min: 0.1, max: 10000),
     CalcInput('got', 'Scale says', 10.4, unit: 'g', min: 0.1, max: 10000),
@@ -2839,18 +2849,6 @@ final List<Calc> calculators = [
         CalcResult('Hours', fx(v['h']! + v['m']! / 60, 3), main: true, copy: fx(v['h']! + v['m']! / 60, 3)),
         CalcResult('Minutes', fx(v['h']! * 60 + v['m']!, 0)),
       ], how: 'hours + minutes ÷ 60.', tags: ['time']),
-  Calc('spool_after', 'Spool after this print', 'Filament', 'What is left once a print is done.', const [
-    CalcInput('left', 'On the spool now', 640, unit: 'g', min: 0, max: 20000),
-    CalcInput('print', 'This print', 180, unit: 'g', min: 0, max: 20000),
-    CalcInput('next', 'A typical print of yours', 60, unit: 'g', min: 0.1, max: 20000),
-  ], (v) {
-    final after = v['left']! - v['print']!;
-    need(after >= 0, 'Not enough on the spool for this print.');
-    return [
-      CalcResult('Left after', '${fx(after, 0)} g', main: true),
-      CalcResult('Typical prints after that', '${(after / v['next']!).floor()}'),
-    ];
-  }, how: 'left − this print; then how many typical prints still fit.', tags: ['remaining']),
   Calc('prints_per_spool', 'Prints per spool', 'Filament', 'How many copies one spool makes.', const [
     CalcInput('spool', 'Spool', 1000, unit: 'g', min: 1, max: 20000),
     CalcInput('part', 'Per print', 35, unit: 'g', min: 0.1, max: 20000),
@@ -2941,12 +2939,40 @@ final List<Calc> calculators = [
 ];
 
 /// A calculator by id, or null.
-Calc? calcById(String id) => calculators.where((c) => c.id == id).firstOrNull;
+/// Ids of calculators merged into another, so favourites, recents, kept
+/// answers and links still open the one that does the job now.
+const _mergedCalcs = {
+  'in_mm': 'length_units',
+  'f_to_speed': 'feedrate',
+  'length_weight': 'weight_length',
+  'steps_from_rd': 'rd_from_steps',
+  'spool_after': 'enough',
+  'price_for_margin': 'margin',
+};
+
+Calc? calcById(String id) {
+  final want = _mergedCalcs[id] ?? id;
+  return calculators.where((c) => c.id == want).firstOrNull;
+}
 
 /// Calculators for a search text, best matches first: title hits before
 /// summary or tag hits.
+/// Common searches that missed or found the wrong calculator, mapped to
+/// words the right ones use.
+// ponytail: grown from a probe of common searches.
+const _calcSynonyms = {
+  'pa': 'pressure advance',
+  'nozzle size': 'nozzle',
+  'heat insert': 'heat-set',
+  'heat inserts': 'heat-set',
+  'meters': 'weight and length',
+  'metres': 'weight and length',
+  'meters of filament': 'weight and length',
+};
+
 List<Calc> searchCalcs(String q, {String? category}) {
-  final t = q.trim().toLowerCase();
+  final raw = q.trim().toLowerCase();
+  final t = _calcSynonyms[raw] ?? raw;
   final hits = [
     for (final c in calculators)
       if ((category == null || c.category == category) && c.matches(t)) c,

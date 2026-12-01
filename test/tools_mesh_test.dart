@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:printer_hub/mesh.dart';
 import 'package:printer_hub/tools_materials.dart';
@@ -80,6 +81,8 @@ void main() {
     expect(find.text('Overhangs past 45°'), findsOneWidget);
     expect(find.text('Rough print time'), findsOneWidget);
     expect(find.text('Solid PLA'), findsOneWidget);
+    await t.ensureVisible(find.widgetWithText(ChoiceChip, 'PETG'));
+    await t.pump();
     await t.tap(find.widgetWithText(ChoiceChip, 'PETG'));
     await t.pump();
     expect(find.text('Solid PETG'), findsOneWidget);
@@ -132,5 +135,38 @@ void main() {
     await t.pumpAndSettle();
     expect(turnedOn, 1);
     expect(find.text('Model check'), findsNothing);
+  });
+
+  testWidgets('letter keys toggle the 3D view options', (t) async {
+    final view = GlobalKey<MeshViewState>();
+    var toggled = 0;
+    await t.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: SizedBox(
+          width: 600,
+          height: 400,
+          child: MeshView(
+            key: view,
+            mesh: cube(20).v,
+            bed: const [200, 200, 200],
+            color: Colors.blue,
+            onToggled: () => toggled++,
+          ),
+        ),
+      ),
+    ));
+    await t.tap(find.byType(MeshView));
+    await t.pump();
+    for (final k in [LogicalKeyboardKey.keyM, LogicalKeyboardKey.keyW, LogicalKeyboardKey.keyO, LogicalKeyboardKey.keyH, LogicalKeyboardKey.keyB]) {
+      await t.sendKeyEvent(k);
+    }
+    await t.pump();
+    final s = view.currentState!;
+    expect([s.measuring, s.wireframe, s.overhangs, s.byHeight, s.box], everyElement(isTrue));
+    expect(toggled, 5);
+    await t.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyW); // ⌘W is not a toggle
+    await t.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    expect(s.wireframe, isTrue);
   });
 }

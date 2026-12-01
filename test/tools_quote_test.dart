@@ -84,7 +84,7 @@ void main() {
     await t.pumpWidget(MaterialApp(
         home: WorkshopPage(client: _WithHistory(), printer: const Printer(name: 'K2 Plus', host: 'fake.local'))));
     await t.pumpAndSettle();
-    final csv = find.byTooltip('Save all prints as CSV (for a spreadsheet)');
+    final csv = find.text('Save all prints as CSV'); // in the Export panel with the other exports
     await t.scrollUntilVisible(csv, 300,
         scrollable: find.byWidgetPredicate((w) => w is Scrollable && w.axisDirection == AxisDirection.down).first);
     expect(csv, findsOneWidget);

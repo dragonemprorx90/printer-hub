@@ -17,6 +17,7 @@ import 'settings.dart';
 import 'slice_where.dart';
 import 'slicer.dart';
 import 'gcode.dart';
+import 'tools_slice_tools.dart' show ToolSection;
 import 'ui.dart';
 import 'update.dart';
 
@@ -1015,8 +1016,8 @@ class _ModelDetailPageState extends State<_ModelDetailPage> {
   }
 
   Widget _label(String s) => Padding(
-        padding: const EdgeInsets.only(top: 12, bottom: 4),
-        child: Text(s, style: T.label.copyWith(color: C.muted, letterSpacing: 1.1)),
+        padding: const EdgeInsets.only(top: 12),
+        child: ToolSection(s),
       );
 
   Widget _fileRow(ModelFile f, {required bool ready}) => ListTile(
@@ -1028,20 +1029,20 @@ class _ModelDetailPageState extends State<_ModelDetailPage> {
             style: T.small.copyWith(color: C.muted)),
         trailing: _busy == f.name
             ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2))
+            // One action on the row; the rest in its ⋯ menu.
             : Row(mainAxisSize: MainAxisSize.min, children: [
-                if (f.ext == 'stl')
-                  IconButton(
-                    tooltip: 'Check the model (size, weight, holes)',
-                    onPressed: _busy == null ? () => _keep(f, check: true) : null,
-                    icon: const Icon(Icons.fact_check_outlined),
-                  ),
-                IconButton(
-                  tooltip: 'Save to this device',
-                  onPressed: _busy == null ? () => _keep(f) : null,
-                  icon: const Icon(Icons.download_rounded),
-                ),
-                FilledButton.tonal(
+                OutlinedButton(
                     onPressed: _busy == null ? () => _use(f, ready: ready) : null, child: Text(ready ? 'Send' : 'Slice')),
+                PopupMenuButton<String>(
+                  tooltip: 'More for ${f.name}',
+                  enabled: _busy == null,
+                  onSelected: (v) => _keep(f, check: v == 'check'),
+                  itemBuilder: (_) => [
+                    if (f.ext == 'stl')
+                      const PopupMenuItem(value: 'check', child: Text('Check the model (size, weight, holes)')),
+                    const PopupMenuItem(value: 'save', child: Text('Save to this device')),
+                  ],
+                ),
               ]),
       );
 
@@ -1116,10 +1117,10 @@ class _ModelDetailPageState extends State<_ModelDetailPage> {
                 Text(plainText(d.summary), maxLines: 6, overflow: TextOverflow.ellipsis),
               ],
               if (ready.isNotEmpty) ...[
-                _label('READY TO PRINT ON THIS PRINTER'),
+                _label('Ready to print on this printer'),
                 for (final f in ready) _fileRow(f, ready: true),
               ],
-              _label(ready.isEmpty ? 'NOT SLICED FOR THIS PRINTER: SLICE A MODEL' : 'OR SLICE A MODEL'),
+              _label(ready.isEmpty ? 'Not sliced for this printer: slice a model' : 'Or slice a model'),
               if (models.isEmpty) const Hint('This model has no STL, 3MF, STEP or OBJ file to slice.'),
               for (final f in models) _fileRow(f, ready: false),
             ]);

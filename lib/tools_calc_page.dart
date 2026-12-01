@@ -5,9 +5,12 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'insights.dart' show fits;
+import 'moonraker.dart' show Printer, clientFor;
 import 'settings.dart';
 import 'slicer.dart' show sliceGroups, sliceOptionError, SliceOption;
 import 'tools_calc.dart';
+import 'tools_slice_tools.dart' show ChipRow, ToolSection;
 import 'ui.dart';
 
 const categoryIcons = <String, IconData>{
@@ -258,7 +261,7 @@ class _CalculatorsViewState extends State<CalculatorsView> {
         ),
         const SizedBox(height: 16),
         if (browsing && favs.isNotEmpty) ...[
-          Text('FAVOURITES', style: T.label.copyWith(color: C.muted)),
+          const ToolSection('Favourites', icon: Icons.star_outline_rounded),
           const SizedBox(height: 8),
           _grid(favs),
           const SizedBox(height: 16),
@@ -267,7 +270,7 @@ class _CalculatorsViewState extends State<CalculatorsView> {
           Row(
             children: [
               Expanded(
-                child: Text('KEPT ANSWERS', style: T.label.copyWith(color: C.muted)),
+                child: const ToolSection('Kept answers', icon: Icons.bookmark_outline_rounded),
               ),
               IconButton(
                 tooltip: 'Copy all kept answers',
@@ -310,7 +313,7 @@ class _CalculatorsViewState extends State<CalculatorsView> {
         ],
         if (browsing && recent.isNotEmpty) ...[
           Row(children: [
-            Expanded(child: Text('RECENT', style: T.label.copyWith(color: C.muted))),
+            const Expanded(child: ToolSection('Recent', icon: Icons.history_rounded)),
             TextButton(
               onPressed: () => setState(() => settings.setStrings('calc.recent', const [])),
               child: const Text('Clear'),
@@ -336,14 +339,7 @@ class _CalculatorsViewState extends State<CalculatorsView> {
           )
         else if (browsing)
           for (final cat in categories) ...[
-            Row(
-              children: [
-                Icon(categoryIcons[cat], size: 16, color: C.muted),
-                const SizedBox(width: 8),
-                Text(cat.toUpperCase(), style: T.label.copyWith(color: C.muted)),
-              ],
-            ),
-            const SizedBox(height: 8),
+            ToolSection(cat, icon: categoryIcons[cat]),
             _grid([
               for (final c in hits)
                 if (c.category == cat) c,
@@ -353,7 +349,7 @@ class _CalculatorsViewState extends State<CalculatorsView> {
         else ...[
           Text(
             '${hits.length} ${hits.length == 1 ? 'calculator' : 'calculators'}',
-            style: T.label.copyWith(color: C.muted),
+            style: T.small.copyWith(color: C.muted),
           ),
           const SizedBox(height: 8),
           _grid(hits),
@@ -536,7 +532,7 @@ class _CalcPageState extends State<CalcPage> {
                     const SizedBox(height: 4),
                     Row(
                       children: [
-                        Expanded(child: SelectableText(main.value, style: T.hero)),
+                        Expanded(child: heroValue(main.value)),
                         Icon(Icons.copy_rounded, size: 18, color: C.muted),
                       ],
                     ),
@@ -589,7 +585,7 @@ class _CalcPageState extends State<CalcPage> {
               subtitle: Text('How ${main.label.toLowerCase()} moves when one input changes',
                   style: T.caption.copyWith(color: C.muted)),
               children: [
-                Wrap(spacing: 6, runSpacing: 6, children: [
+                ChipRow(spacing: 6, children: [
                   for (final i in ins)
                     ChoiceChip(
                       label: Text(i.label),
@@ -705,7 +701,7 @@ class _CalcPageState extends State<CalcPage> {
           Text(c.how, style: T.small),
           const SizedBox(height: 12),
           if (relatedCalcs(c) case final rel when rel.isNotEmpty) ...[
-            Text('SEE ALSO', style: T.label.copyWith(color: C.muted)),
+            const ToolSection('See also', icon: Icons.link_rounded),
             const SizedBox(height: 4),
             Wrap(spacing: 8, runSpacing: 8, children: [
               for (final r in rel)
@@ -781,3 +777,70 @@ class _CalcPageState extends State<CalcPage> {
     );
   }
 }
+
+/// "Will it fit my printers?": a part size against every saved printer's
+/// build volume (moved here from Workshop's old Calculators tab).
+class PrinterFitPanel extends StatefulWidget {
+  const PrinterFitPanel({super.key});
+  @override
+  State<PrinterFitPanel> createState() => _PrinterFitPanelState();
+}
+
+class _PrinterFitPanelState extends State<PrinterFitPanel> {
+  final _v = [200.0, 200.0, 100.0];
+
+  @override
+  Widget build(BuildContext context) {
+    final printers = [for (final s in settings.strings('printers')) Printer.fromJson(jsonDecode(s))];
+    return Panel(
+      title: 'Will it fit my printers?',
+      icon: Icons.aspect_ratio_rounded,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          for (final (i, l) in ['X', 'Y', 'Z'].indexed) ...[
+            if (i > 0) const SizedBox(width: 8),
+            Expanded(
+              child: TextFormField(
+                initialValue: _v[i].toStringAsFixed(0),
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: InputDecoration(labelText: l, suffixText: 'mm', isDense: true),
+                onChanged: (t) {
+                  final n = double.tryParse(t.replaceAll(',', '.'));
+                  if (n != null && n > 0) setState(() => _v[i] = n);
+                },
+              ),
+            ),
+          ],
+        ]),
+        const SizedBox(height: 8),
+        if (printers.isEmpty) Text('Add a printer to check against it.', style: T.small.copyWith(color: C.muted)),
+        for (final p in printers)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Row(children: [
+              Expanded(child: Text(p.name, overflow: TextOverflow.ellipsis)),
+              if (clientFor(p).status.buildVolume case final vol?) ...[
+                Text('${vol.map((x) => x.round()).join('×')}  ', style: T.caption.copyWith(color: C.muted)),
+                Text(fits(_v, vol) ? 'Fits' : 'Too big',
+                    style: TextStyle(fontWeight: FontWeight.w700, color: C.ink(fits(_v, vol) ? C.accent : C.danger))),
+              ] else
+                Text('size unknown (offline?)', style: T.small.copyWith(color: C.muted)),
+            ]),
+          ),
+      ]),
+    );
+  }
+}
+
+/// A big answer in the studio style: the number in [T.hero] with tabular
+/// figures, a trailing unit ("25.4 mm", "150 g") muted at 60% size.
+Widget heroValue(String value) {
+  final hero = T.hero.copyWith(fontFeatures: const [FontFeature.tabularFigures()]);
+  final m = RegExp(r'^([-+]?[\d.,:]+)\s+(\S.*)$').firstMatch(value);
+  if (m == null) return SelectableText(value, style: hero);
+  return SelectableText.rich(TextSpan(children: [
+    TextSpan(text: m[1], style: hero),
+    TextSpan(text: ' ${m[2]}', style: hero.copyWith(fontSize: (hero.fontSize ?? 28) * 0.6, color: C.muted)),
+  ]));
+}
+

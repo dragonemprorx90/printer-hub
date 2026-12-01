@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:printer_hub/insights.dart' show maintenanceTemplate;
 import 'package:printer_hub/moonraker.dart';
 import 'package:printer_hub/settings.dart';
 import 'package:printer_hub/tools_page.dart';
@@ -79,5 +80,27 @@ void main() {
     await t.tap(find.widgetWithText(FilledButton, 'Remove'));
     await t.pumpAndSettle();
     expect(settings.jsonList('maint.${printer.key}'), isEmpty);
+  });
+
+  testWidgets('the Maintenance menu adds the usual reminders for this printer', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    await settings.load();
+    const printer = Printer(name: 'K2 Plus', host: 'fake.local');
+    settings.setText('maint.${printer.key}.seeded', '1');
+    settings.setJsonList('maint.${printer.key}', [
+      {'name': 'My own task', 'hours': 10.0, 'since': 100.0},
+    ]);
+    t.view.physicalSize = const Size(900, 2400);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: ToolsTab(client: _Fake(), printer: printer))));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('More reminder actions'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Add the usual reminders for this printer'));
+    await t.pumpAndSettle();
+    final names = [for (final m in settings.jsonList('maint.${printer.key}')) m['name']];
+    expect(names.first, 'My own task');
+    expect(names.length, 1 + maintenanceTemplate(printer.name).length);
   });
 }

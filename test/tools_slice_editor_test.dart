@@ -247,6 +247,8 @@ void main() {
     await t.pump();
 
     // Exact size: type a height, the rest follows.
+    await t.ensureVisible(find.text('Exact size…'));
+    await t.pump();
     await t.tap(find.text('Exact size…'));
     await t.pumpAndSettle();
     await t.enterText(find.widgetWithText(TextField, 'Height'), '12 cm'); // other units work here too
@@ -255,11 +257,15 @@ void main() {
     expect(find.textContaining('40.0 × 40.0 × 120.0 mm'), findsOneWidget);
 
     // Fill the bed: as tall as the printer.
+    await t.ensureVisible(find.text('Fill the bed'));
+    await t.pump();
     await t.tap(find.text('Fill the bed'));
     await t.pump();
     expect(find.textContaining('× 350.0 mm'), findsOneWidget);
 
     // Quick profile and search.
+    await t.ensureVisible(find.widgetWithText(ChoiceChip, 'Draft'));
+    await t.pump();
     await t.tap(find.widgetWithText(ChoiceChip, 'Draft'));
     await t.pump();
     expect(t.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Draft')).selected, isTrue);
@@ -460,5 +466,88 @@ void main() {
       await t.pump();
     }
     expect(find.text('Layer height 0.12 mm, Supports Tree'), findsOneWidget);
+  });
+
+  test('settings search knows other slicers\' words', () {
+    expect(searchSliceOptions('perimeters'), contains('wall_loops'));
+    expect(searchSliceOptions('shells'), contains('wall_loops'));
+    expect(searchSliceOptions('adhesion'), contains('brim_width'));
+    expect(searchSliceOptions('part cooling'), contains('fan_min_speed'));
+  });
+
+  testWidgets('slice editor fits a small phone with large text', (t) async {
+    SharedPreferences.setMockInitialValues({'slice.autoOrient': false});
+    await settings.load();
+    t.view.physicalSize = const Size(320, 568);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final api = SlicerApi(MockClient((req) async => switch (req.url.path) {
+          '/slicer/presets' => http.Response(
+              jsonEncode({
+                'printers': [
+                  {'id': 'k2plus', 'name': 'K2', 'tools': 1, 'process': 'p', 'bed': [350, 350, 350],
+                   'processes': ['p'], 'filaments': ['Generic PLA']},
+                ]
+              }),
+              200),
+          _ => http.Response('{}', 200),
+        }));
+    final errs = <FlutterErrorDetails>[];
+    final old = FlutterError.onError;
+    FlutterError.onError = errs.add;
+    await t.pumpWidget(MaterialApp(
+      home: MediaQuery(
+        data: const MediaQueryData(size: Size(320, 568), textScaler: TextScaler.linear(1.3)),
+        child: SliceEditor(client: MoonrakerClient(host: '127.0.0.1', port: 1), name: 'a-long-model-name.stl', model: toStl(box(20, 20, 20)), api: api),
+      ),
+    ));
+    for (var i = 0; i < 40 && find.byType(MeshView).evaluate().isEmpty; i++) {
+      await t.runAsync(() => Future.delayed(const Duration(milliseconds: 50)));
+      await t.pump();
+    }
+    // Scroll through the whole editor so every panel lays out.
+    for (var i = 0; i < 15; i++) {
+      await t.drag(find.byType(Scrollable).first, const Offset(0, -300), warnIfMissed: false);
+      await t.pump();
+    }
+    FlutterError.onError = old;
+    expect([for (final d in errs) d.exceptionAsString().split('\n').first], isEmpty);
+  });
+
+  testWidgets('after slicing, says when the printer is busy with another print', (t) async {
+    SharedPreferences.setMockInitialValues({'slice.autoOrient': false});
+    await settings.load();
+    t.view.physicalSize = const Size(1400, 2200);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final api = SlicerApi(MockClient((req) async => switch (req.url.path) {
+          '/slicer/presets' => http.Response(
+              jsonEncode({
+                'printers': [
+                  {'id': 'k2plus', 'name': 'K2', 'tools': 1, 'process': 'p', 'bed': [350, 350, 350],
+                   'processes': ['p'], 'filaments': ['Generic PLA']},
+                ]
+              }),
+              200),
+          '/slicer/jobs' => http.Response('{"id":"j1"}', 200),
+          _ => http.Response('{"state":"done","files":["c.gcode"],"time":60,"weight":1}', 200),
+        }));
+    final busy = MoonrakerClient(host: '127.0.0.1', port: 1)
+      ..status.applyDelta({
+        'print_stats': {'state': 'printing'},
+      });
+    await t.pumpWidget(MaterialApp(
+      home: SliceEditor(client: busy, name: 'c.stl', model: toStl(box(20, 20, 20)), api: api),
+    ));
+    for (var i = 0; i < 40 && find.byType(MeshView).evaluate().isEmpty; i++) {
+      await t.runAsync(() => Future.delayed(const Duration(milliseconds: 50)));
+      await t.pump();
+    }
+    await t.tap(find.widgetWithText(FilledButton, 'Slice'));
+    for (var i = 0; i < 60 && find.text('Continue to print').evaluate().isEmpty; i++) {
+      await t.runAsync(() => Future.delayed(const Duration(milliseconds: 50)));
+      await t.pump();
+    }
+    expect(find.textContaining('busy with another print'), findsOneWidget);
   });
 }

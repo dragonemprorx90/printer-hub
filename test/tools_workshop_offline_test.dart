@@ -12,7 +12,7 @@ class _Offline extends MoonrakerClient {
 }
 
 void main() {
-  testWidgets('workshop: an unreachable printer still leaves Quote and Calculators working', (t) async {
+  testWidgets('workshop: an unreachable printer still leaves Quote working', (t) async {
     SharedPreferences.setMockInitialValues({});
     await settings.load();
     t.view.physicalSize = const Size(500, 1200);
@@ -22,10 +22,11 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('Printer not reachable'), findsOneWidget);
     expect(find.text('Retry'), findsOneWidget);
-    expect(find.text('Quote and Calculators still work.'), findsOneWidget);
-    await t.ensureVisible(find.text('Calculators'));
-    await t.tap(find.text('Calculators'));
+    expect(find.text('Quote still works.'), findsOneWidget);
+    expect(find.text('Calculators'), findsNothing); // calculators live in Tools → Reference and calculators
+    await t.ensureVisible(find.text('Quote'));
+    await t.tap(find.text('Quote'));
     await t.pumpAndSettle();
-    expect(find.text('Extruder rotation distance'), findsOneWidget);
+    expect(t.takeException(), isNull);
   });
 }

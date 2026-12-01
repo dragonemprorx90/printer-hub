@@ -7,7 +7,6 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'charts.dart';
-import 'console_page.dart';
 import 'insights.dart';
 import 'moonraker.dart';
 import 'settings.dart';
@@ -15,7 +14,6 @@ import 'tools_reference_page.dart';
 import 'u1_panels.dart';
 import 'update.dart';
 import 'ui.dart';
-import 'workshop_page.dart';
 
 class ToolsTab extends StatefulWidget {
   final MoonrakerClient client;
@@ -45,11 +43,7 @@ const _calibrations = [
   ('Belt tension', 'Checks the X and Y belt tension.', ['BELT_TENSION']),
   ('Z tilt', 'Levels the gantry to the bed.', ['Z_TILT_ADJUST']),
   ('Quad gantry level', 'Levels a four-motor gantry.', ['QUAD_GANTRY_LEVEL']),
-  (
-    'Bed mesh',
-    'Probes the bed surface (see Bed mesh).',
-    ['BED_MESH_CALIBRATE'],
-  ),
+  // Bed mesh calibration lives on the Bed mesh panel (one home).
 ];
 
 /// (title, description, command, icon)
@@ -84,18 +78,7 @@ const _filament = [
     'BOX_INFO_REFRESH',
     Icons.refresh_rounded,
   ),
-  (
-    'Load filament',
-    'Runs the printer\'s LOAD_FILAMENT macro.',
-    'LOAD_FILAMENT',
-    Icons.download_rounded,
-  ),
-  (
-    'Unload filament',
-    'Runs the printer\'s UNLOAD_FILAMENT macro.',
-    'UNLOAD_FILAMENT',
-    Icons.upload_rounded,
-  ),
+  // LOAD_FILAMENT / UNLOAD_FILAMENT live on Control (one home).
 ];
 
 /// An alert the bridge sent, read back from ntfy (it keeps them ~12 h).
@@ -127,12 +110,6 @@ Future<void> sendTestAlert(String topic) async {
   if (r.statusCode >= 300) throw 'ntfy refused it (HTTP ${r.statusCode})';
 }
 
-const _defaultMaintenance = [
-  ('Clean nozzle and hotend', 200.0),
-  ('Lubricate rods and lead screws', 300.0),
-  ('Check belt tension', 200.0),
-  ('Clean the build plate', 50.0),
-];
 
 class _ToolsTabState extends State<ToolsTab> {
   late final Future<List<PowerDevice>> _power = c.powerDevices();
@@ -156,7 +133,7 @@ class _ToolsTabState extends State<ToolsTab> {
       if (settings.jsonList(_maintKey).isEmpty && settings.text('$_maintKey.seeded').isEmpty) {
         settings.setText('$_maintKey.seeded', '1');
         settings.setJsonList(_maintKey, [
-          for (final (name, every) in _defaultMaintenance)
+          for (final (name, every) in maintenanceTemplate(widget.printer.name))
             {'name': name, 'hours': every, 'since': hours},
         ]);
       }
@@ -194,7 +171,7 @@ class _ToolsTabState extends State<ToolsTab> {
       initialData: c.status,
       builder: (context, snap) {
         final s = snap.data!;
-        final left = [_workshopPanel(), ReferencePanel(client: c), _meshPanel(s), _calibrationPanel()];
+        final left = [ReferencePanel(client: c), _meshPanel(s), _calibrationPanel()];
         final right = [
           _filamentPanel(),
           _maintenancePanel(),
@@ -204,7 +181,6 @@ class _ToolsTabState extends State<ToolsTab> {
           RulesPanel(client: c),
           HealthPanel(client: c),
           _remotePanel(),
-          _consolePanel(),
         ];
         const gap = SizedBox(height: 16, width: 16);
         List<Widget> spaced(List<Widget> w) => [
@@ -234,18 +210,6 @@ class _ToolsTabState extends State<ToolsTab> {
       },
     );
   }
-
-  Widget _workshopPanel() => Panel(
-        title: 'Workshop',
-        icon: Icons.handyman_outlined,
-        child: ListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Stats, records, maintenance log, spare parts, filament inventory and notes'),
-          trailing: const Icon(Icons.chevron_right_rounded),
-          onTap: () => Navigator.push(context,
-              MaterialPageRoute(builder: (_) => WorkshopPage(client: c, printer: widget.printer))),
-        ),
-      );
 
   Widget _meshPanel(PrinterStatus s) {
     final mesh = s.mesh;
@@ -349,8 +313,47 @@ class _ToolsTabState extends State<ToolsTab> {
     );
   }
 
-  void _workshop(int tab) => Navigator.push(
-      context, MaterialPageRoute(builder: (_) => WorkshopPage(client: c, printer: widget.printer, initialTab: tab)));
+  /// Adds the reminders this kind of printer usually needs that aren't
+  /// in the list yet, counted from [hours].
+  void _addUsualReminders(double hours) {
+    final have = settings.jsonList(_maintKey);
+    final names = {for (final m in have) '${m['name']}'};
+    final add = [
+      for (final (name, every) in maintenanceTemplate(widget.printer.name))
+        if (!names.contains(name)) {'name': name, 'hours': every, 'since': hours},
+    ];
+    settings.setJsonList(_maintKey, [...have, ...add]);
+    toast(context, add.isEmpty ? 'You already have them all' : 'Added ${add.length} reminders');
+    setState(() {});
+  }
+
+  /// Copies these reminders to the other printers (each counted from its
+  /// own print hours; offline printers are skipped). Read-only queries.
+  Future<void> _copyReminders() async {
+    final mine = settings.jsonList(_maintKey);
+    final others = [
+      for (final x in settings.strings('printers')) Printer.fromJson(jsonDecode(x)),
+    ].where((p) => p.key != widget.printer.key).toList();
+    var n = 0;
+    await run(context, () async {
+      for (final p in others) {
+        final double hours;
+        try {
+          hours = (await clientFor(p).historyTotals()).printTime / 3600;
+        } catch (_) {
+          continue; // offline: skip it
+        }
+        final have = settings.jsonList('maint.${p.key}');
+        final names = {for (final m in have) '${m['name']}'};
+        settings.setJsonList('maint.${p.key}', [
+          ...have,
+          for (final m in mine)
+            if (!names.contains('${m['name']}')) {'name': m['name'], 'hours': m['hours'], 'since': hours},
+        ]);
+        n++;
+      }
+    }, done: 'Copied to $n printers (offline ones are skipped)');
+  }
 
   Widget _calibrationPanel() {
     final items = [
@@ -365,7 +368,6 @@ class _ToolsTabState extends State<ToolsTab> {
     return Panel(
       title: 'Calibration',
       icon: Icons.tune_rounded,
-      trailing: TextButton(onPressed: () => _workshop(5), child: const Text('Calculators')),
       child: items.isEmpty
           ? Text(
               'No calibration commands found on this printer.',
@@ -384,7 +386,7 @@ class _ToolsTabState extends State<ToolsTab> {
                       [why, ?_lastRun(title)].join('\n'),
                       style: TextStyle(color: C.muted, fontSize: 12),
                     ),
-                    trailing: FilledButton.tonal(
+                    trailing: OutlinedButton(
                       onPressed: () => _runCommand(title, cmd, why),
                       child: const Text('Run'),
                     ),
@@ -465,7 +467,16 @@ class _ToolsTabState extends State<ToolsTab> {
       title: 'Maintenance',
       icon: Icons.build_circle_outlined,
       trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-        TextButton(onPressed: () => _workshop(1), child: const Text('Log')),
+        PopupMenuButton<String>(
+          tooltip: 'More reminder actions',
+          enabled: hours != null,
+          onSelected: (v) => v == 'usual' ? _addUsualReminders(hours!) : _copyReminders(),
+          itemBuilder: (_) => [
+            const PopupMenuItem(value: 'usual', child: Text('Add the usual reminders for this printer')),
+            if (settings.strings('printers').length > 1 && items.isNotEmpty)
+              const PopupMenuItem(value: 'copy', child: Text('Copy my reminders to the other printers')),
+          ],
+        ),
         IconButton(
         tooltip: 'Add reminder',
         icon: const Icon(Icons.add_rounded),
@@ -511,7 +522,7 @@ class _ToolsTabState extends State<ToolsTab> {
                     action: FilledButton.tonal(
                       onPressed: () {
                         settings.setJsonList(_maintKey, [
-                          for (final (name, every) in _defaultMaintenance)
+                          for (final (name, every) in maintenanceTemplate(widget.printer.name))
                             {'name': name, 'hours': every, 'since': hours},
                         ]);
                         setState(() {});
@@ -876,27 +887,6 @@ class _ToolsTabState extends State<ToolsTab> {
     );
   }
 
-  Widget _consolePanel() => Panel(
-    title: 'Console',
-    icon: Icons.terminal,
-    child: Row(
-      children: [
-        Expanded(
-          child: Text(
-            'Send G-code and read the printer\'s replies.',
-            style: TextStyle(color: C.muted, fontSize: 13),
-          ),
-        ),
-        FilledButton.tonal(
-          onPressed: () => Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => ConsolePage(client: c)),
-          ),
-          child: const Text('Open'),
-        ),
-      ],
-    ),
-  );
 }
 
 /// The home bridge's last 200 log lines.

@@ -2127,7 +2127,116 @@ Audit: analyze clean; the full suite passes, with a widget test (SET_PRESSURE_AD
 
 Audit: analyze clean; the full suite passes, with a unit test for the counting.
 
-**Round 2 total: 222 real features.**
+### Batch 64 (inspector, from Fluidd/Mainsail)
+
+223. Inspector: lists the objects the file defines for Klipper's exclude-object (the ones you can skip mid-print), or says to turn on "Label objects" in the slicer when there are none
+
+Audit: analyze clean; the full suite passes, with a unit test (quoted names, duplicates ignored, the no-objects hint).
+
+### Batch 65 (inspector warning)
+
+224. Inspector: warns when the first layer prints faster than 100 mm/s (a slower first layer sticks better), with "How to fix it" opening the troubleshooter's bed-adhesion problems
+
+Audit: analyze clean; the full suite (579 tests now that core-2000 is merged here) passes, with a test for fast and normal first layers and the link. Debug macOS build OK after batch 64.
+
+### Batch 66 (inspector warning)
+
+225. Inspector: warns when a printing nozzle temperature is more than 10 °C outside the file's own material's usual range (single-material files; standby heats under 170 °C are left out)
+
+Audit: analyze clean; the full suite passes, with a test for hot, in-range and multi-material files.
+
+### Batch 67 (inspector warning)
+
+226. Inspector: warns when the bed is more than 15 °C off the file's material's usual range: too hot points at elephant foot, too cool at first-layer sticking, each with "How to fix it"
+
+Audit: analyze clean; the full suite passes, with a test for cool, hot and normal beds and both links.
+
+### Batch 68 (troubleshooter search)
+
+227. Troubleshooter: everyday words that found nothing now find the right problem (spider web, skipping, pimples, sagging, cracking, squished, jammed, vibration, lines on walls…), found by probing 36 common searches
+
+Audit: analyze clean; the full suite passes, with a test of seven words against the expected top problem ("vibration" first went to Stringing through the "ringing" substring; it now maps to ghosting).
+
+### Batch 69 (calculator search)
+
+228. Calculators: common searches that missed or found the wrong calculator now find it ("pa" → pressure advance, "heat insert", "nozzle size", "meters" → filament weight to length), found by probing 47 common searches
+
+Audit: analyze clean; the full suite passes, with a test of the fixed searches.
+
+### Batch 70 (G-code reference and materials search)
+
+229. G-code reference: plain-words searches find the command ("exclude object", "firmware restart", "heat nozzle", "babystep", "disable steppers", "light"); spaces also match underscores, and exact codes still come first
+230. Materials: plain-words searches find materials ("heat resistant", "carbon fiber/fibre", "food safe", "transparent", "easy/beginner")
+
+Audit: analyze clean; the full suite passes, with a test of each fixed search. Both were found by probing 54 common searches.
+
+### Batch 71 (slice settings search)
+
+231. Slice editor settings search: other slicers' words find the setting (perimeters/shells → walls, adhesion/mouse ears → brim, part cooling → fan). When nothing matches it now says only the common settings are here and the rest come from the process preset
+
+Audit: analyze clean; 588 of 589 tests pass, with a test of the synonyms. The one failure is test/printer_twin_test.dart (core's area: the k2plus model's groups), not caused here. No synonyms were added for settings this editor doesn't have (z hop, wipe, combing), to avoid pointing at the wrong thing.
+
+### Batch 72 (3D view keys)
+
+232. Slice editor 3D view: letter keys toggle the view options (M measure, W wireframe, O overhangs, H colour by height, B size box), and the toolbar buttons follow; ⌘/Ctrl combinations are left alone; it's also on the shortcuts sheet
+
+Audit: analyze clean; all 590 tests pass (the printer_twin failure from batch 71 is fixed on core's side), with a widget test for the five keys and ⌘W.
+
+### Batch 73 (layer viewer keys)
+
+233. Layer viewer: letter keys toggle the view options (F feature colours, S speed colours, R travel and retractions, L layers below, M measure, V side view); ⌘/Ctrl combinations are left alone; it's also on the shortcuts sheet
+
+Audit: analyze clean, with a widget test for all six keys. In the full run, two of core's tests (core_layout_test, printer_page_perf_test) failed while other sessions were working; both pass when run on their own.
+
+### Batch 74 (layer viewer)
+
+234. Layer viewer: ⇧ + scroll wheel steps through layers (plain scroll still zooms); it's on the shortcuts sheet
+
+Audit: analyze clean; all 593 tests pass, with a widget test for up, down and plain scroll.
+
+### Batch 75 (inspector opens sliced 3MF)
+
+235. Inspector: opens a sliced 3MF (.gcode.3mf from Orca or Bambu Studio) by file, drop or picker. With several plates it asks which; an unsliced 3MF says to slice and export the plate first
+
+Audit: analyze clean; a widget test covers the two-plate file (pick plate 1) and an unsliced 3MF. It caught a real bug: the plate question was asked during initState for a file handed in at open time, so it now waits for the first frame. In the full run three tests failed while other sessions were running tests in this folder; they pass on a re-run. New regression test (not counted): the slice editor at 320 px with 1.3× text, scrolled top to bottom, has no overflow.
+
+### Batch 76 (inspector cost)
+
+236. Inspector: the cost uses the price you set for the file's own material (e.g. your PETG price), not only the general filament price
+
+Audit: analyze clean, with a widget test (a PETG file at a 100/kg PETG price). In the full run, 599 of 600 tests passed; the one failure is test/plotter_audit_test.dart (another session's area).
+
+### Batch 77 (inspector spools)
+
+237. Inspector, "Your spools": without Spoolman (or with the printer unreachable), it checks the spools you keep on this device in Workshop → Filament; the "none" message no longer says Spoolman
+
+Audit: analyze clean, with a widget test (a 5 g local PETG spool against a file that needs 3 g). Full run: two of core's tests (printer_page_perf_test, core_layout_test) fail with a timer left pending on the home screen (orca_link); that's core's area and in progress, not from these changes.
+
+### Batch 78 (inspector ↔ printer)
+
+238. Inspector, opened with a printer: when the file defines objects you could skip but the printer has no EXCLUDE_OBJECT, it says to add [exclude_object] to printer.cfg (only once the printer's command list is known; read-only)
+
+Audit: analyze clean; the inspector, layer viewer and slice editor test files pass, with a widget test for printers with and without the command.
+
+### Batch 79 (inspector ↔ printer)
+
+239. Inspector, opened with a printer: the "arc moves need [gcode_arcs]" warning is dropped when the printer already knows G2 (kept when it doesn't, or when its commands aren't known yet)
+
+Audit: analyze clean; the inspector, phone and small-phone test files pass, with a widget test for a printer with and without G2.
+
+### Batch 80 (inspector ↔ printer)
+
+240. Inspector, opened with a printer: flags macros the file calls that the printer doesn't have (e.g. PRINT_START). Klipper only says "Unknown command" and carries on, so that step would silently not happen. It only runs once the printer's commands are known, and leaves EXCLUDE_OBJECT_* to its own hint
+
+Audit: analyze clean; the inspector tests pass, with a widget test for a missing macro, all present, and commands not yet known.
+
+### Batch 81 (slice editor ↔ printer)
+
+241. Slice editor, after slicing: when the printer is busy with another print, it says the file is already in its list and to start it when that print is done
+
+Audit: analyze clean; the slice editor, mesh and slicer test files pass, with a widget test for a printing printer. The full suite ran while 18 test and build processes from other sessions shared this folder, so it had load failures (core's home and help tests, and two of mine that pass on their own).
+
+**Round 2 total: 241 real features.**
 
 ### Audit fixes from the round-2 bug review (fixes, not counted as features)
 
@@ -2148,3 +2257,45 @@ Audit: analyze clean; the full suite passes, with a unit test for the counting.
 - Layer viewer: closing the "Go to layer" dialog no longer uses a controller that was already disposed.
 
 Checked: `flutter analyze` is clean and all 407 tests pass.
+
+## Removed duplicates (2026-12 studio refresh)
+
+One home per action. Each removed copy stays reachable from the home listed.
+
+- Tools tab "Workshop" panel (a button to open Workshop): removed. Workshop lives in the printer's ⋯ menu.
+- Workshop "Calculators" tab: removed. Calculators live in Tools → Reference and calculators → Calculators.
+- Tools tab, Calibration panel "Calculators" button (it opened that Workshop tab): removed. Same home as above, in the panel right beside it.
+- Workshop's "Will it fit my printers?" (the footer of its Calculators tab): moved to the foot of Calculators (Tools → Reference and calculators), the one calculator catalogue.
+- Tools tab, Maintenance "Log" button (it opened Workshop → Maintenance): removed. The log is in Workshop → Maintenance, reached through Workshop.
+- Workshop → Maintenance "Due now" panel: removed. It repeated the reminder list with its red and amber bars in Tools → Maintenance, the one home for reminders. Workshop keeps what only it shows: "Coming up" in days, nozzle wear and the log.
+- Workshop → Maintenance "Ready-made tasks → Add these reminders", and the Tools empty-state's own fixed list: merged into one action, "Add the usual reminders for this printer". It's in the Tools → Maintenance ⋯ menu and on the empty list, and uses the printer-specific list for both (the first-visit seeding too).
+- Workshop → Maintenance "Copy my reminders to the other printers": moved to the Tools → Maintenance ⋯ menu, next to the reminders it copies.
+
+- Calculators "Inches and millimetres" and "Length": merged into "Length" (any of mm, cm, m, inches, feet or thou, converted to all the others, with the inch fraction).
+- Calculators "Feedrate to speed" and "Speed and feedrate": merged into "Speed and feedrate" (from mm/s or from an F value).
+- Calculators "Filament length to weight" and "Filament weight to length": merged into "Filament weight and length" (from grams or from metres, plus grams per metre).
+- Calculators "Steps per mm from rotation_distance" and "rotation_distance from steps/mm": merged into "rotation_distance and steps/mm" (either way).
+- Calculators "Spool after this print" and "Enough filament?": merged into "Enough filament?" (yes or no with a margin, what's left, and how many typical prints still fit).
+- Calculators "Price for a margin" and "Profit margin": merged into "Profit margin" (from the price you charge, or the price for the margin you want).
+- Tools tab "Console" panel (an Open button): removed. Console is in the printer page's title bar and its ⋯ menu.
+- Workshop "Copy stats summary" (Export panel) and the "Copy a summary of all prints" icon on "The typical print": merged into one "Copy stats summary" in Export. It now has the median length too, and the best run.
+- Workshop "Save all prints as CSV" (an icon on "The typical print"): moved into the Export panel with the other exports (JSON, odometer picture, summary).
+- Tools tab, Filament panel "Load filament" / "Unload filament" (LOAD_FILAMENT / UNLOAD_FILAMENT): removed. They live on Control. The CFS and external-spool rows (BOX_LOAD_MATERIAL, LOAD_MATERIAL and so on) stay in Tools, since Control doesn't have them.
+- Tools tab, Calibration list "Bed mesh" row: removed. It ran the same BED_MESH_CALIBRATE as the Bed mesh panel's "Calibrate" button on the same tab, which is now its one home.
+- Tools → "Materials" and "Fix a print problem", and Help's "Materials" and "Print problems" tabs: one home, Help (agreed with core). Help's tabs will show these screens, which are richer (`MaterialsView(query:)` and `TroubleshootView(query:)` follow Help's one search box live). The Tools rows, Workshop's "How to fix it" and the inspector's "How to fix it" now open Help on that tab, carrying their search.
+- The old calculator ids open the merged one, so favourites, recents, kept answers and links keep working (calcById aliases). 231 → 225 calculators.
+
+Checked: analyze clean; the Workshop, Tools maintenance, reference and quote tests pass and were updated for the moved actions (new tests: the ⋯ menu adds the printer's usual reminders; Calculators holds "Will it fit my printers?").
+
+
+## Studio restyle, tools screens (2026-12; look only, not counted as features)
+
+- Section titles in sentence case with a muted 18 px icon (`ToolSection`, local until ui.dart's shared one lands), replacing the uppercase labels: calculator categories, Favourites, Kept answers, Recent, See also, Your materials / All materials, the keyboard-shortcut sheet groups, and Find models' "Ready to print on this printer" / "Or slice a model". The troubleshooter's "Likely causes" / "Try, in this order" and the slicer's "Print with" are sentence case too. The uppercase stat captions in the slice result stay (allowed for tiny captions).
+- One filled button per panel: Workshop Export (Save as CSV filled, the rest outlined), the inspector's "From the printer" (outlined beside "Open a file"), and the Tools Calibration rows' "Run" (outlined).
+- Slice editor 3D view: the stack of ten filled round buttons is now one quiet rounded strip on the surface colour, with plain 20 px icons (accent and a soft wash when on), grouped by thin dividers: view (reset, zoom, look from), the model check, then what the model shows (overhangs, measure, wireframe, height, size box, section).
+- Tools → Reference and calculators: rows in the studio list style (60 px, the icon in a 36 px rounded square on surfaceHi, a chevron). `IconSquare` stays local until ui.dart's list row lands.
+- Calculators: the big answer shows the number in the hero style with tabular figures and its unit muted at 60% size (`heroValue`).
+- One action per row: in Find models, a file row keeps Send/Slice (outlined), and "Check the model" and "Save to this device" moved into the row's ⋯ menu.
+- Choice groups on one row that scrolls sideways (`ChipRow`, local until ui.dart's helper lands), not wrapping: material filters, quick profiles, the slice placement chips, the model check's material choice, the calculator "What if" input choice, and the layer viewer's feature chips.
+
+Checked: analyze clean; all 238 tests in the tools, mesh, slicer, models and Workshop files pass (tests now scroll a chip into view before tapping it).

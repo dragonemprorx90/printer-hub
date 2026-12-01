@@ -7,12 +7,13 @@ import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show setEquals;
+import 'package:flutter/gestures.dart' show GestureBinding, PointerScrollEvent;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'moonraker.dart';
-import 'tools_slice_tools.dart' show showSlicerShortcuts;
+import 'tools_slice_tools.dart' show ChipRow, showSlicerShortcuts;
 import 'ui.dart';
 
 /// Largest thumbnail embedded in a G-code header ("; thumbnail begin WxH N").
@@ -637,6 +638,8 @@ class _LayerViewState extends State<LayerView> {
       _go(_count - 1);
     } else if (k == LogicalKeyboardKey.space && e is KeyDownEvent) {
       _togglePlay();
+    } else if (_viewToggle(e) case final toggle?) {
+      setState(toggle);
     } else if (k == LogicalKeyboardKey.keyT && widget.model.tools.isNotEmpty) {
       _nextChange(HardwareKeyboard.instance.isShiftPressed ? -1 : 1);
     } else if (int.tryParse(k.keyLabel) case final d? when d >= 1 && d <= 9 && k.keyLabel.length == 1) {
@@ -646,6 +649,26 @@ class _LayerViewState extends State<LayerView> {
       return KeyEventResult.ignored;
     }
     return KeyEventResult.handled;
+  }
+
+  /// Letter keys for the view options (no ⌘/Ctrl): F feature colours,
+  /// S speed colours, R travel and retractions, L layers below,
+  /// M measure, V side view.
+  VoidCallback? _viewToggle(KeyEvent e) {
+    final hw = HardwareKeyboard.instance;
+    if (e is! KeyDownEvent || hw.isMetaPressed || hw.isControlPressed) return null;
+    return switch (e.logicalKey) {
+      LogicalKeyboardKey.keyF when widget.model.typeNames.isNotEmpty => () => _byFeature = !_byFeature,
+      LogicalKeyboardKey.keyS => () => _bySpeed = !_bySpeed,
+      LogicalKeyboardKey.keyR => () => _travel = !_travel,
+      LogicalKeyboardKey.keyL => () => _stack = !_stack,
+      LogicalKeyboardKey.keyM => () {
+        _measuring = !_measuring;
+        _a = _b = null;
+      },
+      LogicalKeyboardKey.keyV => () => _side = !_side,
+      _ => null,
+    };
   }
 
   /// Jumps to the next ([dir] 1) or previous (-1) layer where the tools change.
@@ -937,48 +960,62 @@ class _LayerViewState extends State<LayerView> {
                       transformationController: _zoom,
                       onInteractionEnd: (_) => setState(() {}),
                       child: LayoutBuilder(
-                        builder: (context, box) => GestureDetector(
-                          onTap: _focus.requestFocus,
-                          onTapUp: (d) => _tapBed(d.localPosition, box.biggest),
-                          child: Semantics(
-                            image: true,
-                            label: _side
-                                ? 'Side view of the print up to layer ${l + 1}'
-                                : 'Layer ${l + 1} of $_count at ${m.z[l].toStringAsFixed(2)} millimetres: '
-                                      '${(layerLength(m, l) / 1000).toStringAsFixed(1)} metres of lines'
-                                      '${features && _byFeature && l < m.types.length ? ', ${[
-                                              for (final t in {...m.types[l]}) m.typeNames[t],
-                                            ].join(', ')}' : ''}',
-                            child: RepaintBoundary(
-                              key: _shot,
-                              child: CustomPaint(
-                                size: Size.infinite,
-                                painter: _side
-                                    ? SidePainter(
-                                        m,
-                                        l,
-                                        widget.bedW,
-                                        color: C.accent,
-                                        below: C.muted.withValues(alpha: 0.35),
-                                        border: C.border,
-                                      )
-                                    : LayerPainter(
-                                        m,
-                                        l,
-                                        widget.bedW,
-                                        widget.bedH,
-                                        color: C.accent,
-                                        below: C.muted.withValues(alpha: 0.25),
-                                        border: C.border,
-                                        stack: _stack,
-                                        byFeature: _byFeature,
-                                        hidden: {..._hidden}, // a copy, so hiding a feature repaints
-                                        grid: _grid,
-                                        travel: _travel,
-                                        bySpeed: _bySpeed,
-                                        byTool: _byTool,
-                                        measure: _a == null ? null : (_a!.$1, _a!.$2, (_b ?? _a)!.$1, (_b ?? _a)!.$2),
-                                      ),
+                        // ⇧ + scroll steps layers; plain scroll still zooms.
+                        // (Inside the viewer, so this claims the scroll first.)
+                        builder: (context, box) => Listener(
+                          onPointerSignal: (e) {
+                            if (e is PointerScrollEvent && HardwareKeyboard.instance.isShiftPressed) {
+                              GestureBinding.instance.pointerSignalResolver.register(e, (e) {
+                                final d = (e as PointerScrollEvent).scrollDelta;
+                                // ⇧ turns a mouse wheel into horizontal scrolling on some systems.
+                                final v = d.dy != 0 ? d.dy : d.dx;
+                                if (v != 0) _go(_layer + (v < 0 ? 1 : -1));
+                              });
+                            }
+                          },
+                          child: GestureDetector(
+                            onTap: _focus.requestFocus,
+                            onTapUp: (d) => _tapBed(d.localPosition, box.biggest),
+                            child: Semantics(
+                              image: true,
+                              label: _side
+                                  ? 'Side view of the print up to layer ${l + 1}'
+                                  : 'Layer ${l + 1} of $_count at ${m.z[l].toStringAsFixed(2)} millimetres: '
+                                        '${(layerLength(m, l) / 1000).toStringAsFixed(1)} metres of lines'
+                                        '${features && _byFeature && l < m.types.length ? ', ${[
+                                                for (final t in {...m.types[l]}) m.typeNames[t],
+                                              ].join(', ')}' : ''}',
+                              child: RepaintBoundary(
+                                key: _shot,
+                                child: CustomPaint(
+                                  size: Size.infinite,
+                                  painter: _side
+                                      ? SidePainter(
+                                          m,
+                                          l,
+                                          widget.bedW,
+                                          color: C.accent,
+                                          below: C.muted.withValues(alpha: 0.35),
+                                          border: C.border,
+                                        )
+                                      : LayerPainter(
+                                          m,
+                                          l,
+                                          widget.bedW,
+                                          widget.bedH,
+                                          color: C.accent,
+                                          below: C.muted.withValues(alpha: 0.25),
+                                          border: C.border,
+                                          stack: _stack,
+                                          byFeature: _byFeature,
+                                          hidden: {..._hidden}, // a copy, so hiding a feature repaints
+                                          grid: _grid,
+                                          travel: _travel,
+                                          bySpeed: _bySpeed,
+                                          byTool: _byTool,
+                                          measure: _a == null ? null : (_a!.$1, _a!.$2, (_b ?? _a)!.$1, (_b ?? _a)!.$2),
+                                        ),
+                                ),
                               ),
                             ),
                           ),
@@ -1032,10 +1069,8 @@ class _LayerViewState extends State<LayerView> {
           else if (features && _byFeature && l < m.types.length)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-              child: Wrap(
+              child: ChipRow(
                 spacing: 6,
-                runSpacing: 6,
-                alignment: WrapAlignment.center,
                 children: [
                   for (final t in {...m.types[l]}.toList()..sort())
                     FilterChip(
