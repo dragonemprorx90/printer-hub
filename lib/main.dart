@@ -426,6 +426,19 @@ class _PrinterListPageState extends State<PrinterListPage> {
       ));
   }
 
+  /// First run on a new device: paste the code from Settings on another one.
+  Future<void> _importCode() async {
+    final code = await askText(context, 'Import printers', hint: 'Paste a PH1:… code from Settings on another device', action: 'Import');
+    if (code == null || code.trim().isEmpty || !mounted) return;
+    try {
+      final list = importPrinters(code.trim());
+      _import(list);
+      toast(context, 'Imported ${list.length} printer${list.length == 1 ? '' : 's'}');
+    } catch (_) {
+      toast(context, 'That isn\'t a valid Printer Hub code', error: true);
+    }
+  }
+
   void _import(List<Printer> list) {
     final known = {for (final p in _printers) p.key};
     setState(() => _printers = [..._printers, ...list.where((p) => !known.contains(p.key))]);
@@ -514,9 +527,13 @@ class _PrinterListPageState extends State<PrinterListPage> {
 
   /// Searches the files on every printer at once; tap one to open that printer's Files.
   Future<void> _findFile() async {
+    final failed = <String>[]; // offline printers: say so instead of "no file"
     final all = Future.wait([
       for (final p in _printers)
-        clientFor(p).listFiles().then((f) => (p, f)).catchError((_) => (p, <GcodeFile>[])),
+        clientFor(p).listFiles().then((f) => (p, f)).catchError((_) {
+          failed.add(p.name);
+          return (p, <GcodeFile>[]);
+        }),
     ]);
     await showModalBottomSheet<void>(
       context: context,
@@ -544,9 +561,20 @@ class _PrinterListPageState extends State<PrinterListPage> {
                         for (final f in files)
                           if (q.length >= 2 && f.path.toLowerCase().contains(q)) (p, f),
                     ];
-                    if (q.length < 2) return const Padding(padding: EdgeInsets.all(16), child: Text('Type at least two letters.'));
-                    if (hits.isEmpty) return const Padding(padding: EdgeInsets.all(16), child: Text('No file with that name.'));
+                    final skipped = failed.isEmpty
+                        ? null
+                        : Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                            child: Text('Couldn\'t search ${failed.join(', ')} (offline?)', style: T.caption.copyWith(color: C.ink(C.warn))),
+                          );
+                    if (q.length < 2) {
+                      return Column(mainAxisSize: MainAxisSize.min, children: [?skipped, const Padding(padding: EdgeInsets.all(16), child: Text('Type at least two letters.'))]);
+                    }
+                    if (hits.isEmpty) {
+                      return Column(mainAxisSize: MainAxisSize.min, children: [?skipped, const Padding(padding: EdgeInsets.all(16), child: Text('No file with that name.'))]);
+                    }
                     return ListView(shrinkWrap: true, children: [
+                      ?skipped,
                       for (final (p, f) in hits.take(100))
                         ListTile(
                           leading: const Icon(Icons.description_outlined),
@@ -701,7 +729,7 @@ class _PrinterListPageState extends State<PrinterListPage> {
               label: const Text('Add printer'),
             ),
       body: _printers.isEmpty
-          ? _EmptyState(onAdd: () => _edit(), onScan: _scan)
+          ? _EmptyState(onAdd: () => _edit(), onScan: _scan, onImport: _importCode)
           : Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 760),
@@ -866,7 +894,8 @@ class _PrinterListPageState extends State<PrinterListPage> {
 
 class _EmptyState extends StatelessWidget {
   final VoidCallback onAdd, onScan;
-  const _EmptyState({required this.onAdd, required this.onScan});
+  final VoidCallback? onImport;
+  const _EmptyState({required this.onAdd, required this.onScan, this.onImport});
 
   @override
   Widget build(BuildContext context) => Center(
@@ -905,6 +934,14 @@ class _EmptyState extends StatelessWidget {
                 label: const Text('Add by IP'),
               ),
             ]),
+            if (onImport != null) ...[
+              const SizedBox(height: 12),
+              TextButton.icon(
+                onPressed: onImport,
+                icon: const Icon(Icons.download_rounded, size: 18),
+                label: const Text('Set up on another device? Import its printers'),
+              ),
+            ],
           ]),
         ),
       );
@@ -1019,7 +1056,12 @@ class _PrinterCard extends StatelessWidget {
                   Text(printer.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: T.title),
                   const SizedBox(height: 4),
                   Row(children: [
-                    StatusPill(state: s.state, online: s.online, dense: true, gaveUp: client.connectionFailures >= 3),
+                    if (client.viaRelay && s.online)
+                      Tooltip(
+                        message: 'Connected from away, through your home bridge',
+                        child: Padding(padding: const EdgeInsets.only(right: 6), child: Icon(Icons.public_rounded, size: 16, color: C.accent)),
+                      ),
+                    StatusPill(state: s.state, online: s.online, dense: true, gaveUp: client.connectionFailures >= 3, klippy: client.klippy?.$1),
                     Expanded(
                       child: Text(
                         active
@@ -1050,15 +1092,16 @@ class _PrinterCard extends StatelessWidget {
                       padding: const EdgeInsets.only(top: 4),
                       child: Text(cleanError(s.message!), maxLines: 2, overflow: TextOverflow.ellipsis, style: T.caption.copyWith(color: C.ink(C.danger))),
                     ),
-                  if (!s.online && ((client.linkError ?? '').isNotEmpty || client.lastSeen != null))
+                  if (!s.online && ((client.offlineReason ?? '').isNotEmpty || client.lastSeen != null))
                     Padding(
                       padding: const EdgeInsets.only(top: 4),
                       child: Text(
                           [
                             if (client.lastSeen != null) 'Last seen ${fmtAgo(client.lastSeen!)}',
-                            if ((client.linkError ?? '').isNotEmpty) cleanError(client.linkError!),
+                            if (settings.text('lastWas.${printer.key}') case final was when was.isNotEmpty) 'was $was',
+                            if ((client.offlineReason ?? '').isNotEmpty) cleanError(client.offlineReason!),
                           ].join(' · '),
-                          maxLines: 1,
+                          maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: T.caption.copyWith(color: C.muted)),
                     ),

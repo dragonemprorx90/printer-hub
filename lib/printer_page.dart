@@ -278,7 +278,7 @@ class _PrinterPageState extends State<PrinterPage> {
                       child: Icon(Icons.public_rounded, color: C.accent, size: 20),
                     ),
                   ),
-                StatusPill(state: s.data!.state, online: s.data!.online, gaveUp: _client.connectionFailures >= 3),
+                StatusPill(state: s.data!.state, online: s.data!.online, gaveUp: _client.connectionFailures >= 3, klippy: _client.klippy?.$1),
               ]),
             ),
             const SizedBox(width: 16),
@@ -720,18 +720,18 @@ class _JobPanel extends StatelessWidget {
             const SizedBox(width: 14),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(s.online ? 'Ready to print' : 'Connecting to printer…',
+                Text(s.online ? 'Ready to print' : client.klippy != null ? klippyLabel(client.klippy!.$1) : 'Connecting to printer…',
                     style: const TextStyle(
                         fontSize: 16, fontWeight: FontWeight.w700)),
                 Text(
                   s.online
                       ? (s.message ?? 'Pick a file to start a print')
                       : '${client.lastSeen == null ? '' : 'Last seen ${fmtAgo(client.lastSeen!)}. '}'
-                          '${client.linkError ?? 'Check the printer is on and on the same network'}',
+                          '${client.offlineReason ?? (client.relay == null && client.connectionFailures >= 3 ? 'Check the printer is on and on the same network. Away from home? Edit the printer on the home screen and add its remote access code.' : 'Check the printer is on and on the same network')}',
                   style: TextStyle(color: C.muted, fontSize: 13),
                 ),
                 // A Klipper error or a failed connection: say what it means and what to do.
-                if ((s.online ? (s.message ?? '') : (client.linkError ?? '')) case final raw
+                if ((s.online ? (s.message ?? '') : (client.offlineReason ?? '')) case final raw
                     when explainError(raw) != null)
                   Align(
                     alignment: Alignment.centerLeft,
@@ -1224,6 +1224,24 @@ class _Temps extends StatelessWidget {
         Wrap(spacing: gap, runSpacing: gap, children: [
           for (final g in gauges) SizedBox(width: w, child: g),
         ]),
+        // Read-only: other temperature sensors and filament run-out sensors.
+        if (s.otherTemps.isNotEmpty || s.filamentSensors.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Wrap(spacing: 14, runSpacing: 6, children: [
+              for (final (name, t, target) in s.otherTemps)
+                Text('$name ${Units.deg(t, unit: true)}${target != null && target > 0 ? ' → ${Units.deg(target, unit: true)}' : ''}',
+                    style: T.small.copyWith(color: C.muted)),
+              for (final (name, has, on) in s.filamentSensors)
+                Row(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(!on ? Icons.sensors_off_rounded : has ? Icons.check_circle_outline_rounded : Icons.warning_amber_rounded,
+                      size: 14, color: !on ? C.muted : has ? C.ink(C.accent) : C.ink(C.warn)),
+                  const SizedBox(width: 4),
+                  Text('${name.replaceAll('_', ' ')}: ${!on ? 'sensor off' : has ? 'filament in' : 'no filament'}',
+                      style: T.small.copyWith(color: !on || has ? C.muted : C.ink(C.warn))),
+                ]),
+            ]),
+          ),
         // Printing: the nozzle far outside the material guide's range for the file's filament.
         if (busy && s.hotendTarget > 0)
           if (materialFor('${s.jobMeta['filament_type'] ?? ''}'.split(';').first) case final m?

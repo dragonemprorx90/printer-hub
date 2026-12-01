@@ -39,6 +39,13 @@ String statusLine(PrinterStatus s) {
       '${eta == null ? '' : ' · ${_short(eta)} left'}';
 }
 
+/// What a printer was doing, kept for when it goes offline: "printing
+/// benchy.gcode at 63%". Empty when it wasn't printing.
+String wasLine(PrinterStatus s) {
+  if (s.state != 'printing' && s.state != 'paused') return '';
+  return '${s.state} ${(s.filename ?? '').split('/').last} at ${(s.progress * 100).round()}%';
+}
+
 /// "K2 Plus finishes at 18:40 (1h 12m)", for Siri's Time left.
 String nextLine = '';
 final _next = <String, (String, double)>{};
@@ -131,6 +138,16 @@ Set<String> milestones({required String state, int? layer, double? eta, required
   };
 }
 
+/// Which offline alert is due for a print that was running: 'shutdown' when
+/// Klipper itself stopped, 'lost' after 10 minutes without an answer.
+@visibleForTesting
+String? offlineAlert(String? klippy, DateTime since, DateTime now, {required bool shutdownAlerted, required bool lostAlerted}) {
+  if ((klippy == 'shutdown' || klippy == 'error') && !shutdownAlerted) return 'shutdown';
+  // Unreachable, or Klipper itself not running (crashed, restarting): after 10 minutes.
+  if (!lostAlerted && !shutdownAlerted && now.difference(since) >= const Duration(minutes: 10)) return 'lost';
+  return null;
+}
+
 /// Turns printer state changes into notifications and keeps the macOS
 /// menu-bar status current. Safe to call repeatedly for the same printer.
 ///
@@ -152,6 +169,12 @@ void watchPrinter(Printer p, MoonrakerClient c) {
   var sent = <String>{};
   final humidityAlerted = <String, DateTime>{};
   String? remindersDay; // reminders run once a day, also in a long-running app
+  DateTime? lostSince; // offline while a print was running
+  // Last seen survives restarts: an offline card can still say when, and what it was doing.
+  c.lastSeen ??= DateTime.tryParse(settings.text('lastSeen.${p.key}'));
+  DateTime? seenSaved;
+  String? seenState; // save at once when the state changes (a print just ended)
+  var lostAlerted = false, shutdownAlerted = false;
   final sub = c.stream.listen((s) {
     final today = DateTime.now().toIso8601String().substring(0, 10);
     if (s.online && remindersDay != today) {
@@ -169,7 +192,36 @@ void watchPrinter(Printer p, MoonrakerClient c) {
       attention: !s.online || s.state == 'paused' || s.state == 'error' || s.failureWatch?['failing'] == true,
     );
     _publishMenu();
-    if (!s.online) return;
+    if (!s.online) {
+      // Offline mid-print: Klipper stopping is urgent; a lost link only after a while.
+      if (last == 'printing' || last == 'paused') {
+        final job = milestoneFile ?? '';
+        if (offlineAlert(c.klippy?.$1, lostSince ??= DateTime.now(), DateTime.now(),
+                shutdownAlerted: shutdownAlerted, lostAlerted: lostAlerted)
+            case final kind? when settings.flag('notifyError')) {
+          if (kind == 'shutdown') {
+            shutdownAlerted = true;
+            _say(p.key, urgent: true, '${p.name}: Klipper stopped during the print', c.offlineReason ?? job);
+          } else {
+            lostAlerted = true;
+            _say(p.key, '${p.name}: lost contact during the print',
+                '${c.offlineReason ?? 'No answer'} for 10 minutes. The print may still be running: $job');
+          }
+        }
+      }
+      return;
+    }
+    lostSince = null;
+    lostAlerted = shutdownAlerted = false;
+    final now = DateTime.now();
+    // Each settings write notifies every listener: every 5 minutes, or at once
+    // when the state changes (a print just ended).
+    if (seenSaved == null || now.difference(seenSaved!) > const Duration(minutes: 5) || seenState != s.state) {
+      seenSaved = now;
+      seenState = s.state;
+      settings.setText('lastSeen.${p.key}', now.toIso8601String());
+      if (settings.text('lastWas.${p.key}') != wasLine(s)) settings.setText('lastWas.${p.key}', wasLine(s));
+    }
     final state = s.state, file = s.filename ?? '';
     if (file != milestoneFile) {
       milestoneFile = file;
@@ -238,8 +290,9 @@ void watchPrinter(Printer p, MoonrakerClient c) {
       } else if (state == 'paused' &&
           last == 'printing' &&
           settings.flag('notifyPause')) {
+        final out = [for (final (n, has, on) in s.filamentSensors) if (on && !has) n].firstOrNull;
         _say(p.key, '${p.name}: print paused',
-            '${s.message ?? 'Check the printer (filament run-out?)'}'
+            '${out != null ? 'Filament ran out (${out.replaceAll('_', ' ')} sensor)' : s.message ?? 'Check the printer (filament run-out?)'}'
             '${s.currentLayer == null ? '' : ' · layer ${s.currentLayer}'}');
       }
     }

@@ -306,6 +306,28 @@ class PrinterStatus {
   /// K2 chamber heater, or a DragonBreath heater added to Klipper (U1).
   static const chamberHeaters = ['heater_generic chamber_heater', 'heater_generic dragonbreath'];
   static const chamberSensors = ['temperature_sensor chamber_temp', 'temperature_sensor cavity'];
+  /// Filament run-out sensors: (name, filament detected, sensor enabled).
+  List<(String, bool, bool)> get filamentSensors => [
+        for (final k in raw.keys.toList()..sort())
+          if (k.startsWith('filament_switch_sensor ') || k.startsWith('filament_motion_sensor '))
+            (k.substring(k.indexOf(' ') + 1), raw[k]?['filament_detected'] == true, raw[k]?['enabled'] != false),
+      ];
+
+  /// Temperatures not shown as gauges (host, MCU, extra fans and heaters):
+  /// (name, °C, target or null).
+  List<(String, double, double?)> get otherTemps => [
+        for (final k in raw.keys.toList()..sort())
+          if ((k.startsWith('temperature_sensor ') || k.startsWith('temperature_fan ') || k.startsWith('heater_generic ')) &&
+              !chamberHeaters.contains(k) &&
+              !chamberSensors.contains(k) &&
+              raw[k]?['temperature'] is num)
+            (
+              k.substring(k.indexOf(' ') + 1).replaceAll('_', ' '),
+              (raw[k]!['temperature'] as num).toDouble(),
+              (raw[k]?['target'] as num?)?.toDouble(),
+            ),
+      ];
+
   String _first(List<String> keys) =>
       keys.firstWhere(raw.containsKey, orElse: () => keys.first);
   String get chamberHeater => _first(chamberHeaters);
@@ -616,11 +638,51 @@ class MoonrakerClient {
   /// When the printer was last heard from (null: never in this run).
   DateTime? lastSeen;
 
+  /// Moonraker answers but Klipper isn't ready: Klipper's state ("shutdown",
+  /// "error", "startup", "disconnected") and its message. Null otherwise.
+  (String, String)? klippy;
+
+  /// Why the printer can't be used right now, for the UI: Klipper's own
+  /// message when Moonraker answers, else why the connection failed.
+  String? get offlineReason => switch (klippy) {
+        (final st, final msg) => msg.isNotEmpty ? msg : klippyLabel(st),
+        null => linkError,
+      };
+
+  int _klippyGen = 0;
+
+  Future<void> _readKlippy() async {
+    final gen = ++_klippyGen; // a newer read wins; older answers are dropped
+    (String, String)? got;
+    try {
+      final i = await _call('printer.info', null, const Duration(seconds: 5));
+      got = ('${i['state']}', '${i['state_message'] ?? ''}'.trim());
+    } catch (_) {
+      try {
+        final i = await _call('server.info', null, const Duration(seconds: 5));
+        got = ('${i['klippy_state'] ?? 'disconnected'}', 'Moonraker is running, but Klipper isn\'t connected to it.');
+      } catch (_) {
+        got = null; // Moonraker itself doesn't answer
+      }
+    }
+    if (gen != _klippyGen) return;
+    // Klipper is fine (the subscribe failed for another reason), or it came back meanwhile.
+    klippy = got?.$1 == 'ready' || status.online ? null : got;
+    _emit();
+  }
+
   /// Free and total space where G-code files live, from the last folder read.
   int? diskFree, diskTotal;
 
   /// Every G-code command the printer accepts (upper case).
   Set<String> commands = const {};
+
+  /// The printer's own one-line help per command and macro (upper case),
+  /// without Klipper's generic "G-Code macro" text.
+  Map<String, String> commandHelp = const {};
+
+  /// The description of [command] on this printer, or null.
+  String? helpFor(String command) => commandHelp[command.toUpperCase()];
 
   /// A print waiting to start at a set time (kept while the app runs).
   (String, DateTime)? scheduled;
@@ -628,6 +690,11 @@ class MoonrakerClient {
 
   final console = <ConsoleLine>[];
   final _consoleCtrl = StreamController<List<ConsoleLine>>.broadcast();
+  final _filesCtrl = StreamController<void>.broadcast();
+
+  /// Fires when files change on the printer (an upload from a slicer, a
+  /// delete in another app), so open file lists can reload.
+  Stream<void> get fileChanges => _filesCtrl.stream;
   Stream<List<ConsoleLine>> get consoleStream => _consoleCtrl.stream;
 
   static const _wanted = {
@@ -877,6 +944,7 @@ class MoonrakerClient {
 
   void _scheduleReconnect() {
     status.online = false;
+    klippy = null; // the link itself is down
     if (!_closed) _failures++; // before _emit, so the UI sees this failure
     _emit();
     for (final c in _pending.values) {
@@ -931,6 +999,11 @@ class MoonrakerClient {
               o.startsWith('output_pin fan') ||
               o.startsWith('fan_generic ') ||
               o.startsWith('AFC_lane ') ||
+              o.startsWith('filament_switch_sensor ') ||
+              o.startsWith('filament_motion_sensor ') ||
+              // Extra temperatures change every second: at home only.
+              (!viaRelay &&
+                  (o.startsWith('temperature_sensor ') || o.startsWith('temperature_fan ') || o.startsWith('heater_generic '))) ||
               RegExp(r'^extruder\d+$').hasMatch(o))
             o: null,
       };
@@ -941,6 +1014,7 @@ class MoonrakerClient {
       final res = await _call('printer.objects.subscribe', {'objects': sub});
       status.raw.clear();
       status.online = true;
+      klippy = null;
       _failures = 0;
       linkError = null;
       if (res is Map && res['status'] is Map) {
@@ -958,6 +1032,7 @@ class MoonrakerClient {
       // notify_klippy_ready, but retry in case that was missed.
       status.online = false;
       _emit();
+      if (_sendRaw != null) _readKlippy(); // Moonraker answers: say what Klipper is doing
       if (!_closed) _resub = Timer(const Duration(seconds: 5), _subscribe);
     }
   }
@@ -1007,9 +1082,18 @@ class MoonrakerClient {
         }
       case 'notify_klippy_ready':
         _subscribe();
+      case 'notify_filelist_changed':
+        // Only G-code files: saving printer.cfg also sends this, for root "config".
+        final item = params is List && params.isNotEmpty && params[0] is Map ? params[0]['item'] : null;
+        final root = item is Map ? item['root'] : null;
+        if (root == null || root == 'gcodes') {
+          lastDir.clear();
+          if (!_filesCtrl.isClosed) _filesCtrl.add(null);
+        }
       case 'notify_klippy_shutdown' || 'notify_klippy_disconnected':
         status.online = false;
         _emit();
+        _readKlippy();
     }
   }
 
@@ -1874,7 +1958,13 @@ class MoonrakerClient {
       final r = await _http.get(_uri(['printer', 'gcode', 'help']),
           headers: authHeaders);
       final res = jsonDecode(r.body)['result'];
-      if (res is Map) commands = {for (final k in res.keys) '$k'.toUpperCase()};
+      if (res is Map) {
+        commands = {for (final k in res.keys) '$k'.toUpperCase()};
+        commandHelp = {
+          for (final e in res.entries)
+            if ('${e.value}'.trim() case final d when d.isNotEmpty && d != 'G-Code macro') '${e.key}'.toUpperCase(): d,
+        };
+      }
     } catch (_) {}
   }
 
@@ -2102,6 +2192,7 @@ class MoonrakerClient {
     _closeTransport();
     _statusCtrl.close();
     _consoleCtrl.close();
+    _filesCtrl.close();
   }
 }
 
@@ -2184,6 +2275,15 @@ Map<String, dynamic> gcodeMeta(String text) {
 }
 
 /// Stops an [MoonrakerClient.upload] part-way.
+/// A short name for a Klipper state when Moonraker answers but Klipper isn't ready.
+String klippyLabel(String state) => switch (state) {
+      'shutdown' => 'Klipper shut down',
+      'error' => 'Klipper error',
+      'startup' => 'Klipper is starting',
+      'disconnected' => 'Klipper not running',
+      _ => 'Klipper: $state',
+    };
+
 /// Whether two Klipper version strings are the same build ("v0.12.0-45-gabc"
 /// vs "v0.12.0-45-gabc-dirty"). Null when either can't be read.
 bool? sameKlipperBuild(String a, String b) {

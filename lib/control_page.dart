@@ -613,7 +613,10 @@ class _ControlTabState extends State<ControlTab> {
       context: context,
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          ListTile(title: Text(m, style: const TextStyle(fontWeight: FontWeight.w800))),
+          ListTile(
+            title: Text(m, style: const TextStyle(fontWeight: FontWeight.w800)),
+            subtitle: c.helpFor(m) == null ? null : Text(c.helpFor(m)!),
+          ),
           ListTile(
             leading: const Icon(Icons.play_arrow_rounded),
             title: const Text('Run'),
@@ -741,7 +744,7 @@ class _ControlTabState extends State<ControlTab> {
                           color: favs.contains(m) ? C.warn : C.accent,
                         ),
                         label: Text(m),
-                        tooltip: 'Run $m (long-press for options)',
+                        tooltip: '${c.helpFor(m) ?? 'Run $m'} (long-press for options)',
                         onPressed: () => _runMacro(m, busy),
                       ),
                     ),

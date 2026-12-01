@@ -2,7 +2,7 @@
 
 What changed in Printer Hub's core screens in this round: the printer page, Control, Files, History, the console, Settings, notifications, the home screen and printer list, the Wall, the camera, the U1 panels and printer screen, updates, and the shared widgets. Everything is on branch `core-2000`. Nothing here moves or heats a printer by itself: every action still needs your tap, and actions that move, heat or stop a printer ask first as before (more of them now ask during a print).
 
-**2170 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 152 code features (items 2019–2170).** The bugs found and fixed are listed in the audit below; they aren't counted.
+**2185 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 167 code features (items 2019–2185).** The bugs found and fixed are listed in the audit below; they aren't counted.
 
 ## How this list counts
 
@@ -2464,6 +2464,21 @@ The round stopped short of the planned two halves of about 250. The ideas left f
 2168. [tool] Printer logs: shows how many lines and how much of the log is shown; errors have Retry
 2169. [tool] Files, Tidy up: shows the printer's free space
 2170. [tool] Files: an upload bigger than the printer's free space is refused before sending, with the sizes
+2171. [tool] Printer page, Home and Wall: "Klipper shut down", "Klipper error" or "Starting" instead of "Connecting" when the printer answers but Klipper isn't ready, with Klipper's own message
+2172. [tool] Printer page: when Klipper is down, the title says so instead of "Connecting to printer", and the error explanation uses Klipper's message
+2173. [tool] Alerts: an urgent alert when Klipper shuts down or errors during a print
+2174. [tool] Alerts: an alert when a running print has had no answer (or Klipper not running) for 10 minutes
+2175. [tool] Alerts: a pause alert names the filament run-out sensor that fired
+2176. [tool] Home cards: last seen survives an app restart, with what the printer was doing ("was printing benchy.gcode at 63%")
+2177. [tool] Printer page, offline with no remote access code: says how to add one for use away from home
+2178. [tool] Files: the list reloads by itself when files change on the printer (an upload from a slicer or another app)
+2179. [tool] Control, Macros: a macro's own description shows in its tooltip and options sheet
+2180. [tool] Console: suggestions show the printer's own description of a command or macro
+2181. [tool] Overview: filament run-out sensors show filament in / no filament / sensor off
+2182. [tool] Overview: other temperature sensors (host, MCU, extra heaters and fans) show read-only under the gauges (on the home network)
+2183. [tool] Home, first run: "Import its printers" from another device's code, next to Find printers
+2184. [tool] Search files on every printer: says which printers couldn't be searched instead of "No file"
+2185. [tool] Home cards and Wall tiles: a globe icon when the printer is connected from away through the home bridge
 Bug fixed along the way (not counted): a refused websocket handshake no longer raises an uncaught error; its reason shows as the link error
 Bug fixed in the audit (not counted): upload progress and Cancel over the home bridge were not real; there it now shows "Uploading · Stop after this file" and stops the rest of a batch
 Bug fixed in the audit (not counted): tapping Retry now twice could open a second, leaked websocket
@@ -2471,3 +2486,10 @@ Bug fixed in the audit (not counted): the Offline pill appeared one failed try l
 Bug fixed in the audit (not counted): Filament-per-week starts and the picked week's end were off by an hour across daylight-saving changes
 Bug fixed in the audit (not counted): config files with Windows line endings showed a stray character per line
 Bug fixed in the audit (not counted): cancelling after the last byte was sent now says the file may already be on the printer
+Bug fixed in the audit (not counted): a Klipper crash (not a shutdown) mid-print never alerted; it now alerts after 10 minutes
+Bug fixed in the audit (not counted): a failed subscribe while Klipper was ready showed "Klipper not running"
+Bug fixed in the audit (not counted): overlapping Klipper state reads could apply an older answer last
+Bug fixed in the audit (not counted): a file-change notice during close could throw
+Bug fixed in the audit (not counted): saving printer.cfg reloaded the Files list for nothing
+Bug fixed in the audit (not counted): Files kept listening to the old printer link after the printer was edited
+Bug fixed in the audit (not counted): last-seen saving rebuilt every settings listener once a minute per printer

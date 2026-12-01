@@ -563,7 +563,7 @@ class _ConsoleTabState extends State<ConsoleTab> {
                               padding: const EdgeInsets.only(right: 8),
                               child: InputChip(
                                 label: Text(m, style: mono.copyWith(fontSize: 12)),
-                                tooltip: lookupGcode(m)?.summary ?? 'Macro or command on this printer',
+                                tooltip: widget.client.helpFor(m) ?? lookupGcode(m)?.summary ?? 'Macro or command on this printer',
                                 onPressed: () {
                                   _setField('$m ');
                                   _focus.requestFocus();

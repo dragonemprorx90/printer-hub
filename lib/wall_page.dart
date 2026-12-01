@@ -341,7 +341,12 @@ class _WallTile extends StatelessWidget {
                           style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
                     ),
                   ),
-                  StatusPill(state: s.state, online: s.online, gaveUp: client.connectionFailures >= 3),
+                  if (client.viaRelay && s.online)
+                    Tooltip(
+                      message: 'Connected from away, through your home bridge',
+                      child: Padding(padding: const EdgeInsets.only(right: 6), child: Icon(Icons.public_rounded, size: 16, color: C.accent)),
+                    ),
+                  StatusPill(state: s.state, online: s.online, gaveUp: client.connectionFailures >= 3, klippy: client.klippy?.$1),
                 ]),
                 const SizedBox(height: 6),
                 Row(children: [
@@ -373,10 +378,10 @@ class _WallTile extends StatelessWidget {
                   else
                     const Spacer(),
                 ]),
-                if (!s.online && (client.linkError ?? '').isNotEmpty)
+                if (!s.online && (client.offlineReason ?? '').isNotEmpty)
                   Align(
                     alignment: Alignment.centerLeft,
-                    child: Text(cleanError(client.linkError!), maxLines: 1, overflow: TextOverflow.ellipsis, style: T.caption.copyWith(color: C.muted)),
+                    child: Text(cleanError(client.offlineReason!), maxLines: 1, overflow: TextOverflow.ellipsis, style: T.caption.copyWith(color: C.muted)),
                   ),
                 if (settings.text('pinNote.${printer.key}') case final pin when pin.isNotEmpty)
                   Align(

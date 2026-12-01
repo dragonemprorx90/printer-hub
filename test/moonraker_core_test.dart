@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:printer_hub/moonraker.dart';
+import 'package:printer_hub/notify.dart';
 import 'package:printer_hub/u1_panels.dart';
 import 'package:printer_hub/ui.dart';
 
@@ -109,5 +110,47 @@ void main() {
     expect(lastStart(log), 3);
     expect(lastStart(['x']), isNull);
     expect(log.where(logProblem.hasMatch).toList(), ['MCU error: Lost communication']);
+  });
+
+  test('Klipper down while Moonraker answers is not "offline"', () {
+    expect(statusStyle('ready', false, klippy: 'shutdown').$2, 'Shut down');
+    expect(statusStyle('ready', false, klippy: 'startup').$2, 'Starting');
+    expect(statusStyle('ready', false, klippy: 'weird').$2, 'Not ready');
+    expect(klippyLabel('weird'), 'Klipper: weird');
+    expect(statusStyle('ready', false, gaveUp: true).$2, 'Offline');
+    final c = MoonrakerClient(host: 'x');
+    c.linkError = 'refused';
+    expect(c.offlineReason, 'refused');
+    c.klippy = ('shutdown', 'MCU shutdown: Thermal runaway');
+    expect(c.offlineReason, 'MCU shutdown: Thermal runaway');
+    c.klippy = ('error', '');
+    expect(c.offlineReason, 'Klipper error');
+  });
+
+  test('offline alerts during a print', () {
+    final t0 = DateTime(2026, 1, 1, 12);
+    expect(offlineAlert('shutdown', t0, t0, shutdownAlerted: false, lostAlerted: false), 'shutdown');
+    expect(offlineAlert('shutdown', t0, t0, shutdownAlerted: true, lostAlerted: false), isNull);
+    expect(offlineAlert(null, t0, t0.add(const Duration(minutes: 9)), shutdownAlerted: false, lostAlerted: false), isNull);
+    expect(offlineAlert(null, t0, t0.add(const Duration(minutes: 10)), shutdownAlerted: false, lostAlerted: false), 'lost');
+    expect(offlineAlert(null, t0, t0.add(const Duration(minutes: 30)), shutdownAlerted: false, lostAlerted: true), isNull);
+    // Klipper crashed (not shut down): the 10-minute path still alerts.
+    expect(offlineAlert('disconnected', t0, t0.add(const Duration(minutes: 10)), shutdownAlerted: false, lostAlerted: false), 'lost');
+  });
+
+  test('sensors and what it was doing', () {
+    final s = PrinterStatus()..online = true;
+    s.applyDelta({
+      'print_stats': {'state': 'printing', 'filename': 'dir/benchy.gcode'},
+      'virtual_sdcard': {'progress': 0.63},
+      'filament_switch_sensor runout': {'filament_detected': false, 'enabled': true},
+      'temperature_sensor raspberry_pi': {'temperature': 52.4},
+      'temperature_sensor chamber_temp': {'temperature': 30.0},
+      'heater_generic dryer': {'temperature': 45.0, 'target': 50.0},
+    });
+    expect(s.filamentSensors, [('runout', false, true)]);
+    expect(s.otherTemps.map((t) => t.$1), ['dryer', 'raspberry pi']); // chamber shows as a gauge
+    expect(s.otherTemps.first.$3, 50.0);
+    expect(wasLine(s), startsWith('printing benchy.gcode at '));
   });
 }

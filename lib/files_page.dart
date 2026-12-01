@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -58,8 +59,13 @@ class _FilesTabState extends State<FilesTab> {
   MoonrakerClient get c => widget.client;
   String get _favScope => 'files.${widget.printer.key}';
 
+  StreamSubscription<void>? _changes;
+  Timer? _reloadSoon;
+
   @override
   void dispose() {
+    _changes?.cancel();
+    _reloadSoon?.cancel();
     _searchCtl.dispose();
     _searchFocus.dispose();
     super.dispose();
@@ -73,6 +79,27 @@ class _FilesTabState extends State<FilesTab> {
       _files = d.$2;
     }
     _load();
+    _changes = c.fileChanges.listen(_filesChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant FilesTab old) {
+    super.didUpdateWidget(old);
+    // The printer was edited (a new client): listen to that one instead.
+    if (!identical(old.client, widget.client)) {
+      _changes?.cancel();
+      _changes = c.fileChanges.listen(_filesChanged);
+    }
+  }
+
+  /// Files changed elsewhere (a slicer upload): reload, once per burst.
+  void _filesChanged(void _) {
+    _reloadSoon?.cancel();
+    _reloadSoon = Timer(const Duration(milliseconds: 800), () {
+      if (!mounted || _uploading) return;
+      _all = null;
+      _load();
+    });
   }
 
   Future<void> _load() async {

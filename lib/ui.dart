@@ -659,7 +659,17 @@ class ProgressRing extends StatelessWidget {
 
 /// [gaveUp]: several connection attempts failed, so say "Offline" rather
 /// than "Connecting" forever.
-(Color, String) statusStyle(String state, bool online, {bool gaveUp = false}) {
+(Color, String) statusStyle(String state, bool online, {bool gaveUp = false, String? klippy}) {
+  // Moonraker answers but Klipper doesn't: not a network problem.
+  if (!online && klippy != null) {
+    return switch (klippy) {
+      'shutdown' => (C.ink(C.danger), 'Shut down'),
+      'error' => (C.ink(C.danger), 'Klipper error'),
+      'startup' => (C.ink(C.warn), 'Starting'),
+      'disconnected' => (C.ink(C.warn), 'Klipper off'),
+      _ => (C.ink(C.warn), 'Not ready'),
+    };
+  }
   if (!online) return (C.muted, gaveUp ? 'Offline' : 'Connecting');
   return switch (state) {
     'printing' => (C.ink(C.accent), 'Printing'),
@@ -680,11 +690,14 @@ class StatusPill extends StatelessWidget {
 
   /// Shows "Offline" instead of "Connecting" (several attempts failed).
   final bool gaveUp;
-  const StatusPill({super.key, required this.state, required this.online, this.dense = false, this.gaveUp = false});
+
+  /// Klipper's state when Moonraker answers but Klipper isn't ready.
+  final String? klippy;
+  const StatusPill({super.key, required this.state, required this.online, this.dense = false, this.gaveUp = false, this.klippy});
 
   @override
   Widget build(BuildContext context) {
-    final (color, label) = statusStyle(state, online, gaveUp: gaveUp);
+    final (color, label) = statusStyle(state, online, gaveUp: gaveUp, klippy: klippy);
     final live = online && state == 'printing';
     return Semantics(
       label: 'Status: $label',
