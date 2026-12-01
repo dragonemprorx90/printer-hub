@@ -129,15 +129,6 @@ void main() {
     expect(failurePoints([]), (0, 0, 0));
   });
 
-  test('prints as CSV, oldest first, quoting awkward names', () {
-    final csv = jobsCsv([
-      PrintJob('b, "big".gcode', 'error', DateTime(2026, 11, 2, 9), 1800, 0, true),
-      PrintJob('a.gcode', 'completed', DateTime(2026, 11, 1, 8, 30), 7200, 1000, true, material: 'PLA', estimate: 6840),
-    ]).split('\n');
-    expect(csv[0], 'file,status,start,hours,grams,material,estimate_hours');
-    expect(csv[1], 'a.gcode,completed,2026-11-01T08:30:00,2.00,${gramsFromMm(1000).toStringAsFixed(1)},PLA,1.90');
-    expect(csv[2], '"b, ""big"".gcode",error,2026-11-02T09:00:00,0.50,0.0,,');
-  });
 
   test('shopping list ends with a rough cost of a spool of each', () {
     final spools = [Spool(1, 'Red', 'PLA', null, 50), Spool(2, 'Black', 'PETG', null, 90, 25), Spool(3, 'Full', 'PLA', null, 900)];

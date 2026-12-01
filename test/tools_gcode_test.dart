@@ -243,10 +243,23 @@ void main() {
   testWidgets('the keyboard shortcuts sheet lists the layer viewer keys', (t) async {
     final m = parseGcode('M83\nG1 Z0.2\nG1 X1 E1\n');
     await t.pumpWidget(MaterialApp(home: Scaffold(body: SizedBox(width: 1200, height: 900, child: LayerView(m, 100, 100)))));
-    await t.tap(find.byTooltip('Keyboard shortcuts'));
+    await t.tap(find.byTooltip('More')); // in the toolbar's ⋯ menu
+    await t.pumpAndSettle();
+    await t.tap(find.text('Keyboard shortcuts'));
     await t.pumpAndSettle();
     expect(find.text('Keyboard shortcuts'), findsOneWidget);
     expect(find.text('Jump to 10–90% of the height'), findsOneWidget);
+  });
+
+  testWidgets('layer numbers open from the toolbar menu', (t) async {
+    final m = parseGcode('M83\nG1 Z0.2\n;TYPE:Outer wall\nG1 X0 Y0\nG1 X10 E1\n');
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: SizedBox(width: 1200, height: 900, child: LayerView(m, 100, 100)))));
+    await t.tap(find.byTooltip('More'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('This layer in numbers'));
+    await t.pumpAndSettle();
+    expect(find.text('Outer wall'), findsWidgets);
+    expect(t.takeException(), isNull);
   });
 
   testWidgets('regression: go to layer types, jumps and closes without errors', (t) async {

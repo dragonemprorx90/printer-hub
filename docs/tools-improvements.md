@@ -2238,6 +2238,8 @@ Audit: analyze clean; the slice editor, mesh and slicer test files pass, with a 
 
 **Round 2 total: 241 real features.**
 
+Correction (studio dedupe): feature 213, Workshop's CSV export, was removed as a duplicate of History's "Export CSV". **Round 2 total: 240 real features.**
+
 ### Audit fixes from the round-2 bug review (fixes, not counted as features)
 
 - Materials: deleting one of my materials while a search is on now removes the right one.
@@ -2283,6 +2285,8 @@ One home per action. Each removed copy stays reachable from the home listed.
 - Tools tab, Filament panel "Load filament" / "Unload filament" (LOAD_FILAMENT / UNLOAD_FILAMENT): removed. They live on Control. The CFS and external-spool rows (BOX_LOAD_MATERIAL, LOAD_MATERIAL and so on) stay in Tools, since Control doesn't have them.
 - Tools tab, Calibration list "Bed mesh" row: removed. It ran the same BED_MESH_CALIBRATE as the Bed mesh panel's "Calibrate" button on the same tab, which is now its one home.
 - Tools → "Materials" and "Fix a print problem", and Help's "Materials" and "Print problems" tabs: one home, Help (agreed with core). Help's tabs will show these screens, which are richer (`MaterialsView(query:)` and `TroubleshootView(query:)` follow Help's one search box live). The Tools rows, Workshop's "How to fix it" and the inspector's "How to fix it" now open Help on that tab, carrying their search.
+- Workshop "Save all prints as CSV" (my batch 54): removed, because History's "Export CSV" exports the same jobs and follows its filters, so that's the one home. Workshop's Export keeps what only it has: history as JSON with Workshop's failure reasons and notes, the odometer picture, and the stats summary. Feature 213 is taken back (count below).
+- Workshop → Filament spool list when Spoolman is connected: removed. The Tools tab's Spoolman panel lists, finds, sorts, labels and switches every spool, so it's their one home, and Workshop says so. Workshop keeps its totals per material, days of filament, shopping list, drying log and notes. Spools kept on this device (no Spoolman) are still listed in Workshop, their only home, with metres left.
 - The old calculator ids open the merged one, so favourites, recents, kept answers and links keep working (calcById aliases). 231 → 225 calculators.
 
 Checked: analyze clean; the Workshop, Tools maintenance, reference and quote tests pass and were updated for the moved actions (new tests: the ⋯ menu adds the printer's usual reminders; Calculators holds "Will it fit my printers?").
@@ -2295,6 +2299,8 @@ Checked: analyze clean; the Workshop, Tools maintenance, reference and quote tes
 - Slice editor 3D view: the stack of ten filled round buttons is now one quiet rounded strip on the surface colour, with plain 20 px icons (accent and a soft wash when on), grouped by thin dividers: view (reset, zoom, look from), the model check, then what the model shows (overhangs, measure, wireframe, height, size box, section).
 - Tools → Reference and calculators: rows in the studio list style (60 px, the icon in a 36 px rounded square on surfaceHi, a chevron). `IconSquare` stays local until ui.dart's list row lands.
 - Calculators: the big answer shows the number in the hero style with tabular figures and its unit muted at 60% size (`heroValue`).
+- Inspector app bar: two everyday actions stay (Show the layers, Compare). Copy report, Save report, Save layers as CSV and Add a pause/temperature at a layer move into its ⋯ menu.
+- Layer viewer toolbar: "This layer in numbers", "Save as a picture" and "Keyboard shortcuts" move into one ⋯ menu. The view toggles and the layer stepper stay.
 - One action per row: in Find models, a file row keeps Send/Slice (outlined), and "Check the model" and "Save to this device" moved into the row's ⋯ menu.
 - Choice groups on one row that scrolls sideways (`ChipRow`, local until ui.dart's helper lands), not wrapping: material filters, quick profiles, the slice placement chips, the model check's material choice, the calculator "What if" input choice, and the layer viewer's feature chips.
 

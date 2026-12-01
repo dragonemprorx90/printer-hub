@@ -1415,51 +1415,50 @@ class _GcodeInspectorPageState extends State<GcodeInspectorPage> {
           child: Scaffold(
             appBar: AppBar(
               title: Text(_name ?? 'Inspect G-code', maxLines: 1, overflow: TextOverflow.ellipsis),
+              // Two everyday actions in the bar; the rest in ⋯ (studio: no crowded bars).
               actions: [
-                if (s != null) ...[
-                  IconButton(
-                    tooltip: 'Compare with another file',
-                    icon: const Icon(Icons.compare_rounded),
-                    onPressed: _compare,
-                  ),
-                  IconButton(
-                    tooltip: 'Add a pause or temperature change at a layer (saves a copy)',
-                    icon: const Icon(Icons.playlist_add_rounded),
-                    onPressed: _insertAtLayer,
-                  ),
-                  IconButton(
-                    tooltip: 'Save the report',
-                    icon: const Icon(Icons.save_alt_rounded),
-                    onPressed: _saveReport,
-                  ),
-                  IconButton(
-                    tooltip: 'Save the layers as CSV (for a spreadsheet)',
-                    icon: const Icon(Icons.table_chart_outlined),
-                    onPressed: () async {
-                      try {
-                        final saved = await FilePicker.saveFile(
-                          fileName: '${(_name ?? 'gcode').split('.').first}-layers.csv',
-                          bytes: Uint8List.fromList(utf8.encode(layersCsv(s))),
-                        );
-                        if (saved != null && context.mounted) toast(context, 'Layers saved');
-                      } catch (e) {
-                        if (context.mounted) toast(context, 'Could not save: ${cleanError('$e')}', error: true);
-                      }
-                    },
-                  ),
-                ],
-                if (s != null)
-                  IconButton(
-                    tooltip: 'Copy the report',
-                    icon: const Icon(Icons.copy_all_rounded),
-                    onPressed: () => _copy(context, statsText(_name!, s), 'Report copied'),
-                  ),
                 if (_model != null && !_model!.isEmpty)
                   IconButton(
                     tooltip: 'Show the layers',
                     icon: const Icon(Icons.layers_rounded),
                     onPressed: () => _openLayers(null),
                   ),
+                if (s != null) ...[
+                  IconButton(
+                    tooltip: 'Compare with another file',
+                    icon: const Icon(Icons.compare_rounded),
+                    onPressed: _compare,
+                  ),
+                  PopupMenuButton<String>(
+                    tooltip: 'More',
+                    onSelected: (v) async {
+                      switch (v) {
+                        case 'copy':
+                          _copy(context, statsText(_name!, s), 'Report copied');
+                        case 'save':
+                          await _saveReport();
+                        case 'csv':
+                          try {
+                            final saved = await FilePicker.saveFile(
+                              fileName: '${(_name ?? 'gcode').split('.').first}-layers.csv',
+                              bytes: Uint8List.fromList(utf8.encode(layersCsv(s))),
+                            );
+                            if (saved != null && context.mounted) toast(context, 'Layers saved');
+                          } catch (e) {
+                            if (context.mounted) toast(context, 'Could not save: ${cleanError('$e')}', error: true);
+                          }
+                        case 'insert':
+                          await _insertAtLayer();
+                      }
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: 'copy', child: Text('Copy the report')),
+                      PopupMenuItem(value: 'save', child: Text('Save the report (⌘S)')),
+                      PopupMenuItem(value: 'csv', child: Text('Save the layers as CSV (for a spreadsheet)')),
+                      PopupMenuItem(value: 'insert', child: Text('Add a pause or temperature change at a layer…')),
+                    ],
+                  ),
+                ],
               ],
             ),
             body: SingleChildScrollView(

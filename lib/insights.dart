@@ -1025,23 +1025,3 @@ double? averageCost(Iterable<PrintJob> jobs, {required double pricePerKg, requir
   }
   return (early, mid, late);
 }
-
-/// Every job as CSV for a spreadsheet, oldest first: file, status, start
-/// (local, ISO 8601), hours, grams, material, slicer estimate (hours).
-String jobsCsv(Iterable<PrintJob> jobs, {double density = 1.24}) {
-  String q(String s) => s.contains(RegExp('[",\\n]')) ? '"${s.replaceAll('"', '""')}"' : s;
-  final sorted = [...jobs]..sort((a, b) => a.start.compareTo(b.start));
-  return [
-    'file,status,start,hours,grams,material,estimate_hours',
-    for (final j in sorted)
-      [
-        q(j.filename),
-        j.status,
-        j.start.toIso8601String().split('.').first,
-        (j.duration / 3600).toStringAsFixed(2),
-        gramsFromMm(j.filament, density).toStringAsFixed(1),
-        q(j.material ?? ''),
-        j.estimate == null ? '' : (j.estimate! / 3600).toStringAsFixed(2),
-      ].join(','),
-  ].join('\n');
-}

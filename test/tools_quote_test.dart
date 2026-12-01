@@ -15,14 +15,6 @@ class _Fake extends MoonrakerClient {
   Future<List<String>> snapshotFiles() async => const [];
 }
 
-class _WithHistory extends _Fake {
-  @override
-  Future<List<PrintJob>> allHistory() async => [
-        for (var i = 0; i < 12; i++)
-          PrintJob('p$i.gcode', 'completed', DateTime.now().subtract(Duration(days: i * 3)), 3600, 3000, true),
-      ];
-}
-
 class _WithSpools extends _Fake {
   @override
   Future<bool> hasSpoolman() async => true;
@@ -75,34 +67,28 @@ void main() {
     expect(find.text('\$5.00'), findsOneWidget);
   });
 
-  testWidgets('workshop stats offer the prints as CSV', (t) async {
-    SharedPreferences.setMockInitialValues({});
-    await settings.load();
-    t.view.physicalSize = const Size(390, 844);
-    t.view.devicePixelRatio = 1;
-    addTearDown(t.view.reset);
-    await t.pumpWidget(MaterialApp(
-        home: WorkshopPage(client: _WithHistory(), printer: const Printer(name: 'K2 Plus', host: 'fake.local'))));
-    await t.pumpAndSettle();
-    final csv = find.text('Save all prints as CSV'); // in the Export panel with the other exports
-    await t.scrollUntilVisible(csv, 300,
-        scrollable: find.byWidgetPredicate((w) => w is Scrollable && w.axisDirection == AxisDirection.down).first);
-    expect(csv, findsOneWidget);
-    expect(t.takeException(), isNull);
-  });
 
-  testWidgets('spools show about how many metres are left', (t) async {
+  testWidgets('device-kept spools show metres left; with Spoolman they live in its panel', (t) async {
     SharedPreferences.setMockInitialValues({});
     await settings.load();
+    settings.setJsonList('localSpools', [
+      {'name': 'Red', 'material': 'PLA', 'grams': 150.0},
+    ]);
     t.view.physicalSize = const Size(500, 2400);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
-    await t.pumpWidget(MaterialApp(
-        home: WorkshopPage(client: _WithSpools(), printer: const Printer(name: 'K2 Plus', host: 'fake.local'))));
-    await t.pumpAndSettle();
-    await t.ensureVisible(find.text('Filament'));
-    await t.tap(find.text('Filament'));
-    await t.pumpAndSettle();
+    Future<void> open(MoonrakerClient c) async {
+      await t.pumpWidget(MaterialApp(
+          home: WorkshopPage(key: UniqueKey(), client: c, printer: const Printer(name: 'K2 Plus', host: 'fake.local'))));
+      await t.pumpAndSettle();
+      await t.ensureVisible(find.text('Filament'));
+      await t.tap(find.text('Filament'));
+      await t.pumpAndSettle();
+    }
+    await open(_Fake()); // no Spoolman: the device's own spools
     expect(find.textContaining('≈ 50 m'), findsOneWidget); // 150 g of 1.75 mm PLA
+    await open(_WithSpools());
+    expect(find.textContaining('≈ 50 m'), findsNothing);
+    expect(find.text('Each spool is in Tools → Spoolman.'), findsOneWidget);
   });
 }

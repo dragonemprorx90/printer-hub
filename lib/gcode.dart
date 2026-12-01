@@ -682,6 +682,37 @@ class _LayerViewState extends State<LayerView> {
     _go(to);
   }
 
+  /// The current layer's lines by feature, as a sheet.
+  Future<void> _layerNumbers(GcodeModel m) => showModalBottomSheet(
+    context: context,
+    showDragHandle: true,
+    builder: (ctx) => SafeArea(
+      child: ListView(
+        shrinkWrap: true,
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        children: [
+          Text('Layer ${_layer + 1} · Z ${m.z[_layer.clamp(0, m.z.length - 1)].toStringAsFixed(2)} mm', style: T.title),
+          const SizedBox(height: 8),
+          for (final (name, mm) in layerBreakdown(m, _layer))
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 3),
+              child: Row(
+                children: [
+                  if (name != 'Travel' && m.typeNames.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: CircleAvatar(radius: 5, backgroundColor: featureColor(name)),
+                    ),
+                  Expanded(child: Text(name)),
+                  Text('${(mm / 1000).toStringAsFixed(2)} m', style: T.value.copyWith(fontSize: 14)),
+                ],
+              ),
+            ),
+        ],
+      ),
+    ),
+  );
+
   /// Saves what the view shows as a PNG.
   Future<void> _savePng() async {
     try {
@@ -852,47 +883,19 @@ class _LayerViewState extends State<LayerView> {
         icon: const Icon(Icons.align_vertical_bottom_rounded),
         selectedIcon: Icon(Icons.align_vertical_bottom_rounded, color: C.accent),
       ),
-      IconButton(tooltip: 'Save as a picture', onPressed: _savePng, icon: const Icon(Icons.image_outlined)),
-      IconButton(
-        tooltip: 'Keyboard shortcuts',
-        onPressed: () => showSlicerShortcuts(context),
-        icon: const Icon(Icons.keyboard_outlined),
-      ),
-      IconButton(
-        tooltip: 'This layer in numbers',
-        onPressed: () => showModalBottomSheet(
-          context: context,
-          showDragHandle: true,
-          builder: (ctx) => SafeArea(
-            child: ListView(
-              shrinkWrap: true,
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-              children: [
-                Text(
-                  'Layer ${_layer + 1} · Z ${m.z[_layer.clamp(0, m.z.length - 1)].toStringAsFixed(2)} mm',
-                  style: T.title,
-                ),
-                const SizedBox(height: 8),
-                for (final (name, mm) in layerBreakdown(m, _layer))
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 3),
-                    child: Row(
-                      children: [
-                        if (name != 'Travel' && m.typeNames.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(right: 8),
-                            child: CircleAvatar(radius: 5, backgroundColor: featureColor(name)),
-                          ),
-                        Expanded(child: Text(name)),
-                        Text('${(mm / 1000).toStringAsFixed(2)} m', style: T.value.copyWith(fontSize: 14)),
-                      ],
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-        icon: const Icon(Icons.analytics_outlined),
+      // Rarer view actions in ⋯ (studio: no crowded toolbar).
+      PopupMenuButton<String>(
+        tooltip: 'More',
+        onSelected: (v) => switch (v) {
+          'numbers' => _layerNumbers(m),
+          'png' => _savePng(),
+          _ => showSlicerShortcuts(context),
+        },
+        itemBuilder: (_) => const [
+          PopupMenuItem(value: 'numbers', child: Text('This layer in numbers')),
+          PopupMenuItem(value: 'png', child: Text('Save as a picture')),
+          PopupMenuItem(value: 'keys', child: Text('Keyboard shortcuts')),
+        ],
       ),
       IconButton(
         tooltip: _grid ? 'Hide the 50 mm grid' : 'Show a 50 mm grid',

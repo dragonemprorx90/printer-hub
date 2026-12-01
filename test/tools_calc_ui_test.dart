@@ -8,6 +8,11 @@ import 'package:printer_hub/tools_calc.dart';
 import 'package:printer_hub/tools_calc_page.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// A panel title, whichever case the current Panel style draws it in.
+Finder panelTitle(String title, {bool skipOffstage = true}) => find.byWidgetPredicate(
+    (w) => w is Text && w.data?.toLowerCase() == title.toLowerCase(),
+    skipOffstage: skipOffstage);
+
 void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
@@ -120,8 +125,8 @@ void main() {
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     await t.pumpWidget(MaterialApp(home: CalcPage(calc: calcById('flow_wall')!)));
-    final fields = t.getTopLeft(find.text('WHAT YOU HAVE'));
-    final answer = t.getTopLeft(find.text('ANSWER'));
+    final fields = t.getTopLeft(panelTitle('What you have'));
+    final answer = t.getTopLeft(panelTitle('Answer'));
     expect(answer.dx, greaterThan(fields.dx + 300));
   });
 

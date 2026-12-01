@@ -36,6 +36,11 @@ class _Fake extends MoonrakerClient {
   Future<List<String>> snapshotFiles() async => const [];
 }
 
+/// A panel title, whichever case the current Panel style draws it in.
+Finder panelTitle(String title, {bool skipOffstage = true}) => find.byWidgetPredicate(
+    (w) => w is Text && w.data?.toLowerCase() == title.toLowerCase(),
+    skipOffstage: skipOffstage);
+
 void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
@@ -124,7 +129,7 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('Currency'));
     await t.pumpAndSettle();
-    expect(find.text('COST ESTIMATE'), findsOneWidget);
+    expect(panelTitle('Cost estimate'), findsOneWidget);
     expect(t.takeException(), isNull);
   });
 

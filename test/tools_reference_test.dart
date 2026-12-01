@@ -641,15 +641,22 @@ void main() {
       expect(find.text('Takes at least'), findsWidgets);
       expect(find.textContaining('[gcode_arcs]'), findsOneWidget);
       expect(find.byTooltip('Show the layers'), findsOneWidget);
-      expect(find.text('TIME PER LAYER'), findsOneWidget);
-      expect(find.text('CHANGES DURING THE PRINT'), findsOneWidget);
+      expect(panelTitle('Time per layer'), findsOneWidget);
+      expect(panelTitle('Changes during the print'), findsOneWidget);
       expect(find.byTooltip('Compare with another file'), findsOneWidget);
-      expect(find.byTooltip('Save the report'), findsOneWidget);
+      await t.tap(find.byTooltip('More').first); // the rarer actions are in ⋯
+      await t.pumpAndSettle();
+      expect(find.text('Save the report (⌘S)'), findsOneWidget);
+      expect(find.text('Copy the report'), findsOneWidget);
+      await t.tapAt(const Offset(5, 5)); // close the menu
+      await t.pumpAndSettle();
       await t.enterText(find.widgetWithText(TextField, 'M600, SET_PRESSURE_ADVANCE, ;TYPE:Support…'), 'M600');
       await t.pump();
       expect(find.textContaining(': M600'), findsOneWidget);
       // Add at a layer: the dialog checks the layer and the temperature.
-      await t.tap(find.byTooltip('Add a pause or temperature change at a layer (saves a copy)'));
+      await t.tap(find.byTooltip('More').first);
+      await t.pumpAndSettle();
+      await t.tap(find.text('Add a pause or temperature change at a layer…'));
       await t.pumpAndSettle();
       await t.enterText(find.widgetWithText(TextField, 'Before layer (1–2)'), '9');
       await t.pump();
