@@ -2630,6 +2630,8 @@ Each action kept its one home; nothing was removed from the app.
 | Home card, long-press sheet | Light, Pause, Resume, Print again, Heaters off | Printer page (Overview); the sheet's "Overview" row goes there |
 | Home card, long-press sheet | Console | Printer page ⋯ menu |
 | Home card, long-press sheet | Workshop | Printer page ⋯ menu → Workshop (the sheet has a Tools row) |
+| Help → Print problems (its own list) | A second print-problem guide | Help → Print problems now shows the Tools troubleshooter (tickable fixes, calculator links); Tools opens it there |
+| Help → Materials (its own guide) | A second materials guide | Help → Materials now shows the Tools materials screen (compare, help me choose, drying); Tools opens it there |
 
 Bug fixed along the way (not counted): a refused websocket handshake no longer raises an uncaught error; its reason shows as the link error
 Bug fixed in the audit (not counted): upload progress and Cancel over the home bridge were not real; there it now shows "Uploading · Stop after this file" and stops the rest of a batch
