@@ -22,12 +22,12 @@ void main() {
       [near, far],
       [far, near],
     ]) {
-      final img = rasterize(order, frame(2));
+      final img = rasterize(order, frame(2)).$1;
       expect(px(img, 50, 55, 0), greaterThan(100)); // red
       expect(px(img, 50, 55, 2), 0);
       expect(px(img, 50, 55, 3), 255);
     }
-    expect(px(rasterize([near], frame(1)), 2, 2, 3), 0); // nothing drawn there: transparent
+    expect(px(rasterize([near], frame(1)).$1, 2, 2, 3), 0); // nothing drawn there: transparent
   });
 
   test('a decal flush on a cover always shows', () {
@@ -37,32 +37,42 @@ void main() {
       [cover, decal],
       [decal, cover],
     ]) {
-      expect(px(rasterize(order, frame(2)), 50, 55, 0), 0); // the black logo, not the white cover
+      expect(px(rasterize(order, frame(2)).$1, 50, 55, 0), 0); // the black logo, not the white cover
     }
   });
 
   test('glass tints what is behind it and never covers what is in front', () {
     final back = RasterGroup(tri(50), null, Uint32List.fromList([0xFFFFFFFF]));
     final glass = RasterGroup(tri(0), null, Uint32List.fromList([(rasterDarkGlass << 24) | 0x000000]));
-    final r = px(rasterize([back, glass], frame(2)), 50, 55, 0);
+    final r = px(rasterize([back, glass], frame(2)).$1, 50, 55, 0);
     expect(r, greaterThan(20)); // the white behind still shows through
     expect(r, lessThan(200)); // darkened by the smoked glass
     final front = RasterGroup(tri(-50), null, Uint32List.fromList([0xFFFF0000]));
-    final img = rasterize([back, glass, front], frame(3));
+    final img = rasterize([back, glass, front], frame(3)).$1;
     expect(px(img, 50, 55, 2), 0); // the red part in front of the glass is untouched
     expect(px(img, 50, 55, 0), greaterThan(100));
   });
 
   test('inside parts are only drawn in the see-through view', () {
     final inner = RasterGroup(tri(0), null, Uint32List.fromList([(rasterInside << 24) | 0x00FF00]));
-    expect(px(rasterize([inner], frame(1)), 50, 55, 3), 0);
-    expect(px(rasterize([inner], frame(1, cutaway: true)), 50, 55, 1), greaterThan(100));
+    expect(px(rasterize([inner], frame(1)).$1, 50, 55, 3), 0);
+    expect(px(rasterize([inner], frame(1, cutaway: true)).$1, 50, 55, 1), greaterThan(100));
+  });
+
+  test('the depth buffer marks solid parts, not glass', () {
+    final solid = RasterGroup(tri(0), null, Uint32List.fromList([0xFFFF0000]));
+    final glass = RasterGroup(tri(-50), null, Uint32List.fromList([(rasterGlass << 24) | 0xFFFFFF]));
+    final (_, depth) = rasterize([solid, glass], frame(2));
+    expect(depth[55 * 100 + 50], closeTo(1 / 100, 1e-4)); // the solid part 100 mm away, not the glass at 50
+    expect(depth[2 * 100 + 2], 0); // empty
   });
 
   test('the background worker returns the same picture', () async {
-    final g = [RasterGroup(tri(0), null, Uint32List.fromList([0xFFFF0000]))];
+    final g = [
+      RasterGroup(tri(0), null, Uint32List.fromList([0xFFFF0000])),
+    ];
     final w = await TwinRasterWorker.start(g);
     addTearDown(w.dispose);
-    expect(await w.render(frame(1)), rasterize(g, frame(1)));
+    expect((await w.render(frame(1)))!.$1, rasterize(g, frame(1)).$1);
   });
 }

@@ -92,3 +92,10 @@ Dev only (nothing released). Each item is real, working and checked: `flutter an
 58. Pick the chamber heater and chamber temperature from the printer's own heaters and sensors, or None, or Automatic (the app's guess).
 59. Add a Klipper object by name when the printer has one the app doesn't pick up; added ones can be deleted again.
 60. Reset puts everything back to the app's defaults. Saved per printer on this device; nothing is sent to the printer.
+
+## Live 3D: approved models and depth-tested drawing (2026-12-01)
+45n. New K2 Plus and U1 models, approved by the user: the U1 from kitek's original parts with the user's Bullet Bill door knob, true blacks and a dark smoked door; the K2 Plus from the user's K2_BODY model, silver frame, black walls, smoked door and lid, and the real toolhead.
+45o. Drawn with a depth buffer (lib/twin_raster.dart, in a background isolate): parts lying flush on each other can't break through each other any more, at any angle.
+45p. The part and the next moves are hidden where a solid part is in front of them, but still show through glass.
+45q. The nozzle drop line isn't drawn over these printers any more (it showed through the covers); the toolhead shows where it is.
+45r. The camera frames the whole printer body, and a view opened before the printer reported its type switches to the right model once it does.

@@ -38,6 +38,13 @@ class TwinModel {
   /// Smooth-shading normals per triangle corner (int8 x 9, scaled by 127), from
   /// the export's `.nrm` files. Null: flat shading.
   final Int8List? frameNormals, bedNormals, gantryNormals, headNormals;
+
+  /// Size of the whole printer (largest side of its frame, mm); 0 if unknown.
+  final double span;
+
+  /// How big the camera has to frame: the whole printer body, or (plain models)
+  /// the bed and nozzle height.
+  double get viewSize => math.max(span, [size[0], size[1], tipZ + 200].reduce(math.max));
   // Same codes as twin_raster.dart. darkGlassA: dark smoked glass (the U1 door).
   static const shellA = rasterShell, glassA = rasterGlass, insideA = rasterInside, decalA = rasterDecal;
   static const darkGlassA = rasterDarkGlass; // insideA: only drawn in the cutaway view
@@ -56,6 +63,7 @@ class TwinModel {
     this.bedNormals,
     this.gantryNormals,
     this.headNormals,
+    this.span = 0,
   });
 
   /// The groups for the depth-buffered renderer, in the painter's order.
@@ -110,6 +118,10 @@ class TwinModel {
         bedNormals: await normals('bed', bd),
         gantryNormals: await normals('gantry', ga),
         headNormals: await normals('head', hd),
+        span: () {
+          final (lo, hi) = meshBounds(st);
+          return [for (var k = 0; k < 3; k++) hi[k] - lo[k]].reduce(math.max);
+        }(),
       );
     } catch (_) {
       return null;
@@ -241,6 +253,10 @@ class TwinPainter extends CustomPainter {
   /// The printer drawn with depth testing (twin_raster.dart); null until the
   /// first frame is ready, then the triangles below are only the fallback.
   final ui.Image? image;
+
+  /// [image]'s depth buffer (1/depth per pixel, 0 empty): part lines behind a
+  /// solid surface are left out, so they don't show through covers.
+  final Float32List? depth;
   final List<double> _camAt; // the camera when made: it is changed in place
   static final _none = Float32List(0);
 
@@ -253,6 +269,7 @@ class TwinPainter extends CustomPainter {
     this.cutaway = false,
     Float32List? upcoming,
     this.image,
+    this.depth,
     required this.frame,
     required this.bed,
     required this.metal,
@@ -401,6 +418,19 @@ class TwinPainter extends CustomPainter {
       _paintTriangles(canvas, view);
     }
 
+    // Lines have no depth test of their own: with a depth-tested picture, a
+    // segment whose middle is behind a solid surface is skipped.
+    final dep = img == null ? null : depth;
+    final ds = img == null ? 1.0 : img.width / size.width;
+    final mid = Float32List(2);
+    bool hidden(double x1, double y1, double x2, double y2, double z) {
+      if (dep == null) return false;
+      final d = view.project((x1 + x2) / 2, (y1 + y2) / 2, z, mid, 0);
+      final px = (mid[0] * ds).floor(), py = (mid[1] * ds).floor();
+      if (px < 0 || py < 0 || px >= img!.width || py >= img.height) return false;
+      return dep[py * img.width + px] > 1.003 / d;
+    }
+
     // Where it is heading: the next moves, faint.
     final ahead = Paint()
       ..color = now.withValues(alpha: 0.35)
@@ -408,23 +438,28 @@ class TwinPainter extends CustomPainter {
     final a = Float32List(4);
     for (var i = 0; i + 4 < upcoming.length; i += 5) {
       final z = upcoming[i + 2] + pose.bedZ;
+      if (hidden(upcoming[i], upcoming[i + 1], upcoming[i + 3], upcoming[i + 4], z)) continue;
       view.project(upcoming[i], upcoming[i + 1], z, a, 0);
       view.project(upcoming[i + 3], upcoming[i + 4], z, a, 2);
       canvas.drawLine(Offset(a[0], a[1]), Offset(a[2], a[3]), ahead);
     }
 
     // Where the nozzle is over the bed: a thin drop line and a dot (depth cue).
-    final tip = Float32List(4);
-    view.project(pose.hx, pose.hy, m.tipZ, tip, 0);
-    view.project(pose.hx, pose.hy, pose.bedZ + 0.5, tip, 2);
-    canvas.drawLine(
-      Offset(tip[0], tip[1]),
-      Offset(tip[2], tip[3]),
-      Paint()
-        ..color = now.withValues(alpha: 0.5)
-        ..strokeWidth = 1,
-    );
-    canvas.drawCircle(Offset(tip[2], tip[3]), 3.5, Paint()..color = now);
+    // Not over a printer drawn with depth testing: lines have no depth, so it
+    // would show through the covers; the toolhead is visible in place anyway.
+    if (img == null || m.frameTint == null) {
+      final tip = Float32List(4);
+      view.project(pose.hx, pose.hy, m.tipZ, tip, 0);
+      view.project(pose.hx, pose.hy, pose.bedZ + 0.5, tip, 2);
+      canvas.drawLine(
+        Offset(tip[0], tip[1]),
+        Offset(tip[2], tip[3]),
+        Paint()
+          ..color = now.withValues(alpha: 0.5)
+          ..strokeWidth = 1,
+      );
+      canvas.drawCircle(Offset(tip[2], tip[3]), 3.5, Paint()..color = now);
+    }
 
     // ponytail: the part is drawn over the printer (no depth test for lines), so it
     // shows through the frame like an x-ray. Fine for watching a job.
@@ -442,6 +477,7 @@ class TwinPainter extends CustomPainter {
     ];
     for (var i = 0; i + 4 < printed.length; i += 5) {
       final z = printed[i + 2] + pose.bedZ;
+      if (hidden(printed[i], printed[i + 1], printed[i + 3], printed[i + 4], z)) continue;
       final shade = shades[((printed[i + 2] / top) * 5).clamp(0, 5).round()];
       view.project(printed[i], printed[i + 1], z, s, 0);
       view.project(printed[i + 3], printed[i + 4], z, s, 2);
@@ -455,6 +491,7 @@ class TwinPainter extends CustomPainter {
   bool shouldRepaint(TwinPainter o) =>
       !identical(o.m, m) ||
       !identical(o.image, image) ||
+      !identical(o.depth, depth) ||
       o.pose.hx != pose.hx ||
       o.pose.hy != pose.hy ||
       o.pose.bedZ != pose.bedZ ||
@@ -581,6 +618,7 @@ class _PrinterTwinState extends State<PrinterTwin> {
   // `flutter test`, where the triangle fallback is drawn.
   TwinRasterWorker? _raster;
   ui.Image? _img;
+  Float32List? _depth;
   String? _wantKey;
   // The drawn part is rebuilt only when the job, Z or progress changes, not on
   // every status tick (temperatures, fans…).
@@ -614,7 +652,7 @@ class _PrinterTwinState extends State<PrinterTwin> {
   void _preset(String v) {
     final m = _m;
     if (m == null) return;
-    final big = [m.size[0], m.size[1], m.tipZ + 200].reduce(math.max);
+    final big = m.viewSize;
     setState(() {
       _follow = false;
       _cam = switch (v) {
@@ -632,19 +670,25 @@ class _PrinterTwinState extends State<PrinterTwin> {
     _sub = c.stream.listen((_) => _onStatus());
   }
 
+  String? _modelId; // the model shown ('k2plus', 'u1'), null for the plain plate
+
   Future<void> _load() async {
     final id = TwinModel.idFor(c);
+    _modelId = id;
     final m = (id == null ? null : await TwinModel.load(id)) ?? TwinModel.plain(c.status.axisMax);
-    if (!mounted) return;
+    if (!mounted || id != _modelId) return;
     if (!Platform.environment.containsKey('FLUTTER_TEST')) {
       TwinRasterWorker.start(m.rasterGroups).then((w) {
-        if (!mounted) return w.dispose();
+        if (!mounted || id != _modelId) return w.dispose();
+        final old = _raster;
+        _wantKey = null;
         setState(() => _raster = w);
+        old?.dispose();
       });
     }
     setState(() {
       _m = m;
-      final big = [m.size[0], m.size[1], m.tipZ + 200].reduce(math.max);
+      final big = m.viewSize;
       _cam = Camera(-math.pi / 2 - 0.5, 0.42, big * 2.3, 0, 0, m.tipZ * 0.45);
     });
     _onStatus();
@@ -652,6 +696,8 @@ class _PrinterTwinState extends State<PrinterTwin> {
 
   void _onStatus() {
     if (!mounted) return;
+    // Opened before the printer said what it is: switch to its model once it does.
+    if (_m != null && _modelId == null && TwinModel.idFor(c) != null) _load();
     final s = c.status;
     final f = s.filename;
     // Also load a just-finished job, so opening the view after it ends still shows the part.
@@ -716,7 +762,10 @@ class _PrinterTwinState extends State<PrinterTwin> {
   void _requestFrame(TwinPose pose, Size size, List<Color> colors) {
     final w = _raster;
     if (w == null || size.isEmpty || !size.isFinite) return;
-    final scale = math.min(MediaQuery.devicePixelRatioOf(context), 1.5); // ponytail: 1.5x is sharp enough; 2x costs ~80% more per frame
+    final scale = math.min(
+      MediaQuery.devicePixelRatioOf(context),
+      1.5,
+    ); // ponytail: 1.5x is sharp enough; 2x costs ~80% more per frame
     final pw = (size.width * scale).round(), ph = (size.height * scale).round();
     final v = Projection(_cam, Size(pw.toDouble(), ph.toDouble()));
     final view = [v.ex, v.ey, v.ez, v.fx, v.fy, v.fz, v.rx, v.ry, v.ux, v.uy, v.uz, v.focal, v.cx, v.cy];
@@ -726,12 +775,16 @@ class _PrinterTwinState extends State<PrinterTwin> {
     final key = [pw, ph, ...view, ...offsets, ...argb, _cutaway].join(',');
     if (key == _wantKey) return;
     _wantKey = key;
-    w.render(RasterFrame(pw, ph, view, offsets, argb, _cutaway)).then((px) {
-      if (px == null || !mounted) return;
+    w.render(RasterFrame(pw, ph, view, offsets, argb, _cutaway)).then((r) {
+      if (r == null || !mounted) return;
+      final (px, depth) = r;
       ui.decodeImageFromPixels(px, pw, ph, ui.PixelFormat.rgba8888, (img) {
         if (!mounted) return img.dispose();
         final old = _img;
-        setState(() => _img = img);
+        setState(() {
+          _img = img;
+          _depth = depth;
+        });
         old?.dispose();
       });
     });
@@ -853,6 +906,7 @@ class _PrinterTwinState extends State<PrinterTwin> {
                           print: ink,
                           now: Color.lerp(ink, Colors.white, 0.45)!,
                           image: _img,
+                          depth: _depth,
                         ),
                       );
                     },

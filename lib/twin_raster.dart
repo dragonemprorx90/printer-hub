@@ -34,13 +34,20 @@ class RasterFrame {
   const RasterFrame(this.width, this.height, this.view, this.offsets, this.groupColors, this.cutaway);
 
   List<Object> toMessage() => [width, height, view, offsets, groupColors, cutaway];
-  static RasterFrame fromMessage(List m) => RasterFrame(m[0] as int, m[1] as int, (m[2] as List).cast<double>(),
-      (m[3] as List).cast<double>(), (m[4] as List).cast<int>(), m[5] as bool);
+  static RasterFrame fromMessage(List m) => RasterFrame(
+    m[0] as int,
+    m[1] as int,
+    (m[2] as List).cast<double>(),
+    (m[3] as List).cast<double>(),
+    (m[4] as List).cast<int>(),
+    m[5] as bool,
+  );
 }
 
-/// RGBA pixels (not premultiplied) of [groups] seen as [f] describes; empty
-/// pixels are fully transparent.
-Uint8List rasterize(List<RasterGroup> groups, RasterFrame f) {
+/// RGBA pixels (not premultiplied) of [groups] seen as [f] describes, and the
+/// depth buffer (1/depth per pixel, 0 = empty; glass leaves no depth) so lines
+/// drawn on top can be hidden behind solid parts. Empty pixels are transparent.
+(Uint8List, Float32List) rasterize(List<RasterGroup> groups, RasterFrame f) {
   final w = f.width, h = f.height, view = f.view;
   final ex = view[0], ey = view[1], ez = view[2], fx = view[3], fy = view[4], fz = view[5];
   final rx = view[6], ry = view[7], ux = view[8], uy = view[9], uz = view[10];
@@ -160,7 +167,16 @@ Uint8List rasterize(List<RasterGroup> groups, RasterFrame f) {
         if (area > 0) continue;
       }
       if (see) {
-        glass.add((sz[0] + sz[1] + sz[2], gi, i, mat == rasterGlass ? 0.22 : mat == rasterDarkGlass ? 0.62 : 0.06));
+        glass.add((
+          sz[0] + sz[1] + sz[2],
+          gi,
+          i,
+          mat == rasterGlass
+              ? 0.22
+              : mat == rasterDarkGlass
+              ? 0.62
+              : 0.06,
+        ));
         continue;
       }
       shade(g, i, tv == 0 ? f.groupColors[gi] : (0xFF000000 | (tv & 0xFFFFFF)));
@@ -185,7 +201,7 @@ Uint8List rasterize(List<RasterGroup> groups, RasterFrame f) {
     out[p * 4 + 2] = rgb[p * 3 + 2].round().clamp(0, 255);
     out[p * 4 + 3] = (a * 255).round();
   }
-  return out;
+  return (out, invDepth);
 }
 
 /// Renders frames in a background isolate that keeps the model, so orbiting
@@ -195,11 +211,17 @@ class TwinRasterWorker {
   final SendPort _send;
   final ReceivePort _recv;
   final Isolate _iso;
-  Completer<Uint8List>? _busy;
-  (RasterFrame, Completer<Uint8List?>)? _next;
+  Completer<(Uint8List, Float32List)>? _busy;
+  (RasterFrame, Completer<(Uint8List, Float32List)?>)? _next;
 
   TwinRasterWorker._(this._send, this._recv, this._iso) {
-    _recv.listen((m) => _busy?.complete((m as TransferableTypedData).materialize().asUint8List()));
+    _recv.listen((m) {
+      final l = m as List;
+      _busy?.complete((
+        (l[0] as TransferableTypedData).materialize().asUint8List(),
+        (l[1] as TransferableTypedData).materialize().asFloat32List(),
+      ));
+    });
   }
 
   static Future<TwinRasterWorker> start(List<RasterGroup> groups) async {
@@ -209,24 +231,26 @@ class TwinRasterWorker {
     final data = ReceivePort();
     send.send([
       data.sendPort,
-      [for (final g in groups) [g.v, g.n, g.tint]],
+      [
+        for (final g in groups) [g.v, g.n, g.tint],
+      ],
     ]);
     return TwinRasterWorker._(send, data, iso);
   }
 
-  /// The pixels for [f], or null if a newer frame replaced this one first.
-  Future<Uint8List?> render(RasterFrame f) {
+  /// The pixels and depth for [f], or null if a newer frame replaced this one first.
+  Future<(Uint8List, Float32List)?> render(RasterFrame f) {
     if (_busy != null) {
       _next?.$2.complete(null);
-      final c = Completer<Uint8List?>();
+      final c = Completer<(Uint8List, Float32List)?>();
       _next = (f, c);
       return c.future;
     }
     return _run(f);
   }
 
-  Future<Uint8List?> _run(RasterFrame f) async {
-    final c = _busy = Completer<Uint8List>();
+  Future<(Uint8List, Float32List)?> _run(RasterFrame f) async {
+    final c = _busy = Completer<(Uint8List, Float32List)>();
     _send.send(f.toMessage());
     final px = await c.future;
     _busy = null;
@@ -260,7 +284,11 @@ class TwinRasterWorker {
         ];
         return;
       }
-      reply!.send(TransferableTypedData.fromList([rasterize(groups, RasterFrame.fromMessage(m as List))]));
+      final (px, depth) = rasterize(groups, RasterFrame.fromMessage(m as List));
+      reply!.send([
+        TransferableTypedData.fromList([px]),
+        TransferableTypedData.fromList([depth]),
+      ]);
     });
   }
 }
