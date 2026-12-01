@@ -1,0 +1,675 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show KeyDownEvent, KeyRepeatEvent, LogicalKeyboardKey, rootBundle;
+
+import 'gcode.dart';
+import 'mesh.dart';
+import 'moonraker.dart';
+import 'orca_link.dart' show orcaModel;
+import 'ui.dart';
+
+/// Live 3D view of a printer: its model with the toolhead, gantry and bed placed
+/// from the live status, and the job drawn on the bed up to the current height.
+/// Built from the printer's data, not the camera.
+///
+/// The models (`assets/printers/ID/`) come in moving groups, bed centre origin,
+/// bed top z 0: static (frame), bed (moves in Z), gantry (follows the head's Y)
+/// and head (nozzle tip at its origin). Made by work/twin/export.py.
+class TwinModel {
+  final Float32List frame, bed, gantry, head;
+  final List<double> size; // printable x, y, z (mm)
+  final double tipZ; // nozzle tip height in the model, above the bed at rest
+  const TwinModel(this.frame, this.bed, this.gantry, this.head, this.size, this.tipZ);
+
+  /// A plain plate and a nozzle cone for printers without a model (plotter, others).
+  factory TwinModel.plain(List<double> size) =>
+      TwinModel(Float32List(0), _plate(size), Float32List(0), _cone(), size, math.max(60, size[2] * 0.6));
+
+  static final _cache = <String, Future<TwinModel?>>{};
+
+  /// Which bundled model fits this printer, if any.
+  static String? idFor(MoonrakerClient c) {
+    if (c.isSnapmaker) return 'u1';
+    return (orcaModel(c)['model'] ?? '').contains('K2 Plus') ? 'k2plus' : null;
+  }
+
+  static Future<TwinModel?> load(String id) => _cache.putIfAbsent(id, () async {
+        try {
+          // Parsed off the UI thread, so opening the printer page doesn't freeze.
+          Future<Float32List> part(String p) async =>
+              compute(_stlTriangles, (await rootBundle.load('assets/printers/$id/$p.stl')).buffer.asUint8List());
+          final meta = jsonDecode(await rootBundle.loadString('assets/printers/$id/meta.json')) as Map;
+          return TwinModel(await part('static'), await part('bed'), await part('gantry'), await part('head'),
+              [for (final v in meta['bed'] as List) (v as num).toDouble()], (meta['tipZ'] as num).toDouble());
+        } catch (_) {
+          return null;
+        }
+      });
+}
+
+Float32List _stlTriangles(Uint8List b) => parseStl(b).v;
+
+Float32List _plate(List<double> s) {
+  final (w, d) = (s[0] / 2, s[1] / 2);
+  return Float32List.fromList([-w, -d, 0, w, -d, 0, w, d, 0, -w, -d, 0, w, d, 0, -w, d, 0]);
+}
+
+Float32List _cone() {
+  final out = <double>[];
+  for (var i = 0; i < 12; i++) {
+    final a = i * math.pi / 6, b = (i + 1) * math.pi / 6;
+    out.addAll([0, 0, 0, 8 * math.cos(a), 8 * math.sin(a), 20, 8 * math.cos(b), 8 * math.sin(b), 20]);
+  }
+  return Float32List.fromList(out);
+}
+
+/// Where the moving groups go for a toolhead position [pos] (x, y, z in printer
+/// coordinates, origin at the bed's front-left corner).
+class TwinPose {
+  final double hx, hy, bedZ;
+  const TwinPose(this.hx, this.hy, this.bedZ);
+
+  factory TwinPose.of(TwinModel m, List<double> pos) {
+    final (w, d) = (m.size[0], m.size[1]);
+    final x = pos.isNotEmpty ? pos[0].clamp(0.0, w) : w / 2;
+    final y = pos.length > 1 ? pos[1].clamp(0.0, d) : d / 2;
+    final z = pos.length > 2 ? pos[2].clamp(0.0, m.size[2]) : 0.0;
+    // The head stays at its height; the bed comes up to it: bed top = tip - Z.
+    return TwinPose(x - w / 2, y - d / 2, m.tipZ - z);
+  }
+}
+
+/// The printed part so far: extrusion segments of every layer at or below [z],
+/// thinned to at most [cap] (every n-th one) so drawing stays fast.
+/// x1, y1, layer z, x2, y2 per segment, in model coordinates (bed centred).
+Float32List printedSoFar(GcodeModel g, double z, List<double> size, {int cap = 40000, double? progress}) {
+  var n = 0;
+  // With [progress] (0..1 through the file's moves) the part grows move by move
+  // inside the current layer, not a whole layer at a time.
+  final upTo = progress == null ? null : (g.segments * progress.clamp(0.0, 1.0)).round();
+  for (var i = 0; i < g.layers.length && g.z[i] <= z + 1e-3; i++) {
+    n += g.layers[i].length ~/ 4;
+  }
+  if (upTo != null) n = math.min(n, upTo);
+  final step = math.max(1, (n / cap).ceil());
+  final out = <double>[];
+  final (cx, cy) = (size[0] / 2, size[1] / 2);
+  var k = 0;
+  for (var i = 0; i < g.layers.length && g.z[i] <= z + 1e-3; i++) {
+    final l = g.layers[i];
+    for (var j = 0; j < l.length; j += 4, k++) {
+      if (upTo != null && k >= upTo) return Float32List.fromList(out);
+      if (k % step != 0) continue;
+      out.addAll([l[j] - cx, l[j + 1] - cy, g.z[i], l[j + 2] - cx, l[j + 3] - cy]);
+    }
+  }
+  return Float32List.fromList(out);
+}
+
+/// The next [count] moves after [progress] (same layout as [printedSoFar]),
+/// drawn faintly so you can see where the nozzle is heading.
+Float32List nextMoves(GcodeModel g, double progress, List<double> size, {int count = 150}) {
+  final from = (g.segments * progress.clamp(0.0, 1.0)).round();
+  final out = <double>[];
+  final (cx, cy) = (size[0] / 2, size[1] / 2);
+  var k = 0;
+  for (var i = 0; i < g.layers.length && out.length < count * 5; i++) {
+    final l = g.layers[i];
+    if (k + l.length ~/ 4 <= from) {
+      k += l.length ~/ 4;
+      continue;
+    }
+    for (var j = 0; j < l.length && out.length < count * 5; j += 4, k++) {
+      if (k < from) continue;
+      out.addAll([l[j] - cx, l[j + 1] - cy, g.z[i], l[j + 2] - cx, l[j + 3] - cy]);
+    }
+  }
+  return Float32List.fromList(out);
+}
+
+class TwinPainter extends CustomPainter {
+  final TwinModel m;
+  final TwinPose pose;
+  final Camera cam;
+  final Float32List printed; // x1, y1, z, x2, y2 per segment
+  final double layerZ; // the layer printing now (drawn brighter)
+  final Color frame, bed, metal, head, print, now;
+  final bool cutaway; // leave out the frame's near half so you see into the chamber
+  final Float32List upcoming; // the next moves, drawn faintly
+  final List<double> _camAt; // the camera when made: it is changed in place
+  static final _none = Float32List(0);
+
+  TwinPainter(this.m, this.pose, this.cam, this.printed, this.layerZ,
+      {this.cutaway = false,
+      Float32List? upcoming,
+      required this.frame,
+      required this.bed,
+      required this.metal,
+      required this.head,
+      required this.print,
+      required this.now})
+      : upcoming = upcoming ?? _none,
+        _camAt = [cam.yaw, cam.pitch, cam.dist, cam.tx, cam.ty, cam.tz];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final view = Projection(cam, size);
+    // Every triangle of every group, moved into place, with its group's colour.
+    final groups = [
+      (m.frame, 0.0, 0.0, 0.0, frame),
+      (m.bed, 0.0, 0.0, pose.bedZ, bed),
+      (m.gantry, 0.0, pose.hy, 0.0, metal),
+      (m.head, pose.hx, pose.hy, m.tipZ, head),
+    ];
+    final total = groups.fold(0, (n, g) => n + g.$1.length ~/ 9);
+    final pos = Float32List(total * 6), depth = Float32List(total), shade = Float32List(total);
+    final color = List<Color>.filled(total, frame);
+    final order = <int>[];
+    final lx = -view.fx + view.ux * 0.6, ly = -view.fy + view.uy * 0.6, lz = -view.fz + view.uz * 0.6;
+    final ll = math.sqrt(lx * lx + ly * ly + lz * lz);
+    // Depth of the orbit centre: frame triangles nearer than this are the cutaway.
+    final cut = cutaway ? view.project(cam.tx, cam.ty, cam.tz, Float32List(2), 0) * 3 : -1.0;
+    var t = 0;
+    for (final (v, dx, dy, dz, c) in groups) {
+      final isFrame = identical(v, m.frame);
+      for (var i = 0; i < v.length; i += 9, t++) {
+        var dd = 0.0, behind = false;
+        for (var k = 0; k < 3; k++) {
+          final z = view.project(v[i + k * 3] + dx, v[i + k * 3 + 1] + dy, v[i + k * 3 + 2] + dz, pos, t * 6 + k * 2);
+          behind |= z < Projection.near;
+          dd += z;
+        }
+        if (behind || (isFrame && dd < cut)) continue;
+        final ax = v[i + 3] - v[i], ay = v[i + 4] - v[i + 1], az = v[i + 5] - v[i + 2];
+        final bx = v[i + 6] - v[i], by = v[i + 7] - v[i + 1], bz = v[i + 8] - v[i + 2];
+        final nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+        final nl = math.sqrt(nx * nx + ny * ny + nz * nz);
+        shade[t] = nl == 0 ? 0.5 : ((nx * lx + ny * ly + nz * lz) / (nl * ll)).abs();
+        depth[t] = dd;
+        color[t] = c;
+        order.add(t);
+      }
+    }
+    order.sort((a, b) => depth[b].compareTo(depth[a]));
+    final out = Float32List(order.length * 6);
+    final cols = Int32List(order.length * 3);
+    for (var i = 0; i < order.length; i++) {
+      final j = order[i];
+      out.setRange(i * 6, i * 6 + 6, pos, j * 6);
+      final c = color[j], k = 0.35 + 0.65 * shade[j];
+      cols.fillRange(i * 3, i * 3 + 3, Color.from(alpha: 1, red: c.r * k, green: c.g * k, blue: c.b * k).toARGB32());
+    }
+    if (order.isNotEmpty) {
+      canvas.drawVertices(ui.Vertices.raw(ui.VertexMode.triangles, out, colors: cols), BlendMode.dst, Paint());
+    }
+
+    // Where it is heading: the next moves, faint.
+    final ahead = Paint()
+      ..color = now.withValues(alpha: 0.35)
+      ..strokeWidth = 1;
+    final a = Float32List(4);
+    for (var i = 0; i + 4 < upcoming.length; i += 5) {
+      final z = upcoming[i + 2] + pose.bedZ;
+      view.project(upcoming[i], upcoming[i + 1], z, a, 0);
+      view.project(upcoming[i + 3], upcoming[i + 4], z, a, 2);
+      canvas.drawLine(Offset(a[0], a[1]), Offset(a[2], a[3]), ahead);
+    }
+
+    // Where the nozzle is over the bed: a thin drop line and a dot (depth cue).
+    final tip = Float32List(4);
+    view.project(pose.hx, pose.hy, m.tipZ, tip, 0);
+    view.project(pose.hx, pose.hy, pose.bedZ + 0.5, tip, 2);
+    canvas.drawLine(Offset(tip[0], tip[1]), Offset(tip[2], tip[3]),
+        Paint()..color = now.withValues(alpha: 0.5)..strokeWidth = 1);
+    canvas.drawCircle(Offset(tip[2], tip[3]), 3.5, Paint()..color = now);
+
+    // ponytail: the part is drawn over the printer (no depth test for lines), so it
+    // shows through the frame like an x-ray. Fine for watching a job.
+    final s = Float32List(4);
+    final live = Paint()
+      ..color = now
+      ..strokeWidth = 1.8;
+    // Older (lower) layers a little darker than the top so the part's shape reads.
+    final top = layerZ > 0 ? layerZ : 1.0;
+    final shades = [for (var k = 0; k < 6; k++) Paint()..color = Color.lerp(print, const Color(0xFF7A4A1E), (5 - k) / 8)!..strokeWidth = 1.2];
+    for (var i = 0; i + 4 < printed.length; i += 5) {
+      final z = printed[i + 2] + pose.bedZ;
+      final shade = shades[((printed[i + 2] / top) * 5).clamp(0, 5).round()];
+      view.project(printed[i], printed[i + 1], z, s, 0);
+      view.project(printed[i + 3], printed[i + 4], z, s, 2);
+      canvas.drawLine(Offset(s[0], s[1]), Offset(s[2], s[3]), (printed[i + 2] - layerZ).abs() < 1e-3 ? live : shade);
+    }
+  }
+
+  @override
+  // Repaint only when something drawn changed: rebuilds of the page around the
+  // view (a menu opening, a clock ticking) no longer re-sort the whole printer.
+  bool shouldRepaint(TwinPainter o) =>
+      !identical(o.m, m) ||
+      o.pose.hx != pose.hx ||
+      o.pose.hy != pose.hy ||
+      o.pose.bedZ != pose.bedZ ||
+      !listEquals(o._camAt, _camAt) ||
+      !identical(o.printed, printed) ||
+      !identical(o.upcoming, upcoming) ||
+      o.layerZ != layerZ ||
+      o.cutaway != cutaway ||
+      o.frame != frame ||
+      o.bed != bed ||
+      o.metal != metal ||
+      o.head != head ||
+      o.print != print ||
+      o.now != now;
+}
+
+/// The live 3D view: drag to orbit, pinch or scroll to zoom.
+class PrinterTwin extends StatefulWidget {
+  final MoonrakerClient client;
+  final bool fullscreen; // already full screen: no full-screen button
+  const PrinterTwin({super.key, required this.client, this.fullscreen = false});
+  @override
+  State<PrinterTwin> createState() => _PrinterTwinState();
+}
+
+/// The part is drawn in the loaded filament's colour where the printer reports it
+/// (U1 lanes: the lane of the active toolhead), else warm orange. Very dark or
+/// very light filament is pulled towards mid-grey so it still shows on the bed.
+Color partColor(PrinterStatus s) {
+  const fallback = Color(0xFFFFB25C);
+  final ext = s.activeExtruder;
+  final tool = int.tryParse(ext.replaceFirst('extruder', '')) ?? 0;
+  for (final box in s.cfs) {
+    if (box.name != 'Lanes') continue;
+    for (final slot in box.slots) {
+      if (slot.label == 'T$tool' && slot.color != null) {
+        final c = Color(slot.color! | 0xFF000000);
+        final l = c.computeLuminance();
+        return l < 0.05 ? Color.lerp(c, const Color(0xFF9AA3AE), 0.55)! : l > 0.85 ? Color.lerp(c, const Color(0xFF9AA3AE), 0.35)! : c;
+      }
+    }
+  }
+  return fallback;
+}
+
+/// Pen plotter: down when Z is at (or below) the saved pen-down height, else up.
+/// Null for printers, or before the plotter has a saved height.
+bool? penDown(PrinterStatus s) {
+  final zd = (s.plotVars['plot_zdown'] as num?)?.toDouble();
+  final pos = s.toolPosition;
+  if (!s.plotter || zd == null || pos.length < 3) return null;
+  return pos[2] <= zd + 0.05;
+}
+
+/// "1 h 05 left" / "12 min left" for the readout.
+@visibleForTesting
+String timeLeftText(double secs) {
+  final m = (secs / 60).ceil();
+  return m >= 60 ? '${m ~/ 60} h ${(m % 60).toString().padLeft(2, '0')} left' : '$m min left';
+}
+
+GcodeModel _parseGcodeBytes(Uint8List b) => parseGcode(utf8.decode(b, allowMalformed: true));
+GcodeModel _parsePenBytes(Uint8List b) => parsePenGcode(utf8.decode(b, allowMalformed: true));
+
+/// A pen plotter's job: the moves made with the pen down (between PEN_DOWN and
+/// PEN_UP), as one layer at z 0, so the live view draws the picture as it plots.
+GcodeModel parsePenGcode(String text) {
+  double x = 0, y = 0;
+  var down = false, abs = true;
+  final seg = <double>[];
+  double minX = double.infinity, minY = double.infinity, maxX = -double.infinity, maxY = -double.infinity;
+  for (final raw in const LineSplitter().convert(text)) {
+    final semi = raw.indexOf(';');
+    final line = (semi >= 0 ? raw.substring(0, semi) : raw).trim().toUpperCase();
+    if (line.isEmpty) continue;
+    if (line.startsWith('PEN_DOWN')) {
+      down = true;
+      continue;
+    }
+    if (line.startsWith('PEN_UP')) {
+      down = false;
+      continue;
+    }
+    final parts = line.split(RegExp(r'\s+'));
+    if (parts[0] == 'G90') abs = true;
+    if (parts[0] == 'G91') abs = false;
+    if (parts[0] != 'G0' && parts[0] != 'G1') continue;
+    double nx = x, ny = y;
+    for (final p in parts.skip(1)) {
+      final v = p.length > 1 ? double.tryParse(p.substring(1)) : null;
+      if (v == null) continue;
+      if (p[0] == 'X') nx = abs ? v : x + v;
+      if (p[0] == 'Y') ny = abs ? v : y + v;
+    }
+    if (down && (nx != x || ny != y)) {
+      seg.addAll([x, y, nx, ny]);
+      minX = math.min(minX, math.min(x, nx));
+      maxX = math.max(maxX, math.max(x, nx));
+      minY = math.min(minY, math.min(y, ny));
+      maxY = math.max(maxY, math.max(y, ny));
+    }
+    x = nx;
+    y = ny;
+  }
+  if (seg.isEmpty) return GcodeModel(const [], const [], 0, 0, 1, 1);
+  return GcodeModel([Float32List.fromList(seg)], const [0], minX, minY, maxX, maxY);
+}
+
+class _PrinterTwinState extends State<PrinterTwin> {
+  TwinModel? _m;
+  Camera _cam = Camera(0, 0, 1, 0, 0, 0);
+  StreamSubscription<PrinterStatus>? _sub;
+  String? _file; // the job whose toolpath is loaded (or loading)
+  GcodeModel? _g;
+  String? _note;
+  double _scale = 1;
+  bool _follow = false; // keep the nozzle in the middle of the view
+  bool _cutaway = true; // see into closed printers (the U1)
+  // The drawn part is rebuilt only when the job, Z or progress changes, not on
+  // every status tick (temperatures, fans…).
+  String? _sig; // what the view showed at the last rebuild
+  Object? _printedKey;
+  Float32List _printed = Float32List(0);
+
+  Object? _upcomingKey;
+  Float32List? _upcoming;
+  Float32List? _upcomingFor(GcodeModel? g, double progress, List<double> size) {
+    final key = (g, (progress * 1e4).round());
+    if (key != _upcomingKey) {
+      _upcomingKey = key;
+      _upcoming = g == null ? null : nextMoves(g, progress, size);
+    }
+    return _upcoming;
+  }
+
+  Float32List _printedFor(GcodeModel? g, double z, double? progress, List<double> size) {
+    final key = (g, z, progress == null ? null : (progress * 1e4).round());
+    if (key != _printedKey) {
+      _printedKey = key;
+      _printed = g == null ? Float32List(0) : printedSoFar(g, z, size, progress: progress);
+    }
+    return _printed;
+  }
+
+  MoonrakerClient get c => widget.client;
+
+  /// Front, top, or the default three-quarter view (also the reset).
+  void _preset(String v) {
+    final m = _m;
+    if (m == null) return;
+    final big = [m.size[0], m.size[1], m.tipZ + 200].reduce(math.max);
+    setState(() {
+      _follow = false;
+      _cam = switch (v) {
+        'front' => Camera(-math.pi / 2, 0.12, big * 2.2, 0, 0, m.tipZ * 0.5),
+        'top' => Camera(-math.pi / 2, 1.5, big * 2.0, 0, 0, 0),
+        _ => Camera(-math.pi / 2 - 0.5, 0.42, big * 2.3, 0, 0, m.tipZ * 0.45),
+      };
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    _sub = c.stream.listen((_) => _onStatus());
+  }
+
+  Future<void> _load() async {
+    final id = TwinModel.idFor(c);
+    final m = (id == null ? null : await TwinModel.load(id)) ?? TwinModel.plain(c.status.axisMax);
+    if (!mounted) return;
+    setState(() {
+      _m = m;
+      final big = [m.size[0], m.size[1], m.tipZ + 200].reduce(math.max);
+      _cam = Camera(-math.pi / 2 - 0.5, 0.42, big * 2.3, 0, 0, m.tipZ * 0.45);
+    });
+    _onStatus();
+  }
+
+  void _onStatus() {
+    if (!mounted) return;
+    final s = c.status;
+    final f = s.filename;
+    // Also load a just-finished job, so opening the view after it ends still shows the part.
+    final busy = s.state == 'printing' || s.state == 'paused' || s.state == 'complete';
+    if (busy && f != null && f != _file) {
+      _file = f;
+      _g = null;
+      _note = null;
+      _loadToolpath(f);
+    }
+    // Rebuild only when something the view shows changed (not for every fan or
+    // sensor update the printer streams).
+    final pos = s.toolPosition;
+    final sig = [
+      s.online,
+      s.state,
+      f,
+      for (final v in pos.take(3)) (v * 100).round(),
+      (s.progress * 100).round(),
+      (s.hotend / 2).round(),
+      (s.bed / 2).round(),
+      (s.fileProgress * 1e4).round(),
+      s.currentLayer,
+      s.totalLayers,
+      s.eta == null ? null : s.eta! ~/ 60,
+      partColor(s).toARGB32(),
+      s.message,
+    ].join('|');
+    if (sig == _sig) return;
+    _sig = sig;
+    setState(() {});
+  }
+
+  /// Downloads and parses the job once. Huge files, or files while away from
+  /// home, are skipped: the printer still moves, the part just isn't drawn.
+  Future<void> _loadToolpath(String f) async {
+    final size = (c.status.jobMeta['size'] as num?)?.toInt() ?? 0;
+    if (c.viaRelay || size > 60 * 1024 * 1024) {
+      setState(() => _note = c.viaRelay ? 'The part is drawn at home only' : 'File too big to draw');
+      return;
+    }
+    try {
+      final bytes = await c.download(f);
+      final g = await compute(c.status.plotter ? _parsePenBytes : _parseGcodeBytes, bytes);
+      if (mounted && _file == f) setState(() => _g = g);
+    } catch (_) {
+      if (mounted && _file == f) setState(() => _note = 'Could not read the file');
+    }
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final m = _m;
+    if (m == null) return const Center(child: CircularProgressIndicator());
+    final s = c.status;
+    final pos = s.toolPosition;
+    final z = pos.length > 2 ? pos[2] : 0.0;
+    final busy = s.state == 'printing' || s.state == 'paused';
+    // A finished job keeps its whole part on the bed until the next one starts.
+    final done = s.state == 'complete' && _file != null && s.filename == _file;
+    final g = busy || done ? _g : null;
+    final printed = done
+        ? _printedFor(g, double.infinity, null, m.size)
+        : _printedFor(g, z, s.fileProgress, m.size);
+    final layerZ = g == null || done ? -1.0 : g.z.lastWhere((v) => v <= z + 1e-3, orElse: () => -1);
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    final pose = TwinPose.of(m, pos);
+    if (_follow) {
+      _cam
+        ..tx = pose.hx
+        ..ty = pose.hy
+        ..tz = m.tipZ;
+    }
+    final ink = partColor(s);
+    // Hot parts glow: the head towards orange with the nozzle, the bed towards red.
+    final head = Color.lerp(C.accent, const Color(0xFFFF7A2F), (s.hotend - 40).clamp(0, 220) / 220)!;
+    final bed = Color.lerp(const Color(0xFF3A3F47), const Color(0xFF8A3A2E), (s.bed - 35).clamp(0, 75) / 75)!;
+    Widget chip(IconData icon, String tip, VoidCallback onTap, {bool on = false}) => Padding(
+          padding: const EdgeInsets.only(left: 4),
+          child: IconButton.filledTonal(
+            tooltip: tip,
+            isSelected: on,
+            visualDensity: VisualDensity.compact,
+            onPressed: onTap,
+            icon: Icon(icon, size: 18),
+          ),
+        );
+    final label = !s.online
+                ? 'Live 3D view: the printer is offline'
+                : busy
+                    ? 'Live 3D view: printing, ${(s.progress * 100).round()} percent, nozzle at '
+                        '${pos.length > 2 ? 'X ${pos[0].round()}, Y ${pos[1].round()}, Z ${z.toStringAsFixed(1)}' : 'an unknown position'}'
+                    : done
+                        ? 'Live 3D view: print finished, the whole part is shown'
+                        : 'Live 3D view: ${s.state}';
+    return Focus(
+      onKeyEvent: (node, e) {
+        if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
+        final k = e.logicalKey;
+        void orbit(double yaw, double pitch) => setState(() {
+              _cam.yaw += yaw;
+              _cam.pitch = (_cam.pitch + pitch).clamp(-0.05, 1.5);
+            });
+        if (k == LogicalKeyboardKey.arrowLeft) {
+          orbit(0.08, 0);
+        } else if (k == LogicalKeyboardKey.arrowRight) {
+          orbit(-0.08, 0);
+        } else if (k == LogicalKeyboardKey.arrowUp) {
+          orbit(0, 0.06);
+        } else if (k == LogicalKeyboardKey.arrowDown) {
+          orbit(0, -0.06);
+        } else if (k == LogicalKeyboardKey.equal || k == LogicalKeyboardKey.add || k == LogicalKeyboardKey.numpadAdd) {
+          setState(() => _cam.dist = (_cam.dist * 0.9).clamp(150.0, 5000.0));
+        } else if (k == LogicalKeyboardKey.minus || k == LogicalKeyboardKey.numpadSubtract) {
+          setState(() => _cam.dist = (_cam.dist / 0.9).clamp(150.0, 5000.0));
+        } else if (k == LogicalKeyboardKey.keyR) {
+          _preset('iso');
+        } else {
+          return KeyEventResult.ignored;
+        }
+        return KeyEventResult.handled;
+      },
+      child: Stack(children: [
+      Listener(
+        onPointerSignal: (e) {
+          if (e is PointerScrollEvent) {
+            setState(() => _cam.dist = (_cam.dist * math.exp(e.scrollDelta.dy * 0.002)).clamp(150.0, 5000.0));
+          }
+        },
+        child: GestureDetector(
+          onDoubleTap: () => _preset('iso'),
+          onScaleStart: (_) => _scale = 1,
+          onScaleUpdate: (d) => setState(() {
+            if (d.pointerCount >= 2) {
+              _cam.dist = (_cam.dist * _scale / d.scale).clamp(150.0, 5000.0);
+              _scale = d.scale;
+            } else {
+              _cam.yaw -= d.focalPointDelta.dx * 0.01;
+              _cam.pitch = (_cam.pitch + d.focalPointDelta.dy * 0.01).clamp(-0.05, 1.5);
+            }
+          }),
+          child: Semantics(
+           label: label,
+           child: RepaintBoundary(
+            child: CustomPaint(
+            size: Size.infinite,
+            painter: TwinPainter(m, pose, _cam, printed, layerZ,
+                cutaway: _cutaway,
+                upcoming: done ? null : _upcomingFor(g, s.fileProgress, m.size),
+                frame: const Color(0xFF9AA3AE),
+                bed: bed,
+                metal: const Color(0xFFC9CED6),
+                head: head,
+                print: ink,
+                now: Color.lerp(ink, Colors.white, 0.45)!),
+          ),
+          ),
+          ),
+        ),
+      ),
+      if (!s.online)
+        Positioned.fill(
+          child: IgnorePointer(
+            child: Container(
+              color: Colors.black.withValues(alpha: 0.35),
+              alignment: Alignment.center,
+              child: const Text('Offline: showing the last known position',
+                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+            ),
+          ),
+        ),
+      Positioned(
+        top: 8,
+        left: 8,
+        right: 8,
+        // Narrow phones: the buttons shrink to fit instead of overflowing.
+        child: Align(
+          alignment: Alignment.topRight,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+          chip(Icons.threed_rotation_rounded, 'Three-quarter view', () => _preset('iso')),
+          chip(Icons.crop_portrait_rounded, 'Front view', () => _preset('front')),
+          chip(Icons.crop_square_rounded, 'Top view', () => _preset('top')),
+          chip(Icons.flip_to_back_rounded, _cutaway ? 'Show the whole printer' : 'Cut away the near side',
+              () => setState(() => _cutaway = !_cutaway),
+              on: _cutaway),
+          chip(Icons.my_location_rounded, _follow ? 'Stop following the nozzle' : 'Follow the nozzle',
+              () => setState(() {
+                    _follow = !_follow;
+                    if (_follow) _cam.dist = math.min(_cam.dist, 700);
+                  }),
+              on: _follow),
+          if (!widget.fullscreen)
+            chip(Icons.fullscreen_rounded, 'Full screen', () {
+              Navigator.of(context).push(MaterialPageRoute<void>(
+                builder: (_) => Scaffold(
+                  appBar: AppBar(title: const Text('Live 3D')),
+                  body: SafeArea(child: PrinterTwin(client: c, fullscreen: true)),
+                ),
+              ));
+            }),
+            ]),
+          ),
+        ),
+      ),
+      Positioned(
+        left: 12,
+        right: 12,
+        bottom: 10,
+        child: Text(
+          [
+            if (pos.length > 2)
+              'X ${pos[0].toStringAsFixed(0)}  Y ${pos[1].toStringAsFixed(0)}  Z ${z.toStringAsFixed(2)}',
+            if (busy && s.currentLayer != null) 'Layer ${s.currentLayer}${s.totalLayers != null ? '/${s.totalLayers}' : ''}',
+            if (busy) '${(s.progress * 100).round()}%',
+            if (s.state == 'printing' && s.eta != null) timeLeftText(s.eta!),
+            if (s.state == 'paused') 'Paused',
+            if (penDown(s) case final down?) down ? 'Pen down' : 'Pen up',
+            if (s.state == 'error') 'Error${s.message != null ? ': ${s.message}' : ''}',
+            if (done) 'Finished',
+            if (busy && _g == null && _note == null) 'Loading the part…',
+            ?_note,
+          ].join('  ·  '),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(color: muted, fontSize: 12, fontFeatures: const [FontFeature.tabularFigures()]),
+        ),
+      ),
+    ]),
+    );
+  }
+}

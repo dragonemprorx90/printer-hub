@@ -11,6 +11,7 @@ import 'console_page.dart';
 import 'insights.dart';
 import 'moonraker.dart';
 import 'settings.dart';
+import 'tools_reference_page.dart';
 import 'u1_panels.dart';
 import 'update.dart';
 import 'ui.dart';
@@ -151,7 +152,9 @@ class _ToolsTabState extends State<ToolsTab> {
       final t = await c.historyTotals();
       final hours = t.printTime / 3600;
       // First visit: start every reminder from today's hour count.
-      if (settings.jsonList(_maintKey).isEmpty) {
+      // (Only once: removing every reminder later must stay removed.)
+      if (settings.jsonList(_maintKey).isEmpty && settings.text('$_maintKey.seeded').isEmpty) {
+        settings.setText('$_maintKey.seeded', '1');
         settings.setJsonList(_maintKey, [
           for (final (name, every) in _defaultMaintenance)
             {'name': name, 'hours': every, 'since': hours},
@@ -191,7 +194,7 @@ class _ToolsTabState extends State<ToolsTab> {
       initialData: c.status,
       builder: (context, snap) {
         final s = snap.data!;
-        final left = [_workshopPanel(), _meshPanel(s), _calibrationPanel()];
+        final left = [_workshopPanel(), ReferencePanel(client: c), _meshPanel(s), _calibrationPanel()];
         final right = [
           _filamentPanel(),
           _maintenancePanel(),
@@ -284,6 +287,10 @@ class _ToolsTabState extends State<ToolsTab> {
                     StatTile(
                       label: 'Points',
                       value: '${mesh.first.length} × ${mesh.length}',
+                    ),
+                    StatTile(
+                      label: 'Flatness',
+                      value: flatnessVerdict(hi - lo),
                     ),
                     StatTile(
                       label: 'Lowest',
@@ -497,6 +504,21 @@ class _ToolsTabState extends State<ToolsTab> {
                   style: TextStyle(color: C.muted, fontSize: 12),
                 ),
                 const SizedBox(height: 10),
+                if (items.isEmpty)
+                  StateView.empty(
+                    Icons.build_circle_outlined,
+                    'No reminders. Add your own with +, or start from the usual ones.',
+                    action: FilledButton.tonal(
+                      onPressed: () {
+                        settings.setJsonList(_maintKey, [
+                          for (final (name, every) in _defaultMaintenance)
+                            {'name': name, 'hours': every, 'since': hours},
+                        ]);
+                        setState(() {});
+                      },
+                      child: const Text('Add the usual reminders'),
+                    ),
+                  ),
                 for (final (i, m) in items.indexed) ...[
                   () {
                     final every = (m['hours'] as num).toDouble();
@@ -516,10 +538,26 @@ class _ToolsTabState extends State<ToolsTab> {
                           Row(
                             children: [
                               Expanded(
-                                child: Text(
-                                  '${m['name']}',
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w600,
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(R.sm),
+                                  // Tap to change how often it's due.
+                                  onTap: () async {
+                                    final every = await askNumber(
+                                      context,
+                                      '${m['name']}: every how many print hours?',
+                                      presets: const [25, 50, 100, 200, 500],
+                                      unit: ' h',
+                                    );
+                                    if (every == null || every <= 0 || !mounted) return;
+                                    items[i] = {...m, 'hours': every.toDouble()};
+                                    settings.setJsonList(_maintKey, items);
+                                    setState(() {});
+                                  },
+                                  child: Text(
+                                    '${m['name']}',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -555,7 +593,11 @@ class _ToolsTabState extends State<ToolsTab> {
                               IconButton(
                                 tooltip: 'Remove',
                                 icon: const Icon(Icons.close_rounded, size: 18),
-                                onPressed: () {
+                                onPressed: () async {
+                                  if (!await confirm(context, 'Remove "${m['name']}"?', action: 'Remove', danger: true) ||
+                                      !mounted) {
+                                    return;
+                                  }
                                   settings.setJsonList(
                                     _maintKey,
                                     [...items]..removeAt(i),

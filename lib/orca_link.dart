@@ -525,6 +525,7 @@ class OrcaLink {
     final dragon = s.dragon;
     return {
       'online': s.online,
+      if (s.plotter) 'plotter': true,
       'state': s.state,
       'message': s.message,
       'file': s.filename,

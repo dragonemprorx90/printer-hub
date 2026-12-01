@@ -4,10 +4,14 @@ import 'dart:io' show Platform, SocketException;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
+import 'tools_mesh.dart' show showModelCheck;
+import 'mesh.dart' show parseStl;
 import 'moonraker.dart';
 import 'settings.dart';
 import 'slice_where.dart';
@@ -78,7 +82,14 @@ Future<http.Response> _net(Future<http.Response> request, [Duration limit = cons
 String plainText(String html) => html
     .replaceAll(RegExp(r'<br\s*/?>|</(p|div|li)>', caseSensitive: false), '\n')
     .replaceAll(RegExp(r'<[^>]+>'), '')
-    .replaceAllMapped(RegExp(r'&#(\d+);'), (m) => String.fromCharCode(int.parse(m[1]!)))
+    .replaceAllMapped(RegExp(r'&#(\d+);'), (m) => _char(int.parse(m[1]!)))
+    .replaceAllMapped(RegExp(r'&#[xX]([0-9a-fA-F]+);'), (m) => _char(int.parse(m[1]!, radix: 16)))
+    .replaceAllMapped(RegExp(r'&(rsquo|lsquo|rdquo|ldquo|hellip|mdash|ndash|deg|times|middot|copy|reg|trade|euro|pound);'),
+        (m) => const {
+              'rsquo': '\u2019', 'lsquo': '\u2018', 'rdquo': '\u201D', 'ldquo': '\u201C', 'hellip': '\u2026',
+              'mdash': '\u2014', 'ndash': '\u2013', 'deg': '\u00B0', 'times': '\u00D7', 'middot': '\u00B7',
+              'copy': '\u00A9', 'reg': '\u00AE', 'trade': '\u2122', 'euro': '\u20AC', 'pound': '\u00A3',
+            }[m[1]]!)
     .replaceAll('&nbsp;', ' ')
     .replaceAll('&quot;', '"')
     .replaceAll('&#39;', "'")
@@ -88,6 +99,19 @@ String plainText(String html) => html
     .replaceAll('&amp;', '&')
     .replaceAll(RegExp(r'\n{3,}'), '\n\n')
     .trim();
+
+/// Searches to start from when you haven't searched yet.
+const quickSearches = ['calibration cube', 'benchy', 'cable clip', 'gridfinity', 'spool holder', 'phone stand', 'hook'];
+
+/// Adds [q] to the recent model searches (newest first, at most 8).
+void rememberSearch(String q) {
+  final t = q.trim();
+  if (t.isEmpty) return;
+  settings.setStrings('models.searches', [t, ...settings.strings('models.searches').where((x) => x.toLowerCase() != t.toLowerCase())].take(8).toList());
+}
+
+/// A character code as text; out-of-range codes become "?".
+String _char(int c) => c > 0 && c <= 0x10FFFF ? String.fromCharCode(c) : '?';
 
 Future<Uint8List> _get(http.Client h, String url, [Map<String, String>? headers]) async {
   final r = await _net(h.get(Uri.parse(url), headers: {..._ua, ...?headers}), const Duration(minutes: 5));
@@ -566,7 +590,7 @@ class _ModelsPageState extends State<ModelsPage> {
     final picked = await showModalBottomSheet<Map<String, dynamic>>(
       context: context,
       showDragHandle: true,
-      builder: (ctx) {
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setSheet) {
         final marks = settings.jsonList('models.bookmarks');
         final downloads = settings.jsonList('models.downloads');
         return ListView(padding: const EdgeInsets.fromLTRB(16, 0, 16, 24), children: [
@@ -587,6 +611,18 @@ class _ModelsPageState extends State<ModelsPage> {
               ),
               title: Text('${m['title']}', maxLines: 1, overflow: TextOverflow.ellipsis),
               subtitle: Text('${m['src']}${'${m['author']}'.isEmpty ? '' : ' · ${m['author']}'}'),
+              trailing: IconButton(
+                tooltip: 'Remove ${m['title']} from saved',
+                icon: const Icon(Icons.bookmark_remove_outlined),
+                onPressed: () {
+                  settings.setJsonList('models.bookmarks', [
+                    for (final x in marks)
+                      if (!(x['src'] == m['src'] && '${x['id']}' == '${m['id']}')) x,
+                  ]);
+                  setSheet(() {});
+                  setState(() {}); // the cards' bookmark marks
+                },
+              ),
               onTap: () => Navigator.pop(ctx, m),
             ),
           const SizedBox(height: 16),
@@ -612,7 +648,7 @@ class _ModelsPageState extends State<ModelsPage> {
               onTap: d['id'] == null ? null : () => Navigator.pop(ctx, d),
             ),
         ]);
-      },
+      }),
     );
     if (picked == null || !mounted) return;
     final src = sources.where((s) => s.name == picked['src']).firstOrNull;
@@ -648,14 +684,29 @@ class _ModelsPageState extends State<ModelsPage> {
     if (_src.blocked == 'token' && !_everywhere) return _tokenSetup();
     if (_error != null && _hits.isEmpty) return StateView.error(_error!, onRetry: _search);
     if (_hits.isEmpty && _loading) return const Center(child: CircularProgressIndicator());
-    if (_hits.isEmpty) return const StateView.empty(Icons.search_off_rounded, 'No models found');
+    if (_hits.isEmpty) {
+      return StateView.empty(
+        Icons.search_off_rounded,
+        'No models found',
+        action: _everywhere
+            ? null
+            : FilledButton.tonal(
+                onPressed: () {
+                  setState(() => _everywhere = true);
+                  _search();
+                },
+                child: const Text('Search every site'),
+              ),
+      );
+    }
     final list = _byLikes ? ([..._hits]..sort((a, b) => b.likes.compareTo(a.likes))) : _hits;
     final saved = {for (final m in settings.jsonList('models.bookmarks')) if (m['src'] == _src.name) '${m['id']}'};
-    return RefreshIndicator(
+    final grid = RefreshIndicator(
       onRefresh: _search,
       child: NotificationListener<ScrollNotification>(
       onNotification: (n) {
-        if (n.metrics.extentAfter < 600 && !_loading && _more) _search(next: true);
+        // After a failed page, wait for Retry instead of retrying on every scroll.
+        if (n.metrics.extentAfter < 600 && !_loading && _more && _error == null) _search(next: true);
         return false;
       },
       child: GridView.builder(
@@ -676,6 +727,22 @@ class _ModelsPageState extends State<ModelsPage> {
       ),
       ),
     );
+    if (_error == null) return grid;
+    return Column(children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        child: Row(children: [
+          Icon(Icons.error_outline_rounded, size: 18, color: C.danger),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text('Couldn\'t load more: ${cleanError(_error!)}',
+                style: T.small, maxLines: 2, overflow: TextOverflow.ellipsis),
+          ),
+          TextButton(onPressed: _loading ? null : () => _search(next: true), child: const Text('Retry')),
+        ]),
+      ),
+      Expanded(child: grid),
+    ]);
   }
 
   @override
@@ -714,9 +781,44 @@ class _ModelsPageState extends State<ModelsPage> {
               controller: _query,
               autofocus: _desktop,
               textInputAction: TextInputAction.search,
-              decoration: InputDecoration(hintText: 'Search ${_src.name}', prefixIcon: const Icon(Icons.search_rounded)),
-              onSubmitted: (_) => _search(),
+              decoration: InputDecoration(
+                hintText: 'Search ${_src.name}',
+                prefixIcon: const Icon(Icons.search_rounded),
+                suffixIcon: IconButton(
+                  tooltip: 'Clear',
+                  icon: const Icon(Icons.close_rounded),
+                  onPressed: () => setState(_query.clear),
+                ),
+              ),
+              onSubmitted: (_) {
+                rememberSearch(_query.text);
+                setState(() {});
+                _search();
+              },
             ),
+          ),
+          SizedBox(
+            height: 40,
+            child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 16), children: [
+              for (final q in [...settings.strings('models.searches'), ...quickSearches.where((x) => !settings.strings('models.searches').contains(x))].take(12))
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: InputChip(
+                    label: Text(q),
+                    avatar: Icon(settings.strings('models.searches').contains(q) ? Icons.history_rounded : Icons.bolt_rounded, size: 16),
+                    onPressed: () {
+                      _query.text = q;
+                      rememberSearch(q);
+                      setState(() {});
+                      _search();
+                    },
+                    onDeleted: settings.strings('models.searches').contains(q)
+                        ? () => setState(() => settings.setStrings('models.searches', [...settings.strings('models.searches')]..remove(q)))
+                        : null,
+                    deleteButtonTooltipMessage: 'Forget this search',
+                  ),
+                ),
+            ]),
           ),
           SizedBox(
             height: 40,
@@ -849,6 +951,29 @@ class _ModelDetailPageState extends State<_ModelDetailPage> {
     settings.setJsonList('models.downloads', l.length > 100 ? l.sublist(l.length - 100) : l);
   }
 
+  /// Downloads [f] and saves it on this device, or (for an STL) opens the
+  /// model check on it first.
+  Future<void> _keep(ModelFile f, {bool check = false}) async {
+    setState(() => _busy = f.name);
+    try {
+      final bytes = await f.download();
+      if (!mounted) return;
+      if (check) {
+        setState(() => _busy = null);
+        await showModelCheck(context, f.name, parseStl(bytes));
+        return;
+      }
+      final saved = await FilePicker.saveFile(fileName: safeModelName(f.name), bytes: bytes);
+      if (saved != null && mounted) toast(context, 'Saved ${f.name}');
+    } on SignInNeeded {
+      if (mounted) await SiteSignIn.creality(context);
+    } catch (e) {
+      if (mounted) toast(context, cleanError('$e'), error: true);
+    } finally {
+      if (mounted) setState(() => _busy = null);
+    }
+  }
+
   Future<void> _use(ModelFile f, {required bool ready}) async {
     if (f.size > 100 * 1024 * 1024 &&
         !await confirm(context, 'Download ${fmtBytes(f.size)}?',
@@ -903,8 +1028,21 @@ class _ModelDetailPageState extends State<_ModelDetailPage> {
             style: T.small.copyWith(color: C.muted)),
         trailing: _busy == f.name
             ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2))
-            : FilledButton.tonal(
-                onPressed: _busy == null ? () => _use(f, ready: ready) : null, child: Text(ready ? 'Send' : 'Slice')),
+            : Row(mainAxisSize: MainAxisSize.min, children: [
+                if (f.ext == 'stl')
+                  IconButton(
+                    tooltip: 'Check the model (size, weight, holes)',
+                    onPressed: _busy == null ? () => _keep(f, check: true) : null,
+                    icon: const Icon(Icons.fact_check_outlined),
+                  ),
+                IconButton(
+                  tooltip: 'Save to this device',
+                  onPressed: _busy == null ? () => _keep(f) : null,
+                  icon: const Icon(Icons.download_rounded),
+                ),
+                FilledButton.tonal(
+                    onPressed: _busy == null ? () => _use(f, ready: ready) : null, child: Text(ready ? 'Send' : 'Slice')),
+              ]),
       );
 
   @override
@@ -914,6 +1052,14 @@ class _ModelDetailPageState extends State<_ModelDetailPage> {
             tooltip: _saved ? 'Remove from saved' : 'Save this model',
             icon: Icon(_saved ? Icons.bookmark_rounded : Icons.bookmark_outline_rounded),
             onPressed: _toggleSaved,
+          ),
+          IconButton(
+            tooltip: 'Copy the link',
+            icon: const Icon(Icons.link_rounded),
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: '${widget.source.webUrl(widget.hit)}'));
+              toast(context, 'Link copied');
+            },
           ),
           IconButton(
             tooltip: 'Open on ${widget.source.name}',

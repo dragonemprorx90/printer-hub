@@ -251,6 +251,8 @@ void main() {
     await tester.pump();
     expect(find.textContaining('20.0 × 60.0 × 20.0 mm'), findsOneWidget);
 
+    await tester.scrollUntilVisible(find.widgetWithText(TextFormField, 'Layer height'), 200,
+        scrollable: find.byType(Scrollable).last);
     await tester.enterText(find.widgetWithText(TextFormField, 'Layer height'), '0.28');
     await tester.tap(find.widgetWithText(FilledButton, 'Slice'));
     for (var i = 0; i < 20 && find.text('Continue to print').evaluate().isEmpty; i++) {

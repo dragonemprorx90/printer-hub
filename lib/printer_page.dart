@@ -15,6 +15,7 @@ import 'history_page.dart';
 import 'moonraker.dart';
 import 'notify.dart';
 import 'plotter_page.dart';
+import 'printer_twin.dart';
 import 'screen_page.dart';
 import 'settings.dart';
 import 'tools_page.dart';
@@ -398,7 +399,9 @@ class _OverviewTabState extends State<OverviewTab> {
         ),
       ),
     ]);
-    final chart = _TempHistory(client: c);
+    final view = _CameraOr3d(camera: camera, client: c, prefKey: 'live3d.${widget.printer.key}');
+    // Ticks every second: its own layer, so the rest of the page doesn't repaint with it.
+    final chart = RepaintBoundary(child: _TempHistory(client: c));
     return StreamBuilder<PrinterStatus>(
       stream: c.stream,
       initialData: c.status,
@@ -431,7 +434,7 @@ class _OverviewTabState extends State<OverviewTab> {
                 children: [
                   Expanded(
                     flex: 3,
-                    child: Column(children: staggered([pinned, camera, gap, job, gap, chart])),
+                    child: Column(children: staggered([pinned, view, gap, job, gap, chart])),
                   ),
                   gap,
                   Expanded(
@@ -444,7 +447,7 @@ class _OverviewTabState extends State<OverviewTab> {
           }
           return ListView(padding: const EdgeInsets.all(16), children: staggered([
             pinned,
-            camera,
+            view,
             gap,
             job,
             gap,
@@ -458,6 +461,61 @@ class _OverviewTabState extends State<OverviewTab> {
         });
       },
     );
+  }
+}
+
+/// The camera, or the live 3D view of the printer (built from its data, not video).
+class _CameraOr3d extends StatefulWidget {
+  final Widget camera;
+  final MoonrakerClient client;
+  final String prefKey; // remembers Camera or Live 3D per printer
+  const _CameraOr3d({required this.camera, required this.client, required this.prefKey});
+  @override
+  State<_CameraOr3d> createState() => _CameraOr3dState();
+}
+
+class _CameraOr3dState extends State<_CameraOr3d> {
+  late bool _live = _saved();
+
+  bool _saved() {
+    try {
+      return settings.flag(widget.prefKey, false);
+    } catch (_) {
+      return false; // settings not loaded (tests)
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: SegmentedButton<bool>(
+          segments: const [
+            ButtonSegment(value: false, icon: Icon(Icons.videocam_outlined), label: Text('Camera')),
+            ButtonSegment(value: true, icon: Icon(Icons.view_in_ar_outlined), label: Text('Live 3D')),
+          ],
+          selected: {_live},
+          onSelectionChanged: (v) {
+            setState(() => _live = v.first);
+            try {
+              settings.setFlag(widget.prefKey, _live);
+            } catch (_) {}
+          },
+        ),
+      ),
+      if (_live)
+        Panel(
+          padding: EdgeInsets.zero,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: AspectRatio(aspectRatio: 4 / 3, child: PrinterTwin(client: widget.client)),
+          ),
+        )
+      else
+        // Its own layer: the video and its overlay repaint without the rest of the page.
+        RepaintBoundary(child: widget.camera),
+    ]);
   }
 }
 

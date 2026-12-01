@@ -49,7 +49,33 @@ String safeModelName(String name) {
       .last
       .replaceAll(RegExp(r'[^\w.\- ()]'), '_')
       .replaceAll(RegExp(r'^\.+'), '');
-  return n.isEmpty ? 'model.stl' : n;
+  if (n.isEmpty) return 'model.stl';
+  // Keep names well under the 255-byte filesystem limit, extension intact.
+  if (n.length <= 120) return n;
+  final dot = n.lastIndexOf('.');
+  final ext = dot > 0 && n.length - dot <= 10 ? n.substring(dot) : '';
+  return '${n.substring(0, 120 - ext.length).trimRight()}$ext';
+}
+
+/// Where to save [name] in [dir] without losing a different file of the
+/// same name: the same path when that file already has these [bytes],
+/// otherwise "name (2).stl", "name (3).stl"…
+String keepBothPath(String dir, String name, Uint8List bytes) {
+  final dot = name.lastIndexOf('.');
+  final base = dot > 0 ? name.substring(0, dot) : name, ext = dot > 0 ? name.substring(dot) : '';
+  for (var i = 1;; i++) {
+    final f = File('$dir/${i == 1 ? name : '$base ($i)$ext'}');
+    if (!f.existsSync()) return f.path;
+    if (f.lengthSync() == bytes.length && _same(f.readAsBytesSync(), bytes)) return f.path;
+  }
+}
+
+bool _same(Uint8List a, Uint8List b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
 }
 
 /// Saves [bytes] to ~/Downloads/Printer Hub and opens it in OrcaSlicer.
@@ -59,7 +85,7 @@ Future<String> openInOrca(String name, Uint8List bytes) async {
   final app = orcaApp();
   if (app == null) throw 'OrcaSlicer is not installed in Applications';
   final dir = Directory('${Platform.environment['HOME']}/Downloads/Printer Hub')..createSync(recursive: true);
-  final file = File('${dir.path}/${safeModelName(name)}');
+  final file = File(keepBothPath(dir.path, safeModelName(name), bytes));
   await file.writeAsBytes(bytes);
   final r = await Process.run('/usr/bin/open', ['-a', app, file.path]);
   if (r.exitCode != 0) throw 'OrcaSlicer did not open: ${r.stderr}';

@@ -7,9 +7,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
+import 'charts.dart';
 import 'insights.dart';
 import 'moonraker.dart';
 import 'settings.dart';
+import 'tools_calc_page.dart';
+import 'tools_materials.dart' show findMaterial, metresOf;
+import 'tools_reference.dart' show problemSearchFor;
+import 'tools_reference_page.dart' show TroubleshootPage;
 import 'ui.dart';
 
 /// Workshop: stats, records, maintenance log, parts, filament inventory and
@@ -66,18 +71,23 @@ class _WorkshopPageState extends State<WorkshopPage> {
               Tab(text: 'Calculators'),
             ]),
           ),
-          body: _error != null
-              ? StateView.error(_error!, onRetry: _load)
-              : _jobs == null
-                  ? const Center(child: CircularProgressIndicator())
-                  : TabBarView(children: [
-                      _list(_stats()),
-                      _list(_maintenance()),
-                      _list(_filament()),
-                      _list(_notes()),
-                      _QuoteTab(client: widget.client),
-                      const _CalcTab(),
-                    ]),
+          // Quote and Calculators work without the printer; the history
+          // tabs wait for it (or say why it can't be reached).
+          body: TabBarView(children: [
+            for (final tab in [_stats, _maintenance, _filament, _notes])
+              _error != null
+                  ? ListView(children: [
+                      const SizedBox(height: 48),
+                      StateView.error(_error!, onRetry: _load),
+                      Text('Quote and Calculators still work.',
+                          textAlign: TextAlign.center, style: T.small.copyWith(color: C.muted)),
+                    ])
+                  : _jobs == null
+                      ? const Center(child: CircularProgressIndicator())
+                      : _list(tab()),
+            _QuoteTab(client: widget.client),
+            const CalculatorsView(footer: [_PrinterFit()]),
+          ]),
         ),
       );
 
@@ -88,6 +98,139 @@ class _WorkshopPageState extends State<WorkshopPage> {
           children: [for (final (i, x) in w.indexed) ...[if (i > 0) const SizedBox(height: 12), Reveal(index: i, child: x)]],
         ),
       );
+
+  /// Extra stats: success by length, start time and weekday; the typical
+  /// print; this month against last; what failures cost; gaps and pace.
+  List<Widget> _moreStats(List<PrintJob> jobs) {
+    final density = settings.number('filamentDensity', 1.24);
+    final cur = settings.text('currency', r'$');
+    String pct(double v) => '${(v * 100).round()}%';
+    Widget rates(String title, IconData icon, List<(String, int, double)> rows, String hint) => Panel(
+          title: title,
+          icon: icon,
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            BarChart(values: [for (final r in rows) r.$3 * 100], labels: [for (final r in rows) r.$1], format: (v) => '${v.round()}%'),
+            const SizedBox(height: 4),
+            Text(
+              '$hint ${[for (final r in rows) '${r.$1}: ${r.$2} prints'].join(' · ')}',
+              style: T.caption.copyWith(color: C.muted),
+            ),
+          ]),
+        );
+    final byLength = durationBuckets(jobs), byTime = rateByStartTime(jobs), byDay = rateByWeekday(jobs);
+    final (n0, h0, kg0) = monthTotals(jobs);
+    final (n1, h1, kg1) = monthTotals(jobs, offset: 1);
+    final (lostH, lostG) = failureWaste(jobs, density: density);
+    final gap = longestGap(jobs), failed = mostFailed(jobs), busiest = busiestMonth(jobs);
+    final (py, hy, ky) = yearPace(jobs, density: density);
+    final med = medianDuration(jobs);
+    final done = [for (final j in jobs) if (jobOk(j)) j];
+    final series = monthlySeries(jobs, density: density);
+    Widget trend(String title, IconData icon, List<double> v, String Function(double) f, Color c) => Panel(
+          title: title,
+          icon: icon,
+          child: BarChart(values: v, labels: [for (final m in series) m.$1], format: f, color: c),
+        );
+    return [
+      if (series.any((m) => m.$2 > 0)) ...[
+        trend('Prints per month', Icons.bar_chart_rounded, [for (final m in series) m.$2.toDouble()], (v) => '${v.round()}', C.accent),
+        trend('Print hours per month', Icons.schedule_rounded, [for (final m in series) m.$3], (v) => '${v.round()}', C.bed),
+        trend('Filament per month', Icons.cable_rounded, [for (final m in series) m.$4], (v) => v.toStringAsFixed(1), C.hot),
+      ],
+      if (byLength.length >= 2) rates('Success by print length', Icons.hourglass_bottom_rounded, byLength, 'Long prints fail more often?'),
+      if (byTime.length >= 2) rates('Success by start time', Icons.schedule_rounded, byTime, 'When prints started.'),
+      if (byDay.length >= 2) rates('Success by weekday', Icons.calendar_view_week_rounded, byDay, ''),
+      Panel(
+        title: 'The typical print',
+        icon: Icons.straighten_rounded,
+        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+          IconButton(
+            tooltip: 'Save all prints as CSV (for a spreadsheet)',
+            icon: const Icon(Icons.table_chart_outlined, size: 18),
+            onPressed: () async {
+              try {
+                final saved = await FilePicker.saveFile(
+                  fileName: '${widget.printer.name.replaceAll(RegExp(r'[^\w-]+'), '-')}-prints.csv',
+                  bytes: Uint8List.fromList(utf8.encode(jobsCsv(jobs, density: density))),
+                );
+                if (saved != null && mounted) toast(context, 'Saved ${jobs.length} prints');
+              } catch (e) {
+                if (mounted) toast(context, 'Could not save: ${cleanError('$e')}', error: true);
+              }
+            },
+          ),
+          IconButton(
+            tooltip: 'Copy a summary of all prints',
+            icon: const Icon(Icons.copy_rounded, size: 18),
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: statsSummary(widget.printer.name, jobs, density: density)));
+              toast(context, 'Summary copied');
+            },
+          ),
+        ]),
+        child: Column(children: [
+          if (med != null) _row('Median length', fmtDuration(med)),
+          if (done.isNotEmpty)
+            _row('Average filament', '${(done.fold(0.0, (a, j) => a + gramsFromMm(j.filament, density)) / done.length).round()} g'),
+          if (busiest != null) _row('Busiest month', '${busiest.$1} · ${busiest.$2} prints'),
+          if (averageCost(jobs,
+                  pricePerKg: settings.number('filamentPrice', 20),
+                  watts: settings.number('printerWatts', 350),
+                  pricePerKwh: settings.number('kwhPrice', 0.30),
+                  density: density)
+              case final c?)
+            _row('Average cost of a print', '$cur${c.toStringAsFixed(2)}'),
+          _row('Printing in the last 30 days', pct(utilisation(jobs))),
+          if (gap != null) _row('Longest break', '${gap.$2.inDays} days from ${fmtDate(gap.$1)}'),
+        ]),
+      ),
+      Panel(
+        title: 'This month against last',
+        icon: Icons.compare_arrows_rounded,
+        child: Column(children: [
+          _row('Prints', '$n0 vs $n1 · ${changeText(n0, n1)}'),
+          _row('Hours', '${h0.toStringAsFixed(1)} vs ${h1.toStringAsFixed(1)} · ${changeText(h0, h1)}'),
+          _row('Filament', '${kg0.toStringAsFixed(2)} vs ${kg1.toStringAsFixed(2)} kg · ${changeText(kg0, kg1)}'),
+          if (yearToDate(jobs) case ((final ny, final hy0), (final ly, final hl)) when ly > 0)
+            _row('This year so far vs last', '$ny vs $ly prints · ${hy0.round()} vs ${hl.round()} h · ${changeText(ny, ly)}'),
+        ]),
+      ),
+      if (estimateRatioByMaterial(jobs) case final est when est.isNotEmpty)
+        Panel(
+          title: 'Slicer estimates by material',
+          icon: Icons.timer_outlined,
+          child: Column(children: [
+            for (final (m, r, n) in est)
+              _row('$m ($n prints)', (r - 1).abs() < 0.03 ? 'on time' : '${((r - 1).abs() * 100).round()}% ${r > 1 ? 'longer' : 'shorter'}'),
+          ]),
+        ),
+      if (lostH > 0 || failed != null)
+        Panel(
+          title: 'What failures cost',
+          icon: Icons.money_off_rounded,
+          child: Column(children: [
+            _row('Print time lost', '${lostH.toStringAsFixed(1)} h'),
+            _row('Filament wasted', '${lostG.round()} g · $cur${(lostG / 1000 * settings.number('filamentPrice', 20)).toStringAsFixed(2)}'),
+            if (failed != null) _row('Fails most: ${failed.$1}', '${failed.$2} of ${failed.$3}', color: C.danger),
+            if (failurePoints(jobs) case (final e, final m, final l) when e + m + l > 0) ...[
+              _row('Where they stopped', '$e early · $m midway · $l near the end'),
+              if (e * 2 > e + m + l)
+                Hint('Most stop in the first 10%: look at the first layer (bed level, Z offset, a clean plate).'),
+            ],
+          ]),
+        ),
+      if (py > 0)
+        Panel(
+          title: 'This year at this pace',
+          icon: Icons.trending_up_rounded,
+          child: Column(children: [
+            _row('Prints', '$py'),
+            _row('Print hours', hy.round().toString()),
+            _row('Filament', '${ky.toStringAsFixed(1)} kg'),
+          ]),
+        ),
+    ];
+  }
 
   Widget _row(String a, String b, {Color? color}) => Padding(
         padding: const EdgeInsets.symmetric(vertical: 4),
@@ -226,6 +369,7 @@ class _WorkshopPageState extends State<WorkshopPage> {
         icon: Icons.repeat_rounded,
         child: Column(children: [for (final (n, c) in mostPrinted(jobs)) _row(n, '$c×')]),
       ),
+      ..._moreStats(jobs),
       Panel(
         title: 'Success by material',
         icon: Icons.category_outlined,
@@ -309,6 +453,16 @@ class _WorkshopPageState extends State<WorkshopPage> {
               title: Text(reason),
               trailing: Text('$n', style: T.value.copyWith(fontSize: 14)),
               children: [
+                if (problemSearchFor(reason).isNotEmpty)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: () => Navigator.push(context,
+                          MaterialPageRoute(builder: (_) => TroubleshootPage(initialQuery: problemSearchFor(reason)))),
+                      icon: const Icon(Icons.healing_outlined, size: 16),
+                      label: const Text('How to fix it'),
+                    ),
+                  ),
                 for (final j in jobs)
                   if (_reasons[jobKey(j)] == reason)
                     Align(
@@ -679,7 +833,12 @@ class _WorkshopPageState extends State<WorkshopPage> {
       for (final part in _parts)
         if ((part['n'] as int) <= (part['low'] as int? ?? 1)) '- ${part['name']} (${part['n']} left)',
     ];
-    final spoolList = shoppingList(spools, limit: settings.number('shopLimit', 200));
+    final spoolList = shoppingList(
+      spools,
+      limit: settings.number('shopLimit', 200),
+      pricePerKg: (s) => s.pricePerKg ?? settings.pricePerKg(s.material),
+      currency: cur,
+    );
     final list = [
       if (spoolList.isNotEmpty) spoolList,
       if (lowParts.isNotEmpty) ['Spare parts to buy:', ...lowParts].join('\n'),
@@ -716,6 +875,9 @@ class _WorkshopPageState extends State<WorkshopPage> {
                   if (s.id < 0 && settings.number('localSpool.$_k', -1).round() == -1 - s.id) 'in use',
                   if (s.color != null) colorName(s.color!),
                   if (pricePerGram(s) != null) '$cur${pricePerGram(s)!.toStringAsFixed(3)}/g',
+                  // Metres left, to compare with what a sliced file needs.
+                  if (findMaterial(s.material) case final f? when (s.remaining ?? 0) > 0)
+                    '≈ ${metresOf(f, s.remaining!).round()} m',
                 ].join(' · '),
                 style: T.caption.copyWith(color: C.muted),
               ),
@@ -808,7 +970,11 @@ class _WorkshopPageState extends State<WorkshopPage> {
                     trailing: IconButton(
                       tooltip: 'Remove',
                       icon: const Icon(Icons.close_rounded, size: 18),
-                      onPressed: () {
+                      onPressed: () async {
+                        if (!await confirm(context, 'Remove the note for ${n['m']}?', action: 'Remove', danger: true) ||
+                            !mounted) {
+                          return;
+                        }
                         settings.setJsonList('materialNotes', settings.jsonList('materialNotes')..removeAt(i));
                         setState(() {});
                       },
@@ -1072,6 +1238,14 @@ class FleetPage extends StatefulWidget {
 }
 
 class _FleetPageState extends State<FleetPage> {
+  Widget _fleetRow(String a, String b) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 3),
+        child: Row(children: [
+          Expanded(child: Text(a, overflow: TextOverflow.ellipsis)),
+          Text(b, style: T.small.copyWith(color: C.muted)),
+        ]),
+      );
+
   late final Future<List<(Printer, List<QueuedJob>)>> _queues = Future.wait([
     for (final p in widget.printers)
       clientFor(p).queue().then<(Printer, List<QueuedJob>)>((q) => (p, q.$1)).catchError((_) => (p, <QueuedJob>[])),
@@ -1162,6 +1336,27 @@ class _FleetPageState extends State<FleetPage> {
                   );
                 },
               ),
+              if ([for (final (p, j) in rows) if (j != null) (p.name, j)] case final hist when hist.length >= 2) ...[
+                Panel(
+                  title: 'Compare printers',
+                  icon: Icons.leaderboard_outlined,
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                    BarChart(
+                      values: [for (final (_, j) in hist) recentHours(j)],
+                      labels: [for (final (n, _) in hist) n],
+                      format: (v) => '${v.round()} h',
+                    ),
+                    Text('Print hours in the last 30 days.', style: T.caption.copyWith(color: C.muted)),
+                    const SizedBox(height: 8),
+                    for (final (n, j) in hist) _fleetRow(n, '${(utilisation(j) * 100).round()}% of the time printing'),
+                    if (fleetLeaders(hist) case (final rel, final busy)) ...[
+                      if (rel != null) _fleetRow('Most reliable', '${rel.$1} · ${(rel.$2 * 100).round()}%'),
+                      if (busy != null) _fleetRow('Busiest', '${busy.$1} · ${busy.$2.round()} h in 30 days'),
+                    ],
+                  ]),
+                ),
+                const SizedBox(height: 12),
+              ],
               for (final (p, j) in rows) ...[
                 Panel(
                   title: p.name,
@@ -1195,7 +1390,7 @@ class _QuoteTab extends StatefulWidget {
 
 class _QuoteTabState extends State<_QuoteTab> {
   double _grams = 50, _hours = 2;
-  String? _file;
+  String? _file, _material;
 
   double _n(String k, double d) => settings.number('quote.$k', d);
 
@@ -1216,6 +1411,8 @@ class _QuoteTabState extends State<_QuoteTab> {
     if (!mounted) return;
     setState(() {
       _file = f.name;
+      _material = '${m['filament_type'] ?? ''}'.split(';').first.trim();
+      if (_material!.isEmpty) _material = null;
       _hours = ((m['estimated_time'] as num?) ?? _hours * 3600) / 3600;
       _grams = (m['filament_weight_total'] as num?)?.toDouble() ??
           (m['filament_total'] is num ? gramsFromMm((m['filament_total'] as num).toDouble()) : _grams);
@@ -1239,7 +1436,7 @@ class _QuoteTabState extends State<_QuoteTab> {
     final q = quote(
       grams: _grams,
       hours: _hours,
-      pricePerKg: settings.number('filamentPrice', 20),
+      pricePerKg: settings.pricePerKg(_material),
       watts: settings.number('printerWatts', 350),
       pricePerKwh: settings.number('kwhPrice', 0.30),
       wearPerHour: _n('wear', 0.2),
@@ -1249,9 +1446,18 @@ class _QuoteTabState extends State<_QuoteTab> {
     String m(double v) => '$cur${v.toStringAsFixed(2)}';
     final copies = _n('copies', 1).clamp(1, 1000).round();
     final step = _n('round', 0); // round the price up to this (0 = don't)
-    final each = step > 0 ? (q.$5 / step).ceil() * step : q.$5;
-    final text = '${_file ?? 'Print'}: ${_grams.round()} g, ${fmtDuration(_hours * 3600)}. '
-        '${copies > 1 ? '$copies × ${m(each)} = ${m(each * copies)}' : 'Price ${m(each)}'}.';
+    final discount = _n('discount', 0).clamp(0, 100), vat = _n('vat', 0).clamp(0, 100);
+    // Discount applies to the price before rounding; VAT goes on last.
+    final net = q.$5 * (1 - discount / 100);
+    final each = step > 0 ? (net / step).ceil() * step : net;
+    final withVat = each * (1 + vat / 100);
+    // A minimum charge for the whole order (incl. VAT), e.g. to cover setup.
+    final minOrder = _n('min', 0).clamp(0, 1e6).toDouble();
+    final order = withVat * copies < minOrder ? minOrder : withVat * copies;
+    final atMin = minOrder > 0 && withVat * copies < minOrder;
+    final text = '${_file ?? 'Print'}${_material == null ? '' : ' ($_material)'}: ${_grams.round()} g, ${fmtDuration(_hours * 3600)}. '
+        '${atMin ? 'Price ${m(order)} (minimum order)' : copies > 1 ? '$copies × ${m(withVat)} = ${m(order)}' : 'Price ${m(withVat)}'}'
+        '${vat > 0 ? ' incl. ${vat.round()}% VAT' : ''}${discount > 0 ? ' (${discount.round()}% off)' : ''}.';
     final saved = settings.jsonList('quotes');
     return ListView(padding: const EdgeInsets.all(16), children: [
       if (saved.isNotEmpty) ...[
@@ -1299,7 +1505,10 @@ class _QuoteTabState extends State<_QuoteTab> {
           _field('Markup', _n('markup', 30), (v) => settings.setNumber('quote.markup', v), suffix: '%'),
           _field('Copies', _n('copies', 1), (v) => settings.setNumber('quote.copies', v)),
           _field('Round the price up to (0 = no)', _n('round', 0), (v) => settings.setNumber('quote.round', v), suffix: cur),
-          Hint('Filament price, power and electricity price come from Settings → Cost estimate.'),
+          _field('Discount', _n('discount', 0), (v) => settings.setNumber('quote.discount', v.clamp(0, 100).toDouble()), suffix: '%'),
+          _field('VAT / sales tax', _n('vat', 0), (v) => settings.setNumber('quote.vat', v.clamp(0, 100).toDouble()), suffix: '%'),
+          _field('Minimum order (0 = none)', _n('min', 0), (v) => settings.setNumber('quote.min', v.clamp(0, 1e6).toDouble()), suffix: cur),
+          Hint('Filament price (per material when set), power and electricity price come from Settings → Cost estimate.'),
         ]),
       ),
       const SizedBox(height: 12),
@@ -1330,14 +1539,33 @@ class _QuoteTabState extends State<_QuoteTab> {
           for (final (l, v) in [('Filament', q.$1), ('Power', q.$2), ('Machine wear', q.$3), ('Your time', q.$4)])
             Row(children: [Expanded(child: Text(l)), Text(m(v), style: T.value.copyWith(fontSize: 14))]),
           const Divider(height: 20),
+          if (discount > 0)
+            Row(children: [Expanded(child: Text('Discount ${discount.round()}%')), Text('−${m(q.$5 - net)}', style: T.value.copyWith(fontSize: 14))]),
           Row(children: [
             Expanded(child: Text('With ${_n('markup', 30).round()}% markup', style: const TextStyle(fontWeight: FontWeight.w700))),
-            Text(m(each), style: T.hero),
+            Text(m(each), style: vat > 0 ? T.value : T.hero),
           ]),
+          if (vat > 0)
+            Row(children: [
+              Expanded(child: Text('With ${vat.round()}% VAT', style: const TextStyle(fontWeight: FontWeight.w700))),
+              Text(m(withVat), style: T.hero),
+            ]),
+          const SizedBox(height: 4),
+          Text(
+            '${_material ?? 'Filament'} at ${m(settings.pricePerKg(_material))}/kg · '
+            '${_grams > 0 ? '${m(withVat / _grams)} per gram' : ''}'
+            '${_hours > 0 ? ' · ${m(withVat / _hours)} per print hour' : ''}',
+            style: T.caption.copyWith(color: C.muted),
+          ),
           if (copies > 1)
             Row(children: [
               Expanded(child: Text('$copies copies')),
-              Text(m(each * copies), style: T.value),
+              Text(m(withVat * copies), style: T.value),
+            ]),
+          if (atMin)
+            Row(children: [
+              Expanded(child: Text('Minimum order applies', style: const TextStyle(fontWeight: FontWeight.w700))),
+              Text(m(order), style: T.hero),
             ]),
         ]),
       ),
@@ -1345,197 +1573,57 @@ class _QuoteTabState extends State<_QuoteTab> {
   }
 }
 
-/// Calibration maths. Nothing here talks to the printer: you type what you
-/// measured and copy the answer into your config or slicer.
-class _CalcTab extends StatefulWidget {
-  const _CalcTab();
+/// Does a part fit each saved printer? Uses the build volume each printer
+/// reports, so it needs them online.
+class _PrinterFit extends StatefulWidget {
+  const _PrinterFit();
   @override
-  State<_CalcTab> createState() => _CalcTabState();
+  State<_PrinterFit> createState() => _PrinterFitState();
 }
 
-class _CalcTabState extends State<_CalcTab> {
-  final _v = <String, double>{
-    'rd': 7.5, 'req': 100, 'act': 100, //
-    'flow': 100, 'exp': 0.45, 'meas': 0.45,
-    'paStart': 0, 'paStep': 0.005, 'paH': 10,
-    'tStart': 230, 'tStep': -5, 'tEvery': 10, 'tH': 15,
-    'des': 100, 'got': 100,
-    'g': 1000, 'dens': 1.24,
-    'vol': 24, 'lh': 0.2, 'lw': 0.45,
-    'gross': 1180, 'empty': 250,
-    'h': 50, 'lh2': 0.2,
-    'nz': 0.4,
-    'in': 1, 'price': 20, 'kg': 1,
-    'px': 200, 'py': 200, 'pz': 100,
-  };
-
-  Widget _f(String k, String label, {String suffix = ''}) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        child: TextFormField(
-          initialValue: '${_v[k]}',
-          keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
-          decoration: InputDecoration(labelText: label, suffixText: suffix, isDense: true),
-          onChanged: (t) {
-            final n = double.tryParse(t.replaceAll(',', '.'));
-            if (n != null) setState(() => _v[k] = n);
-          },
-        ),
-      );
-
-  Widget _answer(String label, String value) => Padding(
-        padding: const EdgeInsets.only(top: 8),
-        child: Row(children: [
-          Expanded(child: Text(label, style: const TextStyle(fontWeight: FontWeight.w700))),
-          SelectableText(value, style: T.value),
-          IconButton(
-            tooltip: 'Copy',
-            icon: const Icon(Icons.copy_rounded, size: 18),
-            onPressed: () {
-              Clipboard.setData(ClipboardData(text: value));
-              toast(context, 'Copied $value');
-            },
-          ),
-        ]),
-      );
-
-  String _num(double v, [int dp = 3]) => v.isFinite ? v.toStringAsFixed(dp) : '—';
+class _PrinterFitState extends State<_PrinterFit> {
+  final _v = [200.0, 200.0, 100.0];
 
   @override
   Widget build(BuildContext context) {
-    final v = _v;
-    final panels = [
-      Panel(
-        title: 'Extruder: rotation distance',
-        icon: Icons.straighten_rounded,
-        child: Column(children: [
-          _f('rotation_distance now', 'rd'),
-          _f('Asked to extrude', 'req', suffix: 'mm'),
-          _f('Actually extruded', 'act', suffix: 'mm'),
-          _answer('New rotation_distance', _num(rotationDistance(v['rd']!, v['req']!, v['act']!))),
+    final printers = [for (final s in settings.strings('printers')) Printer.fromJson(jsonDecode(s))];
+    return Panel(
+      title: 'Will it fit my printers?',
+      icon: Icons.aspect_ratio_rounded,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          for (final (i, l) in ['X', 'Y', 'Z'].indexed) ...[
+            if (i > 0) const SizedBox(width: 8),
+            Expanded(
+              child: TextFormField(
+                initialValue: _v[i].toStringAsFixed(0),
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: InputDecoration(labelText: l, suffixText: 'mm', isDense: true),
+                onChanged: (t) {
+                  final n = double.tryParse(t.replaceAll(',', '.'));
+                  if (n != null && n > 0) setState(() => _v[i] = n);
+                },
+              ),
+            ),
+          ],
         ]),
-      ),
-      Panel(
-        title: 'Flow from a single wall',
-        icon: Icons.opacity_rounded,
-        child: Column(children: [
-          _f('Flow now', 'flow', suffix: '%'),
-          _f('Wall should be', 'exp', suffix: 'mm'),
-          _f('Wall measures', 'meas', suffix: 'mm'),
-          _answer('New flow', '${_num(flowFix(v['flow']!, v['exp']!, v['meas']!), 1)}%'),
-        ]),
-      ),
-      Panel(
-        title: 'Pressure advance tower',
-        icon: Icons.stacked_line_chart_rounded,
-        child: Column(children: [
-          _f('Start value', 'paStart'),
-          _f('Added per mm', 'paStep'),
-          _f('Best-looking height', 'paH', suffix: 'mm'),
-          _answer('Pressure advance', _num(towerValue(v['paStart']!, v['paStep']!, v['paH']!), 4)),
-        ]),
-      ),
-      Panel(
-        title: 'Temperature tower',
-        icon: Icons.thermostat_rounded,
-        child: Column(children: [
-          _f('Bottom temperature', 'tStart', suffix: '°C'),
-          _f('Change per block', 'tStep', suffix: '°C'),
-          _f('Block height', 'tEvery', suffix: 'mm'),
-          _f('Best-looking height', 'tH', suffix: 'mm'),
-          _answer('Print at', '${_num(towerValue(v['tStart']!, v['tStep']!, v['tH']!, every: v['tEvery']!), 0)}°C'),
-        ]),
-      ),
-      Panel(
-        title: 'Shrinkage',
-        icon: Icons.photo_size_select_small_rounded,
-        child: Column(children: [
-          _f('Designed size', 'des', suffix: 'mm'),
-          _f('Printed size', 'got', suffix: 'mm'),
-          _answer('Scale the model to', '${_num(shrinkScale(v['des']!, v['got']!), 2)}%'),
-        ]),
-      ),
-      Panel(
-        title: 'Filament weight to length',
-        icon: Icons.linear_scale_rounded,
-        child: Column(children: [
-          _f('Weight', 'g', suffix: 'g'),
-          _f('Density', 'dens', suffix: 'g/cm³'),
-          _answer('Length (1.75 mm)', '${_num(metresFromGrams(v['g']!, density: v['dens']!), 0)} m'),
-        ]),
-      ),
-    ];
-    panels.addAll([
-      Panel(
-        title: 'Fastest speed for your hotend',
-        icon: Icons.speed_rounded,
-        child: Column(children: [
-          _f('Max volumetric flow', 'vol', suffix: 'mm³/s'),
-          _f('Layer height', 'lh', suffix: 'mm'),
-          _f('Line width', 'lw', suffix: 'mm'),
-          _answer('Up to', '${_num(maxSpeed(v['vol']!, v['lh']!, v['lw']!), 0)} mm/s'),
-        ]),
-      ),
-      Panel(
-        title: 'Weigh a spool',
-        icon: Icons.scale_outlined,
-        child: Column(children: [
-          _f('On the scale', 'gross', suffix: 'g'),
-          _f('Empty spool', 'empty', suffix: 'g'),
-          _answer('Filament left', '${_num(netGrams(v['gross']!, v['empty']!), 0)} g · '
-              '${_num(metresFromGrams(netGrams(v['gross']!, v['empty']!), density: v['dens']!), 0)} m'),
-        ]),
-      ),
-      Panel(
-        title: 'Layers and line width',
-        icon: Icons.layers_outlined,
-        child: Column(children: [
-          _f('Part height', 'h', suffix: 'mm'),
-          _f('Layer height', 'lh2', suffix: 'mm'),
-          _answer('Layers', '${layerCount(v['h']!, v['lh2']!)}'),
-          _f('Nozzle', 'nz', suffix: 'mm'),
-          _answer('Line width to start with', '${_num(v['nz']! * 1.125, 2)} mm'),
-          _answer('Layer height range', '${_num(v['nz']! * 0.25, 2)}–${_num(v['nz']! * 0.75, 2)} mm'),
-        ]),
-      ),
-      Panel(
-        title: 'Will it fit?',
-        icon: Icons.aspect_ratio_rounded,
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          _f('Width (X)', 'px', suffix: 'mm'),
-          _f('Depth (Y)', 'py', suffix: 'mm'),
-          _f('Height (Z)', 'pz', suffix: 'mm'),
-          const SizedBox(height: 8),
-          for (final p in [for (final s in settings.strings('printers')) Printer.fromJson(jsonDecode(s))])
-            if (clientFor(p).status.buildVolume case final vol?)
-              _answer('${p.name} (${vol.map((x) => x.round()).join('×')})',
-                  fits([v['px']!, v['py']!, v['pz']!], vol) ? 'fits' : 'too big')
-            else
-              _answer(p.name, 'size unknown (offline?)'),
-        ]),
-      ),
-      Panel(
-        title: 'Inches and millimetres',
-        icon: Icons.swap_horiz_rounded,
-        child: Column(children: [
-          _f('Inches', 'in', suffix: 'in'),
-          _answer('Millimetres', '${_num(v['in']! * 25.4, 2)} mm'),
-          _answer('…and that many mm in inches', '${_num(v['in']! / 25.4, 4)} in'),
-        ]),
-      ),
-      Panel(
-        title: 'Price per gram',
-        icon: Icons.payments_outlined,
-        child: Column(children: [
-          _f('Spool price', 'price', suffix: settings.text('currency', r'$')),
-          _f('Spool weight', 'kg', suffix: 'kg'),
-          _answer('Per gram', '${settings.text('currency', r'$')}${_num(v['price']! / (v['kg']! * 1000), 4)}'),
-          _answer('Per kg', '${settings.text('currency', r'$')}${_num(v['price']! / v['kg']!, 2)}'),
-        ]),
-      ),
-    ]);
-    return ListView(padding: const EdgeInsets.all(16), children: [
-      for (final (i, p) in panels.indexed) ...[if (i > 0) const SizedBox(height: 12), p],
-    ]);
+        const SizedBox(height: 8),
+        if (printers.isEmpty) Text('Add a printer to check against it.', style: T.small.copyWith(color: C.muted)),
+        for (final p in printers)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Row(children: [
+              Expanded(child: Text(p.name, overflow: TextOverflow.ellipsis)),
+              if (clientFor(p).status.buildVolume case final vol?) ...[
+                Text('${vol.map((x) => x.round()).join('×')}  ', style: T.caption.copyWith(color: C.muted)),
+                Text(fits(_v, vol) ? 'Fits' : 'Too big',
+                    style: TextStyle(fontWeight: FontWeight.w700, color: C.ink(fits(_v, vol) ? C.accent : C.danger))),
+              ] else
+                Text('size unknown (offline?)', style: T.small.copyWith(color: C.muted)),
+            ]),
+          ),
+      ]),
+    );
   }
 }
 

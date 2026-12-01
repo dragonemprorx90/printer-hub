@@ -75,6 +75,8 @@ flutter:
   uses-material-design: true
   assets:
     - orca-plugin/printer_hub.py
+    - assets/printers/k2plus/
+    - assets/printers/u1/
 
   # To add assets to your application, add an assets section, like this:
   # assets:

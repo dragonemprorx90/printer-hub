@@ -58,8 +58,8 @@ void main() {
       await t.pumpAndSettle();
       expect(t.takeException(), isNull, reason: tab);
     }
-    // The calculators work out answers from the defaults.
-    expect(find.byWidgetPredicate((w) => w is SelectableText && w.data == '7.500'), findsOneWidget);
+    // The calculator catalogue lists its calculators.
+    expect(find.text('Extruder rotation distance'), findsOneWidget);
   });
 
   // The printer list with one (unreachable) printer: summary, Needs you, quick sheet.

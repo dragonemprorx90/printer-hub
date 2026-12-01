@@ -89,9 +89,19 @@ SETTINGS = {
                 'enable_support', 'support_type', 'support_threshold_angle',
                 'support_on_build_plate_only', 'brim_type', 'brim_width', 'outer_wall_speed',
                 'inner_wall_speed', 'sparse_infill_speed', 'internal_solid_infill_speed',
-                'top_surface_speed', 'print_flow_ratio', 'seam_position', 'ironing_type'},
+                'top_surface_speed', 'print_flow_ratio', 'seam_position', 'ironing_type',
+                # 2026-12: more of the editor (all optional, older apps never send them).
+                'line_width', 'wall_generator', 'only_one_wall_top', 'detect_thin_wall',
+                'top_surface_pattern', 'spiral_mode', 'fuzzy_skin', 'fuzzy_skin_thickness',
+                'support_top_z_distance', 'raft_layers', 'skirt_loops', 'enable_prime_tower',
+                'initial_layer_speed', 'travel_speed', 'bridge_speed', 'gap_infill_speed',
+                'ironing_speed', 'default_acceleration', 'enable_overhang_speed', 'enable_arc_fitting',
+                'elefant_foot_compensation', 'xy_hole_compensation', 'xy_contour_compensation',
+                'infill_wall_overlap'},
     'filament': {'nozzle_temperature', 'bed_temperature', 'filament_flow_ratio',
-                 'fan_max_speed', 'fan_min_speed'},
+                 'fan_max_speed', 'fan_min_speed', 'slow_down_layer_time',
+                 'close_fan_the_first_x_layers', 'overhang_fan_speed',
+                 'filament_retraction_length', 'filament_max_volumetric_speed'},
 }
 VALUE = re.compile(r'[\w.%()\-]{1,32}')
 

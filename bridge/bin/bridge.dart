@@ -1445,7 +1445,7 @@ class MqttStatus {
   }
 }
 
-/// printerhub://printer/<name>: opens that printer in the app (iPhone, Mac).
+/// `printerhub://printer/<name>`: opens that printer in the app (iPhone, Mac).
 String openLink(String printer) => 'printerhub://printer/${Uri.encodeComponent(printer)}';
 
 /// "Benchy.gcode · 1h 12m · 14.2 m of filament".
@@ -1511,7 +1511,8 @@ String metricsText(Map<String, num> values) => [
         '# TYPE printer_hub_${e.key} gauge',
         'printer_hub_${e.key} ${e.value}',
       ],
-    ].join('\n') + '\n';
+      '',
+    ].join('\n');
 
 /// A small read-only status page on the home network (STATUS_PORT):
 /// `/` (HTML), `/status.json` and `/metrics` (Prometheus). It never
