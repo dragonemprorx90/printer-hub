@@ -175,9 +175,16 @@ class _RevealState extends State<Reveal> with SingleTickerProviderStateMixin {
     super.didChangeDependencies();
     final e = RevealScope.of(context);
     if (e == _epoch) return;
+    final first = _epoch == null;
     _epoch = e;
     _t?.cancel();
-    if (M.reduced(context)) {
+    // Rows built because the list was scrolled show at once: only what's on
+    // screen when it opens comes in one after another.
+    // (Vertical lists only, and only a row's first build: switching back to
+    // a tab replays its entrance even when it's scrolled.)
+    final pos = Scrollable.maybeOf(context)?.position;
+    final scrolled = first && pos != null && pos.axis == Axis.vertical && pos.hasPixels && pos.pixels > 0;
+    if (M.reduced(context) || scrolled) {
       _c.value = 1;
       return;
     }
@@ -452,7 +459,10 @@ class _TileState extends State<Tile> {
   bool _down = false;
 
   @override
-  Widget build(BuildContext context) => AnimatedScale(
+  // Selected shows as a tint; screen readers hear it too.
+  Widget build(BuildContext context) => Semantics(
+        selected: widget.selected,
+        child: AnimatedScale(
         scale: _down && !M.reduced(context) ? 0.98 : 1,
         duration: M.fast,
         curve: M.curve,
@@ -478,6 +488,7 @@ class _TileState extends State<Tile> {
             ),
           ),
         ),
+      ),
       );
 }
 

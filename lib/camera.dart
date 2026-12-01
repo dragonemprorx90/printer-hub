@@ -697,7 +697,17 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
         child: video,
       );
     }
-    return ClipRRect(
+    // Screen readers: what the picture is, and whether it's live.
+    return Semantics(
+      container: true, // the overlay buttons stay their own nodes
+      image: true,
+      label: switch (_mode) {
+        _Mode.mjpeg || _Mode.webrtc => 'Printer camera, live',
+        _Mode.stopped => 'Printer camera, paused',
+        _Mode.probing => 'Printer camera, connecting',
+        _ => 'Printer camera, no picture',
+      },
+      child: ClipRRect(
       borderRadius: BorderRadius.circular(R.lg),
       child: AspectRatio(
         // Turned a quarter: the box is the other way round.
@@ -717,6 +727,7 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
           ]),
         ),
       ),
+    ),
     );
   }
 

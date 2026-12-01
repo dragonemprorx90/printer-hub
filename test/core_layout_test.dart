@@ -11,7 +11,8 @@ import 'package:printer_hub/u1_panels.dart';
 import 'package:printer_hub/charts.dart';
 import 'package:printer_hub/core_help_page.dart';
 import 'package:printer_hub/wall_page.dart';
-import 'package:printer_hub/main.dart' show PrinterListPage;
+import 'package:printer_hub/main.dart' show PrinterListPage, noPrintersFound, pickPrinterColor;
+import 'package:printer_hub/ui.dart' show Reveal;
 import 'package:printer_hub/printer_page.dart';
 import 'dart:convert';
 import 'package:printer_hub/core_config_view.dart';
@@ -432,5 +433,45 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('Copy line'), findsOneWidget);
     expect(t.takeException(), isNull);
+  });
+
+  test('find printers: says what was scanned', () {
+    expect(noPrintersFound(['192.168.68']), contains('192.168.68.x'));
+    expect(noPrintersFound([]), contains('isn\'t on a home network'));
+    expect(noPrintersFound(null), 'No printers answered.');
+  });
+
+  testWidgets('rows scrolled into a long list show at once', (t) async {
+    final ctl = ScrollController();
+    await t.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: ListView.builder(
+                controller: ctl, itemCount: 200, itemBuilder: (_, i) => Reveal(index: i, child: SizedBox(height: 60, child: Text('row $i')))))));
+    await t.pump(const Duration(seconds: 2));
+    ctl.jumpTo(3000); // rows 50 and on are built now
+    await t.pump(); // one frame: no time to fade
+    final o = t.widget<Opacity>(find.ancestor(of: find.text('row 52'), matching: find.byType(Opacity)).first);
+    expect(o.opacity, 1);
+  });
+
+  testWidgets('printer colours have names', (t) async {
+    final h = t.ensureSemantics();
+    await t.pumpWidget(MaterialApp(home: Builder(builder: (c) => TextButton(onPressed: () => pickPrinterColor(c), child: const Text('pick')))));
+    await t.tap(find.text('pick'));
+    await t.pumpAndSettle();
+    expect(find.bySemanticsLabel('Blue'), findsOneWidget);
+    expect(find.bySemanticsLabel('Brown'), findsOneWidget);
+    h.dispose();
+  });
+
+  testWidgets('history rows say how a print ended', (t) async {
+    final h = t.ensureSemantics();
+    await _show(t, 400, HistoryTab(client: _Fake()));
+    // The job rows are below the stats and charts.
+    await t.dragUntilVisible(find.text('part_1.gcode'), find.byType(ListView).first, const Offset(0, -300));
+    await t.pump(const Duration(seconds: 1));
+    expect(find.bySemanticsLabel(RegExp(r'failed, \d')), findsWidgets);
+    expect(find.bySemanticsLabel(RegExp(r'finished, \d')), findsWidgets);
+    h.dispose();
   });
 }

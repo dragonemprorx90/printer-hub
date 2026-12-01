@@ -82,12 +82,14 @@ const historySorts = {
 
 /// Sorts [jobs] in place by one of [historySorts]' keys.
 void sortJobs(List<PrintJob> jobs, String by) {
+  // Each job's cost once (five settings reads each), not once per comparison.
+  final cost = by == 'cost' ? {for (final j in jobs) j: jobCost(j)} : const <PrintJob, double>{};
   final c = switch (by) {
     'oldest' => (PrintJob a, PrintJob b) => a.start.compareTo(b.start),
     'longest' => (PrintJob a, PrintJob b) => b.duration.compareTo(a.duration),
     'shortest' => (PrintJob a, PrintJob b) => a.duration.compareTo(b.duration),
     'filament' => (PrintJob a, PrintJob b) => b.filament.compareTo(a.filament),
-    'cost' => (PrintJob a, PrintJob b) => jobCost(b).compareTo(jobCost(a)),
+    'cost' => (PrintJob a, PrintJob b) => cost[b]!.compareTo(cost[a]!),
     'name' => (PrintJob a, PrintJob b) =>
         a.filename.split('/').last.toLowerCase().compareTo(b.filename.split('/').last.toLowerCase()),
     _ => (PrintJob a, PrintJob b) => b.start.compareTo(a.start),
@@ -173,6 +175,14 @@ class _HistoryTabState extends State<HistoryTab> {
   StreamSubscription<PrinterStatus>? _sub;
   String? _lastState;
   final _search = TextEditingController();
+  final _searchFocus = FocusNode();
+  final _list = ScrollController();
+
+  /// Ctrl/Cmd+F: to the top and into the search box.
+  void _focusSearch() {
+    if (_list.hasClients) _list.jumpTo(0);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _searchFocus.requestFocus());
+  }
   List<PrintJob>? _jobs;
   HistoryTotals? _totals;
   String? _error;
@@ -209,6 +219,8 @@ class _HistoryTabState extends State<HistoryTab> {
   void dispose() {
     _sub?.cancel();
     _search.dispose();
+    _searchFocus.dispose();
+    _list.dispose();
     super.dispose();
   }
 
@@ -316,12 +328,18 @@ class _HistoryTabState extends State<HistoryTab> {
     // The chosen material is gone (jobs removed): don't keep filtering by it.
     if (_material.isNotEmpty && !materials.contains(_material)) _material = '';
     _shown = shown; // Export CSV saves what the filters show
-    return RefreshIndicator(
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true): _focusSearch,
+        const SingleActivator(LogicalKeyboardKey.keyF, meta: true): _focusSearch,
+      },
+      child: RefreshIndicator(
       onRefresh: _load,
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 960),
           child: ListView.builder(
+            controller: _list,
             padding: const EdgeInsets.all(16),
             itemCount: shown.length + (shown.isEmpty ? 2 : 1),
             itemBuilder: (context, i) {
@@ -439,8 +457,19 @@ class _HistoryTabState extends State<HistoryTab> {
                     ),
                 ]),
                 const SizedBox(height: 8),
-                TextField(
+                CallbackShortcuts(
+                  // Esc clears the search.
+                  // (Only with something typed: an empty box lets Esc go back.)
+                  bindings: {
+                    if (_query.isNotEmpty)
+                      const SingleActivator(LogicalKeyboardKey.escape): () => setState(() {
+                            _search.clear();
+                            _query = '';
+                          }),
+                  },
+                  child: TextField(
                   controller: _search,
+                  focusNode: _searchFocus,
                   decoration: InputDecoration(
                       isDense: true,
                       hintText: 'Search prints, notes and materials',
@@ -456,6 +485,7 @@ class _HistoryTabState extends State<HistoryTab> {
                               }),
                             )),
                   onChanged: (v) => setState(() => _query = v),
+                ),
                 ),
                 // Clean out the failures in one go (the files stay).
                 if (_filter == 'failed' && shown.where((j) => j.id != null).length > 1)
@@ -496,6 +526,7 @@ class _HistoryTabState extends State<HistoryTab> {
           ),
         ),
       ),
+    ),
     );
   }
 }
@@ -902,6 +933,15 @@ class _JobTile extends StatelessWidget {
       _ => (Icons.error_rounded, C.ink(C.danger)),
     };
     final name = job.filename.split('/').last;
+    // What the icon's colour and the symbols mean, for screen readers.
+    final said = switch (job.status) {
+      'completed' => 'finished',
+      'cancelled' => 'cancelled',
+      'in_progress' => 'in progress',
+      _ => 'failed',
+    };
+    final rating = settings.number('rating.${client.host}:${client.port}.${jobKey(job)}', 0).round();
+    final note = settings.text('jobNote.${client.host}:${client.port}.${jobKey(job)}');
     return Tile(
       child: ListTile(
         onTap: () => _pictures(context),
@@ -919,14 +959,14 @@ class _JobTile extends StatelessWidget {
                     child: FutureBuilder<Uint8List?>(
                       future: Thumbs.of(client, job.filename),
                       builder: (_, t) => t.data == null
-                          ? Icon(icon, color: color, size: 28)
+                          ? Icon(icon, color: color, size: 28, semanticLabel: said)
                           : Image.memory(t.data!, fit: BoxFit.cover, gaplessPlayback: true),
                     ),
                   ),
                 ),
-                Positioned(right: -4, bottom: -4, child: Icon(icon, color: color, size: 16)),
+                Positioned(right: -4, bottom: -4, child: Icon(icon, color: color, size: 16, semanticLabel: said)),
               ])
-            : Icon(icon, color: color, size: 28),
+            : Icon(icon, color: color, size: 28, semanticLabel: said),
         title: Text(name,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(fontWeight: FontWeight.w600)),
@@ -948,6 +988,14 @@ class _JobTile extends StatelessWidget {
               '★' * r.round(),
             if (settings.text('jobNote.${client.host}:${client.port}.${jobKey(job)}') case final n when n.isNotEmpty) '✎ $n',
           ].join(' · '),
+          semanticsLabel: [
+            said,
+            fmtAgo(job.start),
+            'took ${fmtDuration(job.duration)}',
+            if (_reason(job) case final r?) 'reason: $r',
+            if (rating > 0) 'rated $rating of 5',
+            if (note.isNotEmpty) 'note: $note',
+          ].join(', '),
           style: TextStyle(color: C.muted, fontSize: 12),
         ),
         trailing: job.exists && MediaQuery.sizeOf(context).width < 480

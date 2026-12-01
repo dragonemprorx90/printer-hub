@@ -928,7 +928,25 @@ class _HealthPanelState extends State<HealthPanel> {
         future: _data,
         builder: (context, snap) {
           final d = snap.data;
-          if (d == null || d.$1.isEmpty) return const SizedBox.shrink();
+          if (d == null) return const SizedBox.shrink(); // still reading
+          if (d.$1.isEmpty) {
+            // Nothing came back: say so (the panel used to just disappear).
+            return Panel(
+              title: 'Printer health',
+              icon: Icons.monitor_heart_outlined,
+              child: Row(children: [
+                Expanded(child: Text('Couldn\'t read the printer\'s health. Is it on and reachable?', style: TextStyle(color: C.muted))),
+                TextButton(
+                  onPressed: () => setState(() {
+                    _data = widget.client.health();
+                    _asked = DateTime.now();
+                    _updates = _loadUpdates();
+                  }),
+                  child: const Text('Retry'),
+                ),
+              ]),
+            );
+          }
           final (rows, problems) = d;
           // Version changes since last time (Klipper, Moonraker, firmware…), kept on this device.
           final key = 'health.versions.${widget.client.host}:${widget.client.port}';
@@ -1113,14 +1131,19 @@ class _RulesPanelState extends State<RulesPanel> {
 
   Future<void> _add() async {
     final c = widget.client;
+    // Fifteen choices: the sheet scrolls on phones instead of cutting the last ones off.
     final on = await showModalBottomSheet<String>(
       context: context,
+      isScrollControlled: true,
       builder: (ctx) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          const ListTile(title: Text('When…')),
-          for (final e in _triggers.entries)
-            ListTile(title: Text(e.value), onTap: () => Navigator.pop(ctx, e.key)),
-        ]),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.8),
+          child: ListView(shrinkWrap: true, children: [
+            const ListTile(title: Text('When…')),
+            for (final e in _triggers.entries)
+              ListTile(title: Text(e.value), onTap: () => Navigator.pop(ctx, e.key)),
+          ]),
+        ),
       ),
     );
     if (on == null || !mounted) return;
@@ -1149,12 +1172,16 @@ class _RulesPanelState extends State<RulesPanel> {
     final acts = _actions(c.status);
     final pick = await showModalBottomSheet<(String, String)>(
       context: context,
+      isScrollControlled: true,
       builder: (ctx) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          const ListTile(title: Text('…do this')),
-          for (final a in acts) ListTile(title: Text(a.$1), onTap: () => Navigator.pop(ctx, a)),
-          ListTile(title: const Text('Custom G-code…'), onTap: () => Navigator.pop(ctx, ('', ''))),
-        ]),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.8),
+          child: ListView(shrinkWrap: true, children: [
+            const ListTile(title: Text('…do this')),
+            for (final a in acts) ListTile(title: Text(a.$1), onTap: () => Navigator.pop(ctx, a)),
+            ListTile(title: const Text('Custom G-code…'), onTap: () => Navigator.pop(ctx, ('', ''))),
+          ]),
+        ),
       ),
     );
     if (pick == null || !mounted) return;

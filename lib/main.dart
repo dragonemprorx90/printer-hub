@@ -462,6 +462,10 @@ class _PrinterListPageState extends State<PrinterListPage> {
             Navigator.pop(context);
             _edit(prefill: Printer(name: f.name, host: f.host, port: f.port));
           },
+          onManual: () {
+            Navigator.pop(context);
+            _edit();
+          },
         ),
       );
 
@@ -472,8 +476,12 @@ class _PrinterListPageState extends State<PrinterListPage> {
     return CallbackShortcuts(
       bindings: {
         for (var i = 0; i < _printers.length && i < 9; i++)
-          SingleActivator(LogicalKeyboardKey(LogicalKeyboardKey.digit1.keyId + i), meta: mod, control: !mod):
-              () => _open(_printers[i]),
+          // The order on screen (filtered by group, problems first), not the saved one.
+          SingleActivator(LogicalKeyboardKey(LogicalKeyboardKey.digit1.keyId + i), meta: mod, control: !mod): () {
+            // Before the list is first built, the saved order; after, only what it shows.
+            final order = _visible ?? _printers;
+            if (i < order.length) _open(order[i]);
+          },
         SingleActivator(LogicalKeyboardKey.keyL, meta: mod, control: !mod): () => _handleLaunch('printerhub://wall'),
         SingleActivator(LogicalKeyboardKey.keyN, meta: mod, control: !mod): () => _edit(),
         SingleActivator(LogicalKeyboardKey.keyF, meta: mod, control: !mod): _findFile,
@@ -595,6 +603,9 @@ class _PrinterListPageState extends State<PrinterListPage> {
       },
     );
   }
+
+  /// The printers as the list last showed them, for ⌘/Ctrl 1–9.
+  List<Printer>? _visible;
 
   /// Side by side on wide screens (iPad landscape, a big Mac window), when on.
   Printer? _side;
@@ -759,6 +770,7 @@ class _PrinterListPageState extends State<PrinterListPage> {
                         return r != 0 ? r : idx[a]!.compareTo(idx[b]!);
                       });
                     }
+                    _visible = shown;
                     final next = nextDone([for (final p in _printers) (p.name, clientFor(p).status)]);
                     return Column(children: [
                       if (groups.isNotEmpty)
@@ -898,9 +910,10 @@ class _EmptyState extends StatelessWidget {
   const _EmptyState({required this.onAdd, required this.onScan, this.onImport});
 
   @override
+  // Scrolls when it doesn't fit (a phone on its side, large text).
   Widget build(BuildContext context) => Center(
-        child: Padding(
-          padding: const EdgeInsets.all(32),
+        child: SingleChildScrollView(
+        padding: const EdgeInsets.all(32),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             Container(
               width: 96,
@@ -951,16 +964,27 @@ const _printerColors = [
   0xFF339CFF, 0xFF5DC977, 0xFFF3883B, 0xFFE5484D, 0xFF8E4EC6, 0xFFE93D82, 0xFF12A594, 0xFFAD7F58,
 ];
 
+// Said by screen readers and shown on hover: a colour alone isn't a name.
+const _printerColorNames = ['Blue', 'Green', 'Orange', 'Red', 'Purple', 'Pink', 'Teal', 'Brown'];
+
 Future<int?> pickPrinterColor(BuildContext context) => showDialog<int>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Printer colour'),
         content: Wrap(spacing: 10, runSpacing: 10, children: [
-          for (final c in _printerColors)
-            InkWell(
-              customBorder: const CircleBorder(),
-              onTap: () => Navigator.pop(ctx, c),
-              child: CircleAvatar(radius: 20, backgroundColor: Color(c)),
+          for (final (i, c) in _printerColors.indexed)
+            Tooltip(
+              message: _printerColorNames[i],
+              child: Semantics(
+                button: true,
+                label: _printerColorNames[i],
+                child: InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: () => Navigator.pop(ctx, c),
+                  // 48 px to tap.
+                  child: Padding(padding: const EdgeInsets.all(4), child: CircleAvatar(radius: 20, backgroundColor: Color(c))),
+                ),
+              ),
             ),
         ]),
       ),
@@ -1303,11 +1327,22 @@ class _PrinterCard extends StatelessWidget {
       ]);
 }
 
+/// What to say when a scan found nothing, given the networks it swept.
+String noPrintersFound(List<String>? nets) => switch (nets) {
+      null => 'No printers answered.',
+      [] => 'This device isn\'t on a home network (Wi-Fi or cable), so there was nothing to scan. '
+          '${Platform.isIOS ? 'On iPhone and iPad, also check Settings → Printer Hub → Local Network is on. ' : ''}'
+          'You can add a printer by its address.',
+      final n => 'No printers answered on ${n.map((p) => '$p.x').join(', ')}. Is the printer on, and on this network? '
+          'You can also add it by its address.',
+    };
+
 class _DiscoverySheet extends StatefulWidget {
   final Set<String> known;
   final ValueChanged<FoundPrinter> onAdd;
   final ValueChanged<List<FoundPrinter>> onAddAll;
-  const _DiscoverySheet({required this.known, required this.onAdd, required this.onAddAll});
+  final VoidCallback? onManual; // nothing found: type the address instead
+  const _DiscoverySheet({required this.known, required this.onAdd, required this.onAddAll, this.onManual});
   @override
   State<_DiscoverySheet> createState() => _DiscoverySheetState();
 }
@@ -1316,6 +1351,7 @@ class _DiscoverySheetState extends State<_DiscoverySheet> {
   final _found = <FoundPrinter>[];
   double _progress = 0;
   bool _done = false;
+  List<String>? _nets; // what this sweep covers, to say so when nothing answers
 
   @override
   void initState() {
@@ -1348,6 +1384,7 @@ class _DiscoverySheetState extends State<_DiscoverySheet> {
 
   void _start() {
     _sub?.cancel(); // never two sweeps at once
+    networksToScan(extra: _extra).then((n) => mounted ? setState(() => _nets = n) : null).ignore();
     _sub = discoverPrinters(extra: _extra, onProgress: (p) {
       if (mounted) setState(() => _progress = p);
     }).listen(
@@ -1384,7 +1421,7 @@ class _DiscoverySheetState extends State<_DiscoverySheet> {
             const SizedBox(height: 4),
             Text(
               _done
-                  ? 'Finished. ${_found.isEmpty ? 'No printers answered.' : _new.isEmpty ? 'Every printer found is already added.' : 'Tap Add to set one up.'}'
+                  ? 'Finished. ${_found.isEmpty ? noPrintersFound(_nets) : _new.isEmpty ? 'Every printer found is already added.' : 'Tap Add to set one up.'}'
                       '${_found.isNotEmpty && _new.length < _found.length && _new.isNotEmpty ? ' (${_found.length - _new.length} already added)' : ''}'
                   : 'Looking for Klipper printers (Moonraker, port 7125) on your network…',
               style: TextStyle(color: C.muted),
@@ -1422,6 +1459,8 @@ class _DiscoverySheetState extends State<_DiscoverySheet> {
             ),
             Wrap(spacing: 8, children: [
               if (_done) OutlinedButton.icon(onPressed: _scan, icon: const Icon(Icons.refresh_rounded), label: const Text('Scan again')),
+              if (_done && _found.isEmpty && widget.onManual != null)
+                FilledButton.tonalIcon(onPressed: widget.onManual, icon: const Icon(Icons.add_rounded), label: const Text('Add by address')),
               // No need to wait for the sweep to end to add what's already found.
               if (_new.length > 1)
                 FilledButton.tonal(onPressed: () => widget.onAddAll(_new), child: Text('Add all ${_new.length}')),

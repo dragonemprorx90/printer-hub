@@ -30,6 +30,13 @@ List<String> lanPrefixes(Iterable<String> addresses) {
 /// where Mainsail/Fluidd's web server passes the API through.
 /// ponytail: plain /24 sweep, 48 hosts at a time (both ports at once). mDNS
 /// would be quicker but most Klipper images don't advertise Moonraker over it.
+/// The /24 networks a scan sweeps ("192.168.68"): this device's private
+/// networks plus [extra]. Empty when it's on none (mobile data only).
+Future<List<String>> networksToScan({Iterable<String> extra = const []}) async {
+  final ifaces = await NetworkInterface.list(type: InternetAddressType.IPv4);
+  return {...lanPrefixes([for (final i in ifaces) for (final a in i.addresses) a.address]), ...extra}.toList();
+}
+
 Stream<FoundPrinter> discoverPrinters({void Function(double)? onProgress, Iterable<String> extra = const []}) async* {
   final ifaces = await NetworkInterface.list(type: InternetAddressType.IPv4);
   final own = {for (final i in ifaces) for (final a in i.addresses) a.address};

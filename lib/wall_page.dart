@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'core_util.dart';
 
@@ -275,7 +276,17 @@ class _WallTile extends StatelessWidget {
 
   Widget _tile(BuildContext context) {
     final client = clientFor(printer);
-    return GestureDetector(
+    void open() => Navigator.push(context, MaterialPageRoute(builder: (_) => PrinterPage(printer: printer)));
+    void camera() => Navigator.push(context,
+        MaterialPageRoute(builder: (_) => CameraFullscreen(client: client, cameraUrl: printer.cameraUrl, title: printer.name)));
+    // Screen readers: the double-tap and long-press gestures as named actions.
+    return Semantics(
+      container: true,
+      customSemanticsActions: {
+        const CustomSemanticsAction(label: 'Open printer'): open,
+        const CustomSemanticsAction(label: 'Camera full screen'): camera,
+      },
+      child: GestureDetector(
       onDoubleTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => PrinterPage(printer: printer))),
       onLongPress: () => Navigator.push(context,
           MaterialPageRoute(builder: (_) => CameraFullscreen(client: client, cameraUrl: printer.cameraUrl, title: printer.name))),
@@ -335,10 +346,10 @@ class _WallTile extends StatelessWidget {
                   Expanded(
                     // Tap the name to open the printer (double-tap anywhere works too).
                     child: GestureDetector(
-                      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => PrinterPage(printer: printer))),
-                      child: Text(printer.name,
+                      onTap: open,
+                      child: Semantics(button: true, onTapHint: 'Open printer', child: Text(printer.name,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800))),
                     ),
                   ),
                   if (client.viaRelay && s.online)
@@ -413,6 +424,6 @@ class _WallTile extends StatelessWidget {
           },
         ),
       ]),
-    ));
+    )));
   }
 }

@@ -2,7 +2,7 @@
 
 What changed in Printer Hub's core screens in this round: the printer page, Control, Files, History, the console, Settings, notifications, the home screen and printer list, the Wall, the camera, the U1 panels and printer screen, updates, and the shared widgets. Everything is on branch `core-2000`. Nothing here moves or heats a printer by itself: every action still needs your tap, and actions that move, heat or stop a printer ask first as before (more of them now ask during a print).
 
-**2219 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 201 code features (items 2019–2219).** The bugs found and fixed are listed in the audit below; they aren't counted.
+**2233 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 215 code features (items 2019–2233).** The bugs found and fixed are listed in the audit below; they aren't counted.
 
 ## How this list counts
 
@@ -2513,6 +2513,20 @@ The round stopped short of the planned two halves of about 250. The ideas left f
 2217. [tool] Camera: a hidden camera keeps its stream but stops redrawing
 2218. [tool] Printer screen: an unchanged screen costs nothing (4,160 widgets rebuilt over 30 identical pictures before, 8 now)
 2219. [tool] Printer screen: looks again quickly for a few seconds after the screen changes or you touch it, so menus and the clock show without delay (not in Saver or from away; at most 6 s while the screen keeps changing)
+2220. [tool] Home: Ctrl/Cmd+1–9 open printers in the order the list shows (after group, hide-offline and problems-first)
+2221. [tool] Home, first run: the welcome screen scrolls when it doesn't fit (a phone on its side, large text)
+2222. [tool] Find printers: when nothing answers, says which network was scanned, or that the device isn't on a home network (and the iPhone Local Network switch)
+2223. [tool] Find printers: "Add by address" right in the sheet when nothing was found
+2224. [tool] Printer colours: named for screen readers and on hover, with 48 px targets
+2225. [tool] Alert rules: the When… and …do this lists scroll on phones instead of cutting off the last choices
+2226. [tool] Printer health: says when it couldn't be read, with Retry, instead of disappearing
+2227. [tool] Lists: rows scrolled into view show at once instead of fading in late
+2228. [tool] Files and other tiles: screen readers hear which are selected
+2229. [tool] History: screen readers hear finished / failed / cancelled, when, how long, the reason, the rating and the note instead of symbols
+2230. [tool] History: Ctrl/Cmd+F jumps to the search box; Esc clears it
+2231. [tool] History: sorting by cost is quicker on long histories
+2232. [tool] Camera Wall: tiles have screen-reader actions Open printer and Camera full screen; the name is a button
+2233. [tool] Camera: screen readers hear whether the picture is live, paused, connecting or missing
 Bug fixed along the way (not counted): a refused websocket handshake no longer raises an uncaught error; its reason shows as the link error
 Bug fixed in the audit (not counted): upload progress and Cancel over the home bridge were not real; there it now shows "Uploading · Stop after this file" and stops the rest of a batch
 Bug fixed in the audit (not counted): tapping Retry now twice could open a second, leaked websocket
