@@ -54,6 +54,20 @@ class _Fake extends MoonrakerClient {
   Future<List<String>> snapshotFiles() async => const [];
 }
 
+/// Every call fails, like a printer that went away mid-session.
+class _Broken extends _Fake {
+  @override
+  Future<(List<String>, List<GcodeFile>)> directory(String path) async => throw Exception('Connection refused');
+  @override
+  Future<List<GcodeFile>> listFiles() async => throw Exception('Connection refused');
+  @override
+  Future<List<PrintJob>> allHistory() async => throw Exception('Connection refused');
+  @override
+  Future<HistoryTotals> historyTotals() async => throw Exception('Connection refused');
+  @override
+  Future<(List<QueuedJob>, String)> queue() async => throw Exception('Connection refused');
+}
+
 Future<void> _show(WidgetTester t, double width, Widget page, {double text = 1}) async {
   t.view.physicalSize = Size(width * 2, 800 * 2);
   t.view.devicePixelRatio = 2;
@@ -195,6 +209,45 @@ void main() {
       }
       await t.pump(const Duration(minutes: 2));
       expect([for (final e in errors) e.toString().split('\n').take(12).join('\n')], isEmpty);
+    });
+  }
+
+  // Error states: a clear message and Retry, no exception, no endless spinner.
+  testWidgets('files and history show the error and Retry when the printer fails', (t) async {
+    addTearDown(t.view.reset);
+    await _show(t, 360, FilesTab(client: _Broken(), printer: const Printer(name: 'K2', host: 'fake.local')));
+    expect(t.takeException(), isNull);
+    expect(find.textContaining('Connection refused'), findsOneWidget);
+    expect(find.text('Retry'), findsOneWidget);
+    // Searching needs the full list, which fails too: an error, not a spinner.
+    await t.enterText(find.byType(TextField).first, 'cube');
+    await t.pump(const Duration(seconds: 1));
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    await _show(t, 360, HistoryTab(client: _Broken()));
+    expect(t.takeException(), isNull);
+    expect(find.textContaining('Connection refused'), findsOneWidget);
+    expect(find.text('Retry'), findsOneWidget);
+  });
+
+  // Accessibility: every tappable thing has a label screen readers can read.
+  for (final (name, page) in [
+    ('console', () => ConsoleTab(client: _Fake())),
+    ('control', () => ControlTab(client: _Fake(), printer: const Printer(name: 'K2', host: 'fake.local'))),
+    ('files', () => FilesTab(client: _Fake(), printer: const Printer(name: 'K2', host: 'fake.local'))),
+    ('history', () => HistoryTab(client: _Fake())),
+  ]) {
+    testWidgets('$name: tappable controls are labelled', (t) async {
+      addTearDown(t.view.reset);
+      final handle = t.ensureSemantics();
+      final errors = <FlutterErrorDetails>[];
+      final old = FlutterError.onError;
+      FlutterError.onError = errors.add; // charts.dart overflow: reported to its owner
+      await _show(t, 360, page());
+      FlutterError.onError = old;
+      expect([for (final e in errors) if (!e.toString().contains('charts.dart')) e.exceptionAsString()], isEmpty);
+      await expectLater(t, meetsGuideline(labeledTapTargetGuideline));
+      await expectLater(t, meetsGuideline(androidTapTargetGuideline)); // 48 px
+      handle.dispose();
     });
   }
 }

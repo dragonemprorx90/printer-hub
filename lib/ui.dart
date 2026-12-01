@@ -402,8 +402,9 @@ class Panel extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (title != null) ...[
-            SizedBox(
-              height: 32,
+            // At least 32 tall; a header button keeps a full 48 px tap target.
+            ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 32),
               child: Row(children: [
                 if (icon != null) ...[
                   Icon(icon, size: 16, color: C.muted),
@@ -417,8 +418,9 @@ class Panel extends StatelessWidget {
                   ),
                 ),
                 if (trailing != null)
+                  // Full-size tap target (48 px), so the header grows to fit it.
                   Theme(
-                    data: Theme.of(context).copyWith(visualDensity: VisualDensity.compact),
+                    data: Theme.of(context).copyWith(materialTapTargetSize: MaterialTapTargetSize.padded),
                     child: trailing!,
                   ),
               ]),
