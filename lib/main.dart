@@ -798,13 +798,11 @@ class _PrinterListPageState extends State<PrinterListPage> {
                                 style: T.small.copyWith(color: C.muted)),
                           ),
                           IconButton(
-                            visualDensity: VisualDensity.compact,
                             tooltip: problemsFirst ? 'Sorted: problems first' : 'Your order',
                             icon: Icon(Icons.sort_rounded, size: 18, color: problemsFirst ? C.accent : C.muted),
                             onPressed: () => setState(() => settings.setFlag('listSort', !problemsFirst)),
                           ),
                           IconButton(
-                            visualDensity: VisualDensity.compact,
                             tooltip: hideOff ? 'Show offline printers' : 'Hide offline printers',
                             icon: Icon(hideOff ? Icons.visibility_off_outlined : Icons.visibility_outlined, size: 18, color: C.muted),
                             onPressed: () => setState(() => settings.setFlag('hideOffline', !hideOff)),

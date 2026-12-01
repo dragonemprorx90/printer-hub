@@ -167,11 +167,15 @@ class _PrinterPageState extends State<PrinterPage> {
               final busy = st.online && (st.state == 'printing' || st.state == 'paused');
               // Long-press the title to copy the printer's address.
               return GestureDetector(
+                behavior: HitTestBehavior.opaque,
                 onLongPress: () {
                   Clipboard.setData(ClipboardData(text: '${widget.printer.host}:${widget.printer.port}'));
                   toast(context, 'Address copied');
                 },
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                // At least 48 px tall to press.
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Row(children: [
                   // The colour you gave this printer, so you know which one you're on.
                   Container(
@@ -198,7 +202,7 @@ class _PrinterPageState extends State<PrinterPage> {
                                 _ => widget.printer.host,
                               },
                     style: T.caption.copyWith(color: C.muted, fontWeight: FontWeight.w400)),
-              ]));
+              ])));
             },
           ),
           actions: [

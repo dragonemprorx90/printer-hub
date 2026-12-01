@@ -250,4 +250,33 @@ void main() {
       handle.dispose();
     });
   }
+
+  testWidgets('printer page tabs and home screen: labelled controls, 48 px targets', (t) async {
+    addTearDown(t.view.reset);
+    final handle = t.ensureSemantics();
+    const p = Printer(name: 'K2', host: '127.0.0.1', port: 7);
+    SharedPreferences.setMockInitialValues({
+      'printers': [jsonEncode(p.toJson())],
+      'seenVersion': '99.0.0',
+    });
+    await settings.load();
+    final errors = <FlutterErrorDetails>[];
+    final old = FlutterError.onError;
+    FlutterError.onError = errors.add;
+    final problems = <String>[];
+    for (var tab = -1; tab < 5; tab++) {
+      await _show(t, 360, tab < 0 ? const PrinterListPage() : PrinterPage(printer: p, tab: tab));
+      for (final g in [labeledTapTargetGuideline, androidTapTargetGuideline]) {
+        final r = await g.evaluate(t);
+        if (!r.passed) problems.add('${tab < 0 ? 'home' : 'tab $tab'}: ${r.reason}');
+      }
+    }
+    FlutterError.onError = old;
+    await t.pumpWidget(const SizedBox());
+    dropClient(p);
+    await t.pump(const Duration(minutes: 2));
+    handle.dispose();
+    expect([for (final e in errors) if (!e.toString().contains('charts.dart')) e.exceptionAsString()], isEmpty);
+    expect(problems, isEmpty);
+  });
 }
