@@ -427,7 +427,9 @@ class _SpoolmanPanelState extends State<SpoolmanPanel> {
     return (await c.spools(), await c.activeSpool());
   }
 
-  void _reload() => setState(() => _data = _load());
+  void _reload() {
+    if (mounted) setState(() => _data = _load()); // (called after awaits: the page may have closed)
+  }
 
   /// Spoolman's own QR format, so its labels and this app read the same codes.
   Future<void> _label(Spool sp) => showDialog<void>(
@@ -641,6 +643,17 @@ class _SpoolmanPanelState extends State<SpoolmanPanel> {
   Widget build(BuildContext context) => FutureBuilder<(List<Spool>, int?)?>(
         future: _data,
         builder: (context, snap) {
+          // Spoolman is set up but its spools couldn't be read: say so instead of hiding the panel.
+          if (snap.hasError) {
+            return Panel(
+              title: 'Spools',
+              icon: Icons.album_outlined,
+              child: Row(children: [
+                Expanded(child: Text('Couldn\'t read the spools: ${cleanError('${snap.error}')}', style: TextStyle(color: C.muted))),
+                TextButton(onPressed: _reload, child: const Text('Retry')),
+              ]),
+            );
+          }
           final d = snap.data;
           if (d == null) return const SizedBox.shrink();
           final (all, active) = d;
@@ -1908,6 +1921,8 @@ class _LogPageState extends State<LogPage> {
   String _find = '';
   bool _problems = false, _sinceStart = false;
   List<String> _shown = const [];
+  String? _splitFrom;
+  List<String> _all = const [];
 
   void _reload() => setState(() => _text = widget.client.logTail(widget.name, bytes: _bytes));
 
@@ -1994,7 +2009,12 @@ class _LogPageState extends State<LogPage> {
               builder: (_, snap) {
                 if (snap.hasError) return StateView.error('${snap.error}', onRetry: _reload);
                 if (!snap.hasData) return const Center(child: CircularProgressIndicator());
-                final all = snap.data!.split(RegExp(r'\r?\n'));
+                // Split once per load (up to 1 MB), not on every key typed in Find.
+                if (!identical(_splitFrom, snap.data)) {
+                  _splitFrom = snap.data;
+                  _all = snap.data!.split(RegExp(r'\r?\n'));
+                }
+                final all = _all;
                 final from = _sinceStart ? (lastStart(all) ?? 0) : 0;
                 final lines = _shown = [
                   for (final l in all.sublist(from).reversed)
