@@ -558,7 +558,12 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
     String? detail,
     bool retry = false,
   }) => Center(
-    child: Column(
+    // Small tiles and large text: shrink the message rather than overflow.
+    child: FittedBox(
+      fit: BoxFit.scaleDown,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 360),
+        child: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         Icon(icon, color: Colors.white54, size: 36),
@@ -582,6 +587,8 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
             label: const Text('Retry'),
           ),
       ],
+    ),
+      ),
     ),
   );
 

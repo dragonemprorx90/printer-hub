@@ -7,6 +7,8 @@ import 'package:printer_hub/console_page.dart';
 import 'package:printer_hub/control_page.dart';
 import 'package:printer_hub/files_page.dart';
 import 'package:printer_hub/history_page.dart';
+import 'package:printer_hub/core_help_page.dart';
+import 'package:printer_hub/wall_page.dart';
 import 'package:printer_hub/main.dart' show PrinterListPage;
 import 'package:printer_hub/printer_page.dart';
 import 'dart:convert';
@@ -278,5 +280,28 @@ void main() {
     handle.dispose();
     expect([for (final e in errors) if (!e.toString().contains('charts.dart')) e.exceptionAsString()], isEmpty);
     expect(problems, isEmpty);
+  });
+
+  testWidgets('settings, help and the wall with 1.5x text at 320 px', (t) async {
+    addTearDown(t.view.reset);
+    const p = Printer(name: 'A printer with a long name', host: '127.0.0.1', port: 8);
+    final errors = <FlutterErrorDetails>[];
+    final old = FlutterError.onError;
+    FlutterError.onError = errors.add;
+    await _show(t, 320, SettingsPage(printers: const [], onImport: (_) {}), text: 1.5);
+    for (var i = 0; i < 14; i++) {
+      await t.drag(find.byType(ListView).first, const Offset(0, -500));
+      await t.pump(const Duration(milliseconds: 100));
+    }
+    await _show(t, 320, const HelpPage(), text: 1.5);
+    await _show(t, 320, const WallPage(printers: [p]), text: 1.5);
+    FlutterError.onError = old;
+    await t.pumpWidget(const SizedBox());
+    dropClient(p);
+    await t.pump(const Duration(minutes: 2));
+    expect([
+      for (final e in errors)
+        [e.exceptionAsString().split('\n').first, ...e.toString().split('\n').where((l) => l.contains('lib/') || l.contains('creator'))].join(' | ')
+    ], isEmpty);
   });
 }

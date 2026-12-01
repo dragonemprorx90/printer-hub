@@ -144,6 +144,7 @@ void main() {
     // A 328 px phone tile: picture 184 px + 165 px of text.
     expect(328 / wallTileAspect(328), closeTo(328 * 9 / 16 + 165, 0.01));
     expect(wallTileAspect(0), 1);
+    expect(328 / wallTileAspect(328, text: 1.5), closeTo(328 * 9 / 16 + 165 * 1.5, 0.01), reason: 'large text needs more room');
     final png = Uint8List(24)..setAll(0, [0x89, 0x50, 0x4E, 0x47]);
     expect(pngSize(png), isNull, reason: 'a 0x0 header used to crash the layout');
     ByteData.sublistView(png)

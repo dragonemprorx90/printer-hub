@@ -129,11 +129,15 @@ class _WallPageState extends State<WallPage> {
   Widget _scaffold(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        // Two lines in the title bar: shrink rather than overflow with large text.
+        title: FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text('Wall · ${fmtTime(DateTime.now())}', maxLines: 1, overflow: TextOverflow.ellipsis),
           Text(fleetSummary([for (final p in widget.printers) clientFor(p).status]),
               maxLines: 1, overflow: TextOverflow.ellipsis, style: T.caption.copyWith(color: C.muted)),
-        ]),
+        ])),
         actions: [
           IconButton(
             tooltip: _sorted ? 'Sorted: problems first' : 'Saved order',
@@ -245,7 +249,7 @@ class _WallPageState extends State<WallPage> {
           crossAxisCount: cols,
           mainAxisSpacing: 16,
           crossAxisSpacing: 16,
-          childAspectRatio: wallTileAspect(tileW),
+          childAspectRatio: wallTileAspect(tileW, text: MediaQuery.textScalerOf(context).scale(10) / 10),
           children: [
             for (final p in order) _WallTile(key: ValueKey(p.key), printer: p),
           ],
@@ -258,7 +262,8 @@ class _WallPageState extends State<WallPage> {
 /// Width / height of a wall tile [width] wide: a 16:9 picture plus about
 /// 165 px of name, temperatures, note, file and progress (the old fixed
 /// 16:12.5 left too little room on phones and overflowed).
-double wallTileAspect(double width) => width <= 0 ? 1 : width / (width * 9 / 16 + 165);
+/// [text] is the system text size (the status lines grow with it).
+double wallTileAspect(double width, {double text = 1}) => width <= 0 ? 1 : width / (width * 9 / 16 + 165 * text);
 
 class _WallTile extends StatelessWidget {
   final Printer printer;
