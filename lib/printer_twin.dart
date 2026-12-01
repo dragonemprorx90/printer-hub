@@ -649,7 +649,11 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
 
   // The door button: swings the door open (about 100°) and shut, animated.
   late final AnimationController _door = AnimationController(vsync: this, duration: const Duration(milliseconds: 900))
-    ..addListener(() => setState(() {}));
+    ..addListener(() => setState(() {}))
+    // When the swing ends, draw again at full sharpness (the swing used quick frames).
+    ..addStatusListener((st) {
+      if (st == AnimationStatus.completed || st == AnimationStatus.dismissed) setState(() {});
+    });
   bool get _doorOpen => _door.status == AnimationStatus.forward || _door.status == AnimationStatus.completed;
   double get _doorAngle => -Curves.easeInOut.transform(_door.value) * 1.75;
 
@@ -695,9 +699,9 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
     setState(() {
       _follow = false;
       _cam = switch (v) {
-        'front' => Camera(-math.pi / 2, 0.12, big * 3.5, 0, 0, m.tipZ * 0.5),
-        'top' => Camera(-math.pi / 2, 1.5, big * 3.2, 0, 0, 0),
-        _ => Camera(-math.pi / 2 - 0.5, 0.42, big * 3.7, 0, 0, m.tipZ * 0.45),
+        'front' => Camera(-math.pi / 2, 0.12, big * 2.45, 0, 0, m.tipZ * 0.5),
+        'top' => Camera(-math.pi / 2, 1.5, big * 2.3, 0, 0, 0),
+        _ => Camera(-math.pi / 2 - 0.5, 0.42, big * 2.55, 0, 0, m.tipZ * 0.45),
       };
     });
   }
@@ -759,7 +763,7 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
     setState(() {
       _m = m;
       final big = m.viewSize;
-      _cam = Camera(-math.pi / 2 - 0.5, 0.42, big * 3.7, 0, 0, m.tipZ * 0.45);
+      _cam = Camera(-math.pi / 2 - 0.5, 0.42, big * 2.55, 0, 0, m.tipZ * 0.45);
     });
     _onStatus();
   }
@@ -834,7 +838,9 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
     final w = _raster;
     if (w == null || size.isEmpty || !size.isFinite) return;
     final moving = _interacting || _door.isAnimating;
-    final scale = moving ? 1.0 : math.min(MediaQuery.devicePixelRatioOf(context), 2.0);
+    // At rest: 1.5x the screen's pixels, scaled down when drawn (sharper edges and
+    // small details such as the logo); one slower frame, only after you stop.
+    final scale = moving ? 1.0 : math.min(MediaQuery.devicePixelRatioOf(context) * 1.5, 3.0);
     final pw = (size.width * scale).round(), ph = (size.height * scale).round();
     final v = Projection(_cam, Size(pw.toDouble(), ph.toDouble()), halfFov: twinHalfFov);
     final view = [v.ex, v.ey, v.ez, v.fx, v.fy, v.fz, v.rx, v.ry, v.ux, v.uy, v.uz, v.focal, v.cx, v.cy];
