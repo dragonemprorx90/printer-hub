@@ -38,7 +38,10 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
       length: HelpTab.values.length,
       vsync: this,
       initialIndex: widget.initialTab?.index ?? settings.number('helpTab', 0).round().clamp(0, HelpTab.values.length - 1))
-    ..addListener(() => settings.setNumber('helpTab', _tabs.index.toDouble()));
+    ..addListener(() {
+      settings.setNumber('helpTab', _tabs.index.toDouble());
+      if (mounted) setState(() {}); // the search hint follows the tab
+    });
   late final _q = TextEditingController(text: widget.initialQuery);
   String? _area;
   String? _family; // Materials: one family only
@@ -90,7 +93,7 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
                 controller: _q,
                 decoration: InputDecoration(
                   isDense: true,
-                  hintText: 'Search help',
+                  hintText: _tabs.index == HelpTab.errors.index ? 'Search, or paste an error message' : 'Search help',
                   prefixIcon: const Icon(Icons.search_rounded),
                   suffixIcon: q.isEmpty
                       ? null
@@ -106,6 +109,8 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
                 _materials(),
                 _list([for (final t in searchGlossary(q)) (t.term, t.meaning)], Icons.menu_book_outlined),
                 _list([
+                  // A pasted error message: the explanation that fits it, first.
+                  if (explainError(q.trim().length > 6 ? q : '') case final best?) ('Best match: ${best.title}', best.fix),
                   for (final h in errorHints)
                     if (_has(q, [h.title, h.fix, h.pattern])) (h.title, h.fix),
                 ], Icons.error_outline_rounded),

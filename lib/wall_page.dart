@@ -368,6 +368,11 @@ class _WallTile extends StatelessWidget {
                   else
                     const Spacer(),
                 ]),
+                if (!s.online && (client.linkError ?? '').isNotEmpty)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(cleanError(client.linkError!), maxLines: 1, overflow: TextOverflow.ellipsis, style: T.caption.copyWith(color: C.muted)),
+                  ),
                 if (settings.text('pinNote.${printer.key}') case final pin when pin.isNotEmpty)
                   Align(
                     alignment: Alignment.centerLeft,

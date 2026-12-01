@@ -1046,6 +1046,17 @@ class _PrinterCard extends StatelessWidget {
                       padding: const EdgeInsets.only(top: 4),
                       child: Text(s.message!, maxLines: 2, overflow: TextOverflow.ellipsis, style: T.caption.copyWith(color: C.ink(C.warn))),
                     ),
+                  // Klipper's error, or why the app can't connect.
+                  if (s.online && s.state == 'error' && (s.message ?? '').isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(cleanError(s.message!), maxLines: 2, overflow: TextOverflow.ellipsis, style: T.caption.copyWith(color: C.ink(C.danger))),
+                    ),
+                  if (!s.online && (client.linkError ?? '').isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(cleanError(client.linkError!), maxLines: 1, overflow: TextOverflow.ellipsis, style: T.caption.copyWith(color: C.muted)),
+                    ),
                   if (settings.text('pinNote.${printer.key}') case final pin when pin.isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.only(top: 4),

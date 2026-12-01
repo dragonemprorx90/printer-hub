@@ -216,6 +216,12 @@ void contentTests() {
     await t.enterText(find.byType(TextField), 'warping');
     await t.pumpAndSettle();
     expect(find.textContaining('Corners lift'), findsWidgets);
+    await t.ensureVisible(find.text('Errors'));
+    await t.tap(find.text('Errors'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), '!! Must home axis first: 10.000 10.000 5.000');
+    await t.pumpAndSettle();
+    expect(find.text('Best match: Not homed'), findsOneWidget);
     await t.enterText(find.byType(TextField), 'zzzzqqq');
     await t.pumpAndSettle();
     expect(find.text('Clear search'), findsWidgets);
