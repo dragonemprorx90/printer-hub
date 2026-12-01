@@ -77,27 +77,53 @@ class TwinModel {
     this.doorNormals,
     this.doorHinge,
     this.filamentRuns = const [],
+    this.parkedRuns = const [],
+    this.headBodyRuns = const [],
   }) : door = door ?? _noDoor;
 
   /// Spools on the frame: (first triangle, count, filament slot). Painted with
-  /// the colour loaded in that slot by [withFilamentColors].
+  /// the colour loaded in that slot by [withLive].
   final List<(int, int, int)> filamentRuns;
 
-  /// This model with each spool painted the colour of its slot ([colors][slot],
-  /// 0xRRGGBB; null keeps the model's own colour).
-  TwinModel withFilamentColors(List<int?> colors) {
-    final base = frameTint;
-    if (base == null || filamentRuns.isEmpty) return this;
-    final t = Uint32List.fromList(base);
-    for (final (start, n, slot) in filamentRuns) {
-      final c = slot < colors.length ? colors[slot] : null;
-      if (c != null) t.fillRange(start, start + n, 0xFF000000 | (c & 0xFFFFFF));
+  /// Toolheads parked in their docks on the frame: (first triangle, count, tool).
+  final List<(int, int, int)> parkedRuns;
+
+  /// The toolhead body on the carriage (head group): hidden when all are parked.
+  final List<(int, int, int)> headBodyRuns;
+
+  /// Whether the live state changes anything on this model.
+  bool get hasLiveParts => filamentRuns.isNotEmpty || parkedRuns.isNotEmpty || headBodyRuns.isNotEmpty;
+
+  /// This model as the printer is now: each spool painted the colour of its slot
+  /// ([colors][slot], 0xRRGGBB; null keeps the model's own colour), and toolhead
+  /// [picked] on the carriage (its dock empty), or none: all four docked and the
+  /// carriage bare.
+  TwinModel withLive(List<int?> colors, int? picked) {
+    if (!hasLiveParts) return this;
+    var t = frameTint;
+    if (t != null && filamentRuns.isNotEmpty) {
+      t = Uint32List.fromList(t);
+      for (final (start, n, slot) in filamentRuns) {
+        final c = slot < colors.length ? colors[slot] : null;
+        if (c != null) t.fillRange(start, start + n, 0xFF000000 | (c & 0xFFFFFF));
+      }
     }
-    return TwinModel(frame, bed, gantry, head, size, tipZ,
+    // Hidden parts: their triangles collapse to a point, which draws nothing.
+    Float32List hide(Float32List v, Iterable<(int, int, int)> runs) {
+      final out = Float32List.fromList(v);
+      for (final (start, n, _) in runs) {
+        out.fillRange(start * 9, (start + n) * 9, 0);
+      }
+      return out;
+    }
+
+    final docked = [for (final r in parkedRuns) if (r.$3 == picked) r];
+    return TwinModel(docked.isEmpty ? frame : hide(frame, docked), bed, gantry,
+        picked == null && headBodyRuns.isNotEmpty ? hide(head, headBodyRuns) : head, size, tipZ,
         frameTint: t, bedTint: bedTint, gantryTint: gantryTint, headTint: headTint,
         frameNormals: frameNormals, bedNormals: bedNormals, gantryNormals: gantryNormals, headNormals: headNormals,
         span: span, door: door, doorTint: doorTint, doorNormals: doorNormals, doorHinge: doorHinge,
-        filamentRuns: filamentRuns);
+        filamentRuns: filamentRuns, parkedRuns: parkedRuns, headBodyRuns: headBodyRuns);
   }
 
   static final _noDoor = Float32List(0);
@@ -171,7 +197,9 @@ class TwinModel {
         doorTint: dr == null ? null : partTints(parts['door'] as List?, dr.length ~/ 9),
         doorNormals: dr == null ? null : await normals('door', dr),
         doorHinge: (meta['doorHinge'] as List?)?.map((v) => (v as num).toDouble()).toList(),
-        filamentRuns: parseFilamentRuns(parts['static'] as List?),
+        filamentRuns: parseFlagRuns(parts['static'] as List?, 'f'),
+        parkedRuns: parseFlagRuns(parts['static'] as List?, 'p'),
+        headBodyRuns: parseFlagRuns(parts['head'] as List?, 'h'),
         span: () {
           final (lo, hi) = meshBounds(st);
           return [for (var k = 0; k < 3; k++) hi[k] - lo[k]].reduce(math.max);
@@ -216,16 +244,18 @@ Uint32List? partTints(List? runs, int tris) {
   return i == tris ? out : null;
 }
 
-/// Spool runs in meta.json (flag `fN`: fed into toolhead N) as (first
-/// triangle, count, N).
+/// Runs in meta.json whose flags have [letter] (fN: spool fed into toolhead N,
+/// pN: toolhead N in its dock, h: the toolhead body on the carriage) as (first
+/// triangle, count, N; -1 without a number).
 @visibleForTesting
-List<(int, int, int)> parseFilamentRuns(List? runs) {
+List<(int, int, int)> parseFlagRuns(List? runs, String letter) {
   final out = <(int, int, int)>[];
+  final re = RegExp('$letter(\\d?)');
   var i = 0;
   for (final r in (runs ?? const []).cast<List>()) {
     final n = (r[0] as num).toInt();
-    final slot = RegExp(r'f(\d)').firstMatch(r.length > 2 ? r[2] as String : '');
-    if (slot != null) out.add((i, n, int.parse(slot.group(1)!)));
+    final m = re.firstMatch(r.length > 2 ? r[2] as String : '');
+    if (m != null) out.add((i, n, int.tryParse(m.group(1)!) ?? -1));
     i += n;
   }
   return out;
@@ -683,7 +713,7 @@ GcodeModel parsePenGcode(String text) {
 class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStateMixin {
   TwinModel? _m;
   TwinModel? _base; // _m before its spools are painted with the loaded filament
-  String? _spoolKey; // the filament colours _m's spools show
+  String? _liveKey; // the filament colours and picked toolhead _m shows
   Camera _cam = Camera(0, 0, 1, 0, 0, 0);
   StreamSubscription<PrinterStatus>? _sub;
   String? _file; // the job whose toolpath is loaded (or loading)
@@ -811,9 +841,9 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
     final base = (id == null ? null : await TwinModel.load(id)) ?? TwinModel.plain(c.status.axisMax);
     if (!mounted || id != _modelId) return;
     _base = base;
-    final colors = _filamentColors();
-    _spoolKey = colors.join(',');
-    final m = base.withFilamentColors(colors);
+    final (colors, picked) = (_filamentColors(), _pickedTool());
+    _liveKey = '$colors|$picked';
+    final m = base.withLive(colors, picked);
     final gpu = Platform.environment.containsKey('FLUTTER_TEST') ? null : await Twin3D.create();
     if (gpu != null) {
       if (!mounted || id != _modelId) {
@@ -860,16 +890,33 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
     return out;
   }
 
-  /// The spools follow the filament loaded in the printer: repaint and resend
-  /// the model when a lane's colour changes (rare: only on a filament change).
-  void _syncSpools() {
+  /// The toolhead on the carriage, or null when all are parked. The U1 reports
+  /// each extruder's state (PARKED in its dock); without it, the active extruder.
+  int? _pickedTool() {
+    final raw = c.status.raw;
+    String? state(int i) => raw[i == 0 ? 'extruder' : 'extruder$i']?['state'] as String?;
+    if ([for (var i = 0; i < 4; i++) state(i)].every((s) => s == null)) {
+      final e = '${raw['toolhead']?['extruder'] ?? 'extruder'}';
+      return int.tryParse(e.substring('extruder'.length)) ?? 0;
+    }
+    for (var i = 0; i < 4; i++) {
+      final s = state(i);
+      if (s != null && s != 'PARKED') return i;
+    }
+    return null;
+  }
+
+  /// The model follows the printer: the spools show the filament loaded in each
+  /// toolhead and the heads sit where they are (docked or on the carriage).
+  /// Repainted and resent only when that changes (a filament or tool change).
+  void _syncLive() {
     final b = _base;
-    if (b == null || b.filamentRuns.isEmpty) return;
-    final colors = _filamentColors();
-    final key = colors.join(',');
-    if (key == _spoolKey) return;
-    _spoolKey = key;
-    final m = b.withFilamentColors(colors);
+    if (b == null || !b.hasLiveParts) return;
+    final (colors, picked) = (_filamentColors(), _pickedTool());
+    final key = '$colors|$picked';
+    if (key == _liveKey) return;
+    _liveKey = key;
+    final m = b.withLive(colors, picked);
     setState(() => _m = m);
     final gpu = _gpu;
     if (gpu != null) {
@@ -905,7 +952,7 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
     if (!mounted) return;
     // Opened before the printer said what it is: switch to its model once it does.
     if (_m != null && _modelId == null && TwinModel.idFor(c) != null) _load();
-    _syncSpools();
+    _syncLive();
     final s = c.status;
     final f = s.filename;
     // Also load a just-finished job, so opening the view after it ends still shows the part.

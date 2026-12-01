@@ -242,22 +242,59 @@ void main() {
       [3, '3DBE5B', 'f1'],
       [1, '6A6E75', ''],
     ];
-    expect(parseFilamentRuns(runs), [(2, 3, 1)]);
+    expect(parseFlagRuns(runs, 'f'), [(2, 3, 1)]);
     final tris = Float32List(6 * 9);
     final m = TwinModel(tris, Float32List(0), Float32List(0), Float32List(0), [100, 100, 100], 50,
-        frameTint: partTints(runs, 6), filamentRuns: parseFilamentRuns(runs));
-    final painted = m.withFilamentColors([null, 0xE72F1D, null, null]);
+        frameTint: partTints(runs, 6), filamentRuns: parseFlagRuns(runs, 'f'));
+    final painted = m.withLive([null, 0xE72F1D, null, null], 0);
     expect(painted.frameTint!.sublist(2, 5), everyElement(0xFFE72F1D)); // the spool: T1's red
     expect(painted.frameTint!.sublist(0, 2), m.frameTint!.sublist(0, 2)); // shell untouched
     expect(painted.frameTint![5], m.frameTint![5]);
     expect(m.frameTint![2], 0xFF3DBE5B); // the shared model itself is not changed
     // An empty or unknown slot keeps the model's own colour.
-    expect(m.withFilamentColors([null, null, null, null]).frameTint!.sublist(2, 5), everyElement(0xFF3DBE5B));
+    expect(m.withLive([null, null, null, null], 0).frameTint!.sublist(2, 5), everyElement(0xFF3DBE5B));
   });
 
   test('the bundled U1 marks its four spools T0..T3', () {
     final meta = File('assets/printers/u1/meta.json').readAsStringSync();
     final runs = (jsonDecode(meta) as Map)['parts']['static'] as List;
-    expect([for (final r in parseFilamentRuns(runs)) r.$3]..sort(), [0, 1, 2, 3]);
+    expect([for (final r in parseFlagRuns(runs, 'f')) r.$3]..sort(), [0, 1, 2, 3]);
+  });
+
+  test('toolheads: docked when idle, the picked one on the carriage', () {
+    // Frame: 1 wall face, then heads T0 and T1 in their docks (1 face each).
+    final frameRuns = [
+      [1, 'EEEEEB', ''],
+      [1, 'DADCDF', 'p0'],
+      [1, 'DADCDF', 'p1'],
+    ];
+    // Head group: the carriage (1 face) and the toolhead body on it (1 face).
+    final headRuns = [
+      [1, 'EEEEEB', ''],
+      [1, 'DADCDF', 'h'],
+    ];
+    Float32List ones(int tris) => Float32List(tris * 9)..fillRange(0, tris * 9, 1);
+    final m = TwinModel(ones(3), Float32List(0), Float32List(0), ones(2), [100, 100, 100], 50,
+        parkedRuns: parseFlagRuns(frameRuns, 'p'), headBodyRuns: parseFlagRuns(headRuns, 'h'));
+    expect(m.parkedRuns, [(1, 1, 0), (2, 1, 1)]);
+    expect(m.headBodyRuns, [(1, 1, -1)]);
+    bool shown(Float32List v, int tri) => v.sublist(tri * 9, tri * 9 + 9).any((x) => x != 0);
+
+    // After a print: every head in its dock, nothing on the carriage but the carriage itself.
+    final idle = m.withLive(const [], null);
+    expect([shown(idle.frame, 1), shown(idle.frame, 2)], [true, true]);
+    expect([shown(idle.head, 0), shown(idle.head, 1)], [true, false]);
+
+    // Printing with T1: its dock is empty and it rides on the carriage.
+    final t1 = m.withLive(const [], 1);
+    expect([shown(t1.frame, 0), shown(t1.frame, 1), shown(t1.frame, 2)], [true, true, false]);
+    expect(shown(t1.head, 1), isTrue);
+    expect(shown(m.frame, 2), isTrue); // the shared model itself is not changed
+  });
+
+  test('the bundled U1 has four docked heads and a carriage head', () {
+    final parts = (jsonDecode(File('assets/printers/u1/meta.json').readAsStringSync()) as Map)['parts'] as Map;
+    expect([for (final r in parseFlagRuns(parts['static'] as List, 'p')) r.$3]..sort(), [0, 1, 2, 3]);
+    expect(parseFlagRuns(parts['head'] as List, 'h'), hasLength(1));
   });
 }
