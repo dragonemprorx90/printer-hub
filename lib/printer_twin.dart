@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -25,7 +26,25 @@ class TwinModel {
   final Float32List frame, bed, gantry, head;
   final List<double> size; // printable x, y, z (mm)
   final double tipZ; // nozzle tip height in the model, above the bed at rest
-  const TwinModel(this.frame, this.bed, this.gantry, this.head, this.size, this.tipZ);
+
+  /// Per-triangle colour of each group (ARGB; 0 = the group's own colour, which
+  /// glows with heat). The alpha byte marks the material: [shellA] covers that go
+  /// see-through in the cutaway view, [glassA] glass that is always see-through,
+  /// [insideA] inner parts drawn only in the cutaway view.
+  final Uint32List? frameTint, bedTint, gantryTint, headTint;
+  static const shellA = 0xFE, glassA = 0x40, insideA = 0xFD; // insideA: only drawn in the cutaway view
+  const TwinModel(
+    this.frame,
+    this.bed,
+    this.gantry,
+    this.head,
+    this.size,
+    this.tipZ, {
+    this.frameTint,
+    this.bedTint,
+    this.gantryTint,
+    this.headTint,
+  });
 
   /// A plain plate and a nozzle cone for printers without a model (plotter, others).
   factory TwinModel.plain(List<double> size) =>
@@ -45,9 +64,20 @@ class TwinModel {
       Future<Float32List> part(String p) async =>
           compute(_stlTriangles, (await rootBundle.load('assets/printers/$id/$p.stl')).buffer.asUint8List());
       final meta = jsonDecode(await rootBundle.loadString('assets/printers/$id/meta.json')) as Map;
-      return TwinModel(await part('static'), await part('bed'), await part('gantry'), await part('head'), [
-        for (final v in meta['bed'] as List) (v as num).toDouble(),
-      ], (meta['tipZ'] as num).toDouble());
+      final parts = (meta['parts'] as Map?) ?? const {};
+      final (st, bd, ga, hd) = (await part('static'), await part('bed'), await part('gantry'), await part('head'));
+      return TwinModel(
+        st,
+        bd,
+        ga,
+        hd,
+        [for (final v in meta['bed'] as List) (v as num).toDouble()],
+        (meta['tipZ'] as num).toDouble(),
+        frameTint: partTints(parts['static'] as List?, st.length ~/ 9),
+        bedTint: partTints(parts['bed'] as List?, bd.length ~/ 9),
+        gantryTint: partTints(parts['gantry'] as List?, ga.length ~/ 9),
+        headTint: partTints(parts['head'] as List?, hd.length ~/ 9),
+      );
     } catch (_) {
       return null;
     }
@@ -55,6 +85,33 @@ class TwinModel {
 }
 
 Float32List _stlTriangles(Uint8List b) => parseStl(b).v;
+
+/// Per-triangle colours from meta.json runs `[faces, "RRGGBB" | null, flags]`
+/// (flags: s = shell, g = glass). Null when there are no runs or they don't
+/// match the triangle count (an older asset): the group keeps one colour.
+@visibleForTesting
+Uint32List? partTints(List? runs, int tris) {
+  if (runs == null || runs.isEmpty) return null;
+  final out = Uint32List(tris);
+  var i = 0;
+  for (final r in runs.cast<List>()) {
+    final n = (r[0] as num).toInt();
+    final hex = r[1] as String?;
+    final f = r.length > 2 ? r[2] as String : '';
+    final a = f.contains('g')
+        ? TwinModel.glassA
+        : f.contains('s')
+        ? TwinModel.shellA
+        : f.contains('i')
+        ? TwinModel.insideA
+        : 0xFF;
+    final v = hex == null ? 0 : (a << 24) | (int.parse(hex, radix: 16) & 0xFFFFFF);
+    if (i + n > tris) return null;
+    out.fillRange(i, i + n, v);
+    i += n;
+  }
+  return i == tris ? out : null;
+}
 
 Float32List _plate(List<double> s) {
   final (w, d) = (s[0] / 2, s[1] / 2);
@@ -168,10 +225,10 @@ class TwinPainter extends CustomPainter {
     final view = Projection(cam, size);
     // Every triangle of every group, moved into place, with its group's colour.
     final groups = [
-      (m.frame, 0.0, 0.0, 0.0, frame),
-      (m.bed, 0.0, 0.0, pose.bedZ, bed),
-      (m.gantry, 0.0, pose.hy, 0.0, metal),
-      (m.head, pose.hx, pose.hy, m.tipZ, head),
+      (m.frame, 0.0, 0.0, 0.0, frame, m.frameTint),
+      (m.bed, 0.0, 0.0, pose.bedZ, bed, m.bedTint),
+      (m.gantry, 0.0, pose.hy, 0.0, metal, m.gantryTint),
+      (m.head, pose.hx, pose.hy, m.tipZ, head, m.headTint),
     ];
     final total = groups.fold(0, (n, g) => n + g.$1.length ~/ 9);
     final pos = Float32List(total * 6), depth = Float32List(total), shade = Float32List(total);
@@ -179,10 +236,13 @@ class TwinPainter extends CustomPainter {
     final order = <int>[];
     final lx = -view.fx + view.ux * 0.6, ly = -view.fy + view.uy * 0.6, lz = -view.fz + view.uz * 0.6;
     final ll = math.sqrt(lx * lx + ly * ly + lz * lz);
-    // Depth of the orbit centre: frame triangles nearer than this are the cutaway.
-    final cut = cutaway ? view.project(cam.tx, cam.ty, cam.tz, Float32List(2), 0) * 3 : -1.0;
+    // Depth of the orbit centre: on models without part colours, frame triangles
+    // nearer than this are the cutaway. Coloured models fade their covers instead.
+    final cut = cutaway && m.frameTint == null ? view.project(cam.tx, cam.ty, cam.tz, Float32List(2), 0) * 3 : -1.0;
+    final alpha = Float32List(total);
+    const cullSign = 1.0; // screen y points down
     var t = 0;
-    for (final (v, dx, dy, dz, c) in groups) {
+    for (final (v, dx, dy, dz, c, tint) in groups) {
       final isFrame = identical(v, m.frame);
       for (var i = 0; i < v.length; i += 9, t++) {
         var dd = 0.0, behind = false;
@@ -198,7 +258,28 @@ class TwinPainter extends CustomPainter {
         final nl = math.sqrt(nx * nx + ny * ny + nz * nz);
         shade[t] = nl == 0 ? 0.5 : ((nx * lx + ny * ly + nz * lz) / (nl * ll)).abs();
         depth[t] = dd;
-        color[t] = c;
+        final tv = tint == null ? 0 : tint[i ~/ 9];
+        // Solid parts of coloured models: skip faces turned away (CAD winding is
+        // outward), so a thin cover's inside never sorts over its outside.
+        if (!cutaway && (tv >>> 24) == TwinModel.insideA) continue;
+        if (tint != null && ((tv >>> 24) == 0xFF || (tv >>> 24) == TwinModel.insideA)) {
+          final o = t * 6;
+          final area =
+              (pos[o + 2] - pos[o]) * (pos[o + 5] - pos[o + 1]) - (pos[o + 4] - pos[o]) * (pos[o + 3] - pos[o + 1]);
+          if (area * cullSign > 0) continue;
+        }
+        if (tv == 0) {
+          color[t] = c;
+          alpha[t] = 1;
+        } else {
+          final a = tv >>> 24;
+          color[t] = Color(0xFF000000 | (tv & 0xFFFFFF));
+          alpha[t] = a == TwinModel.glassA
+              ? 0.22
+              : a == TwinModel.shellA && cutaway
+              ? 0.06
+              : 1;
+        }
         order.add(t);
       }
     }
@@ -208,8 +289,18 @@ class TwinPainter extends CustomPainter {
     for (var i = 0; i < order.length; i++) {
       final j = order[i];
       out.setRange(i * 6, i * 6 + 6, pos, j * 6);
-      final c = color[j], k = 0.35 + 0.65 * shade[j];
-      cols.fillRange(i * 3, i * 3 + 3, Color.from(alpha: 1, red: c.r * k, green: c.g * k, blue: c.b * k).toARGB32());
+      // Bright ambient so real colours (white covers, filament) read as colours, not greys.
+      final c = color[j], k = 0.5 + 0.55 * shade[j];
+      cols.fillRange(
+        i * 3,
+        i * 3 + 3,
+        Color.from(
+          alpha: alpha[j],
+          red: math.min(1, c.r * k),
+          green: math.min(1, c.g * k),
+          blue: math.min(1, c.b * k),
+        ).toARGB32(),
+      );
     }
     if (order.isNotEmpty) {
       canvas.drawVertices(ui.Vertices.raw(ui.VertexMode.triangles, out, colors: cols), BlendMode.dst, Paint());
@@ -389,7 +480,7 @@ class _PrinterTwinState extends State<PrinterTwin> {
   String? _note;
   double _scale = 1;
   bool _follow = false; // keep the nozzle in the middle of the view
-  bool _cutaway = true; // see into closed printers (the U1)
+  bool _cutaway = false; // x-ray: covers go see-through (the glass door already shows the part)
   // The drawn part is rebuilt only when the job, Z or progress changes, not on
   // every status tick (temperatures, fans…).
   String? _sig; // what the view showed at the last rebuild
@@ -669,7 +760,7 @@ class _PrinterTwinState extends State<PrinterTwin> {
                       ),
                       chip(
                         Icons.flip_to_back_rounded,
-                        _cutaway ? 'Show the whole printer' : 'Cut away the near side',
+                        _cutaway ? 'Show the covers' : 'See through the covers',
                         () => setState(() => _cutaway = !_cutaway),
                         on: _cutaway,
                       ),

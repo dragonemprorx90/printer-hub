@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:hub_link/hub_link.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -119,9 +120,25 @@ MoonrakerClient clientFor(Printer p) => _clients.putIfAbsent(
           connection: p.connection,
           slicerUrl: p.slicerUrl)
         ..connect(),
-    );
+    )..applyPartsLater(p.key);
 
-void dropClient(Printer p) => _clients.remove(p.key)?.dispose();
+extension on MoonrakerClient {
+  /// Loads the saved Printer parts setup once and applies it if there is one.
+  void applyPartsLater(String key) {
+    if (_partsLoaded.add(key)) {
+      PartsSetup.load(key).then((p) {
+        if (!p.isEmpty) applyParts(p);
+      });
+    }
+  }
+}
+
+final _partsLoaded = <String>{};
+
+void dropClient(Printer p) {
+  _partsLoaded.remove(p.key);
+  _clients.remove(p.key)?.dispose();
+}
 
 class MoonrakerError implements Exception {
   final String message;
@@ -266,9 +283,87 @@ String? jobMaterial(Map j) {
 }
 
 /// Live snapshot of one printer, built from Moonraker status deltas.
+/// How you set up a printer's parts in the app (Printer parts page): which
+/// extra temperatures and fans show, what they're called, and which Klipper
+/// objects are the chamber heater and sensor. Saved per printer, no code change.
+class PartsSetup {
+  /// Klipper object -> your name for it ("temperature_sensor mcu_temp" -> "Board").
+  final Map<String, String> names;
+
+  /// Objects you removed from the printer page.
+  final Set<String> hidden;
+
+  /// Your chamber heater / sensor (a Klipper object), '' for none, null to
+  /// let the app guess (K2 chamber_heater, DragonBreath, chamber_temp, cavity).
+  final String? chamberHeater, chamberSensor;
+
+  /// Objects you added by name that the app doesn't pick up by itself.
+  final List<String> extra;
+
+  const PartsSetup(
+      {this.names = const {}, this.hidden = const {}, this.chamberHeater, this.chamberSensor, this.extra = const []});
+
+  String label(String obj, String fallback) {
+    final n = names[obj]?.trim();
+    return n == null || n.isEmpty ? fallback : n;
+  }
+
+  bool get isEmpty =>
+      names.isEmpty && hidden.isEmpty && chamberHeater == null && chamberSensor == null && extra.isEmpty;
+
+  PartsSetup copyWith(
+          {Map<String, String>? names,
+          Set<String>? hidden,
+          String? Function()? chamberHeater,
+          String? Function()? chamberSensor,
+          List<String>? extra}) =>
+      PartsSetup(
+        names: names ?? this.names,
+        hidden: hidden ?? this.hidden,
+        chamberHeater: chamberHeater != null ? chamberHeater() : this.chamberHeater,
+        chamberSensor: chamberSensor != null ? chamberSensor() : this.chamberSensor,
+        extra: extra ?? this.extra,
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (names.isNotEmpty) 'names': names,
+        if (hidden.isNotEmpty) 'hidden': hidden.toList(),
+        'chamberHeater': ?chamberHeater,
+        'chamberSensor': ?chamberSensor,
+        if (extra.isNotEmpty) 'extra': extra,
+      };
+
+  factory PartsSetup.fromJson(Map<String, dynamic> j) => PartsSetup(
+        names: {for (final e in ((j['names'] as Map?) ?? const {}).entries) '${e.key}': '${e.value}'},
+        hidden: {for (final h in (j['hidden'] as List?) ?? const []) '$h'},
+        chamberHeater: j['chamberHeater'] as String?,
+        chamberSensor: j['chamberSensor'] as String?,
+        extra: [for (final x in (j['extra'] as List?) ?? const []) '$x'],
+      );
+
+  static String prefKey(String printerKey) => 'parts:$printerKey';
+
+  static Future<PartsSetup> load(String printerKey) async {
+    try {
+      final v = (await SharedPreferences.getInstance()).getString(prefKey(printerKey));
+      return v == null ? const PartsSetup() : PartsSetup.fromJson(jsonDecode(v) as Map<String, dynamic>);
+    } catch (_) {
+      return const PartsSetup();
+    }
+  }
+
+  Future<void> save(String printerKey) async {
+    final p = await SharedPreferences.getInstance();
+    isEmpty ? await p.remove(prefKey(printerKey)) : await p.setString(prefKey(printerKey), jsonEncode(toJson()));
+  }
+}
+
 class PrinterStatus {
   final raw = <String, Map<String, dynamic>>{};
   bool online = false;
+
+  /// Your setup of this printer's parts (Printer parts page).
+  PartsSetup parts = const PartsSetup();
 
   /// A pen plotter (Neptune): no temps, filament or slicing; see plotter_page.dart.
   bool plotter = false;
@@ -317,21 +412,29 @@ class PrinterStatus {
   /// (name, °C, target or null).
   List<(String, double, double?)> get otherTemps => [
         for (final k in raw.keys.toList()..sort())
-          if ((k.startsWith('temperature_sensor ') || k.startsWith('temperature_fan ') || k.startsWith('heater_generic ')) &&
-              !chamberHeaters.contains(k) &&
-              !chamberSensors.contains(k) &&
+          if (isExtraTemp(k) &&
+              k != chamberHeater &&
+              k != chamberSensor &&
+              !(parts.chamberHeater == null && chamberHeaters.contains(k)) &&
+              !(parts.chamberSensor == null && chamberSensors.contains(k)) &&
+              !parts.hidden.contains(k) &&
               raw[k]?['temperature'] is num)
             (
-              k.substring(k.indexOf(' ') + 1).replaceAll('_', ' '),
+              parts.label(k, k.substring(k.indexOf(' ') + 1).replaceAll('_', ' ')),
               (raw[k]!['temperature'] as num).toDouble(),
               (raw[k]?['target'] as num?)?.toDouble(),
             ),
       ];
 
+  /// A Klipper object that is an extra temperature (sensor, temperature fan, generic heater).
+  static bool isExtraTemp(String k) =>
+      k.startsWith('temperature_sensor ') || k.startsWith('temperature_fan ') || k.startsWith('heater_generic ');
+
   String _first(List<String> keys) =>
       keys.firstWhere(raw.containsKey, orElse: () => keys.first);
-  String get chamberHeater => _first(chamberHeaters);
-  String get chamberSensor => _first(chamberSensors);
+  // Your choice from the Printer parts page wins ('' = none); otherwise the known names.
+  String get chamberHeater => parts.chamberHeater ?? _first(chamberHeaters);
+  String get chamberSensor => parts.chamberSensor ?? _first(chamberSensors);
   static const dragonFilter = 'output_pin dragonbreath_filter';
   static const _fanLabels = {
     'fan0': 'Part cooling',
@@ -495,20 +598,22 @@ class PrinterStatus {
 
   List<FanInfo> get fans {
     final out = <FanInfo>[];
-    if (raw['fan'] != null) {
-      out.add(FanInfo('fan', 'Part cooling', _d('fan', 'speed')));
+    if (raw['fan'] != null && !parts.hidden.contains('fan')) {
+      out.add(FanInfo('fan', parts.label('fan', 'Part cooling'), _d('fan', 'speed')));
     }
     final pins = raw.keys.where((k) => k.startsWith('output_pin fan')).toList()
       ..sort();
     for (final k in pins) {
+      if (parts.hidden.contains(k)) continue;
       final pin = k.substring('output_pin '.length);
-      out.add(FanInfo(k, _fanLabels[pin] ?? pin, _d(k, 'value')));
+      out.add(FanInfo(k, parts.label(k, _fanLabels[pin] ?? pin), _d(k, 'value')));
     }
     final generic = raw.keys.where((k) => k.startsWith('fan_generic ')).toList()
       ..sort();
     for (final k in generic) {
+      if (parts.hidden.contains(k)) continue;
       final name = k.substring('fan_generic '.length);
-      out.add(FanInfo(k, _fanLabels[name] ?? name, _d(k, 'speed')));
+      out.add(FanInfo(k, parts.label(k, _fanLabels[name] ?? name), _d(k, 'speed')));
     }
     if (raw.containsKey(dragonFilter)) {
       out.add(FanInfo(dragonFilter, 'Heater filter', _d(dragonFilter, 'value')));
@@ -636,6 +741,17 @@ class MoonrakerClient {
   Stream<PrinterStatus> get stream => _statusCtrl.stream;
 
   List<String> macros = const [];
+
+  /// Every Klipper object the printer reported (for the Printer parts page).
+  List<String> objects = const [];
+
+  /// Use a new parts setup now: shows, hides and renames at once, and asks the
+  /// printer for any newly chosen objects. Reads only; sends nothing that moves.
+  void applyParts(PartsSetup p) {
+    status.parts = p;
+    _emit();
+    if (status.online) _subscribe();
+  }
 
   /// Every macro, including helpers whose names start with _ ([macros]
   /// leaves those out).
@@ -1004,6 +1120,8 @@ class MoonrakerClient {
     try {
       final list = await _call('printer.objects.list');
       final objs = List<String>.from(list['objects'] as List);
+      objects = objs;
+      final mine = {...status.parts.extra, ?status.parts.chamberHeater, ?status.parts.chamberSensor};
       hasScreen = objs.contains('machine_state_manager'); // Snapmaker U1
       // A pen plotter: the plot macros and no extruder (heaters are commented out).
       status.plotter = objs.contains('gcode_macro PLOT_START') && !objs.contains('extruder');
@@ -1025,7 +1143,8 @@ class MoonrakerClient {
               // Extra temperatures change every second: at home only.
               (!viaRelay &&
                   (o.startsWith('temperature_sensor ') || o.startsWith('temperature_fan ') || o.startsWith('heater_generic '))) ||
-              RegExp(r'^extruder\d+$').hasMatch(o))
+              RegExp(r'^extruder\d+$').hasMatch(o) ||
+              mine.contains(o))
             o: null,
       };
       // Live speed and flow change several times a second: at home only.
