@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:io' show Platform;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -13,6 +14,7 @@ import 'gcode.dart';
 import 'mesh.dart';
 import 'moonraker.dart';
 import 'orca_link.dart' show orcaModel;
+import 'twin_raster.dart';
 import 'ui.dart';
 
 /// Live 3D view of a printer: its model with the toolhead, gantry and bed placed
@@ -36,7 +38,9 @@ class TwinModel {
   /// Smooth-shading normals per triangle corner (int8 x 9, scaled by 127), from
   /// the export's `.nrm` files. Null: flat shading.
   final Int8List? frameNormals, bedNormals, gantryNormals, headNormals;
-  static const shellA = 0xFE, glassA = 0x40, insideA = 0xFD, decalA = 0xFC; // insideA: only drawn in the cutaway view
+  // Same codes as twin_raster.dart. darkGlassA: dark smoked glass (the U1 door).
+  static const shellA = rasterShell, glassA = rasterGlass, insideA = rasterInside, decalA = rasterDecal;
+  static const darkGlassA = rasterDarkGlass; // insideA: only drawn in the cutaway view
   const TwinModel(
     this.frame,
     this.bed,
@@ -53,6 +57,14 @@ class TwinModel {
     this.gantryNormals,
     this.headNormals,
   });
+
+  /// The groups for the depth-buffered renderer, in the painter's order.
+  List<RasterGroup> get rasterGroups => [
+    RasterGroup(frame, frameNormals, frameTint),
+    RasterGroup(bed, bedNormals, bedTint),
+    RasterGroup(gantry, gantryNormals, gantryTint),
+    RasterGroup(head, headNormals, headTint),
+  ];
 
   /// A plain plate and a nozzle cone for printers without a model (plotter, others).
   factory TwinModel.plain(List<double> size) =>
@@ -121,6 +133,8 @@ Uint32List? partTints(List? runs, int tris) {
     final f = r.length > 2 ? r[2] as String : '';
     final a = f.contains('d')
         ? TwinModel.decalA
+        : f.contains('G')
+        ? TwinModel.darkGlassA
         : f.contains('g')
         ? TwinModel.glassA
         : f.contains('s')
@@ -223,6 +237,10 @@ class TwinPainter extends CustomPainter {
   final Color frame, bed, metal, head, print, now;
   final bool cutaway; // leave out the frame's near half so you see into the chamber
   final Float32List upcoming; // the next moves, drawn faintly
+
+  /// The printer drawn with depth testing (twin_raster.dart); null until the
+  /// first frame is ready, then the triangles below are only the fallback.
+  final ui.Image? image;
   final List<double> _camAt; // the camera when made: it is changed in place
   static final _none = Float32List(0);
 
@@ -234,6 +252,7 @@ class TwinPainter extends CustomPainter {
     this.layerZ, {
     this.cutaway = false,
     Float32List? upcoming,
+    this.image,
     required this.frame,
     required this.bed,
     required this.metal,
@@ -243,9 +262,8 @@ class TwinPainter extends CustomPainter {
   }) : upcoming = upcoming ?? _none,
        _camAt = [cam.yaw, cam.pitch, cam.dist, cam.tx, cam.ty, cam.tz];
 
-  @override
-  void paint(Canvas canvas, Size size) {
-    final view = Projection(cam, size);
+  /// Fallback before the depth-tested frame is ready: triangles back to front.
+  void _paintTriangles(Canvas canvas, Projection view) {
     // Every triangle of every group, moved into place, with its group's colour.
     final groups = [
       (m.frame, 0.0, 0.0, 0.0, frame, m.frameTint, m.frameNormals),
@@ -366,6 +384,22 @@ class TwinPainter extends CustomPainter {
     if (nk > 0) {
       canvas.drawVertices(ui.Vertices.raw(ui.VertexMode.triangles, out, colors: cols), BlendMode.dst, Paint());
     }
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final view = Projection(cam, size);
+    final img = image;
+    if (img != null) {
+      canvas.drawImageRect(
+        img,
+        Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble()),
+        Offset.zero & size,
+        Paint()..filterQuality = FilterQuality.medium,
+      );
+    } else {
+      _paintTriangles(canvas, view);
+    }
 
     // Where it is heading: the next moves, faint.
     final ahead = Paint()
@@ -420,6 +454,7 @@ class TwinPainter extends CustomPainter {
   // view (a menu opening, a clock ticking) no longer re-sort the whole printer.
   bool shouldRepaint(TwinPainter o) =>
       !identical(o.m, m) ||
+      !identical(o.image, image) ||
       o.pose.hx != pose.hx ||
       o.pose.hy != pose.hy ||
       o.pose.bedZ != pose.bedZ ||
@@ -542,6 +577,11 @@ class _PrinterTwinState extends State<PrinterTwin> {
   double _scale = 1;
   bool _follow = false; // keep the nozzle in the middle of the view
   bool _cutaway = false; // x-ray: covers go see-through (the glass door already shows the part)
+  // Depth-tested frames from a background isolate (twin_raster.dart). Not under
+  // `flutter test`, where the triangle fallback is drawn.
+  TwinRasterWorker? _raster;
+  ui.Image? _img;
+  String? _wantKey;
   // The drawn part is rebuilt only when the job, Z or progress changes, not on
   // every status tick (temperatures, fans…).
   String? _sig; // what the view showed at the last rebuild
@@ -596,6 +636,12 @@ class _PrinterTwinState extends State<PrinterTwin> {
     final id = TwinModel.idFor(c);
     final m = (id == null ? null : await TwinModel.load(id)) ?? TwinModel.plain(c.status.axisMax);
     if (!mounted) return;
+    if (!Platform.environment.containsKey('FLUTTER_TEST')) {
+      TwinRasterWorker.start(m.rasterGroups).then((w) {
+        if (!mounted) return w.dispose();
+        setState(() => _raster = w);
+      });
+    }
     setState(() {
       _m = m;
       final big = [m.size[0], m.size[1], m.tipZ + 200].reduce(math.max);
@@ -659,7 +705,36 @@ class _PrinterTwinState extends State<PrinterTwin> {
   @override
   void dispose() {
     _sub?.cancel();
+    _raster?.dispose();
+    _img?.dispose();
     super.dispose();
+  }
+
+  /// Asks the worker for the frame this view needs (if it differs from the last
+  /// request); shows it when it comes back. While orbiting, frames that are
+  /// overtaken by newer ones are skipped.
+  void _requestFrame(TwinPose pose, Size size, List<Color> colors) {
+    final w = _raster;
+    if (w == null || size.isEmpty || !size.isFinite) return;
+    final scale = math.min(MediaQuery.devicePixelRatioOf(context), 1.5); // ponytail: 1.5x is sharp enough; 2x costs ~80% more per frame
+    final pw = (size.width * scale).round(), ph = (size.height * scale).round();
+    final v = Projection(_cam, Size(pw.toDouble(), ph.toDouble()));
+    final view = [v.ex, v.ey, v.ez, v.fx, v.fy, v.fz, v.rx, v.ry, v.ux, v.uy, v.uz, v.focal, v.cx, v.cy];
+    final m = _m!;
+    final offsets = [0.0, 0.0, 0.0, 0.0, 0.0, pose.bedZ, 0.0, pose.hy, 0.0, pose.hx, pose.hy, m.tipZ];
+    final argb = [for (final c in colors) c.toARGB32()];
+    final key = [pw, ph, ...view, ...offsets, ...argb, _cutaway].join(',');
+    if (key == _wantKey) return;
+    _wantKey = key;
+    w.render(RasterFrame(pw, ph, view, offsets, argb, _cutaway)).then((px) {
+      if (px == null || !mounted) return;
+      ui.decodeImageFromPixels(px, pw, ph, ui.PixelFormat.rgba8888, (img) {
+        if (!mounted) return img.dispose();
+        final old = _img;
+        setState(() => _img = img);
+        old?.dispose();
+      });
+    });
   }
 
   @override
@@ -758,23 +833,29 @@ class _PrinterTwinState extends State<PrinterTwin> {
               child: Semantics(
                 label: label,
                 child: RepaintBoundary(
-                  child: CustomPaint(
-                    size: Size.infinite,
-                    painter: TwinPainter(
-                      m,
-                      pose,
-                      _cam,
-                      printed,
-                      layerZ,
-                      cutaway: _cutaway,
-                      upcoming: done ? null : _upcomingFor(g, s.fileProgress, m.size),
-                      frame: const Color(0xFF9AA3AE),
-                      bed: bed,
-                      metal: const Color(0xFFC9CED6),
-                      head: head,
-                      print: ink,
-                      now: Color.lerp(ink, Colors.white, 0.45)!,
-                    ),
+                  child: LayoutBuilder(
+                    builder: (context, box) {
+                      _requestFrame(pose, box.biggest, [const Color(0xFF9AA3AE), bed, const Color(0xFFC9CED6), head]);
+                      return CustomPaint(
+                        size: Size.infinite,
+                        painter: TwinPainter(
+                          m,
+                          pose,
+                          _cam,
+                          printed,
+                          layerZ,
+                          cutaway: _cutaway,
+                          upcoming: done ? null : _upcomingFor(g, s.fileProgress, m.size),
+                          frame: const Color(0xFF9AA3AE),
+                          bed: bed,
+                          metal: const Color(0xFFC9CED6),
+                          head: head,
+                          print: ink,
+                          now: Color.lerp(ink, Colors.white, 0.45)!,
+                          image: _img,
+                        ),
+                      );
+                    },
                   ),
                 ),
               ),

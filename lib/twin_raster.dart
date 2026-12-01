@@ -1,0 +1,266 @@
+import 'dart:async';
+import 'dart:isolate';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+/// A small software renderer with a depth buffer for the live 3D view.
+///
+/// Flutter's canvas has no depth test, so drawing triangles back to front
+/// makes parts that sit flush on each other (a logo on a cover, a door frame
+/// around glass) flicker in and out. This keeps, per pixel, the nearest
+/// surface instead, with smooth shading, then draws glass on top, sorted and
+/// blended. Pure Dart, so it runs in a background isolate ([TwinRasterWorker]).
+
+/// Material codes in a tint's alpha byte (see TwinModel in printer_twin.dart).
+const rasterShell = 0xFE, rasterGlass = 0x40, rasterInside = 0xFD, rasterDecal = 0xFC, rasterDarkGlass = 0x9E;
+
+/// One moving group: triangles (9 floats each), optional per-corner normals
+/// (int8 x 9, /127) and per-triangle tints (ARGB; 0 = the group's colour).
+class RasterGroup {
+  final Float32List v;
+  final Int8List? n;
+  final Uint32List? tint;
+  const RasterGroup(this.v, this.n, this.tint);
+}
+
+/// Everything that changes per frame. [view] is the camera as
+/// ex, ey, ez, fx, fy, fz, rx, ry, ux, uy, uz, focal, cx, cy (Projection's
+/// fields, scaled to the pixel size); [offsets] is dx, dy, dz per group.
+class RasterFrame {
+  final int width, height;
+  final List<double> view, offsets;
+  final List<int> groupColors; // ARGB per group, for untinted triangles
+  final bool cutaway;
+  const RasterFrame(this.width, this.height, this.view, this.offsets, this.groupColors, this.cutaway);
+
+  List<Object> toMessage() => [width, height, view, offsets, groupColors, cutaway];
+  static RasterFrame fromMessage(List m) => RasterFrame(m[0] as int, m[1] as int, (m[2] as List).cast<double>(),
+      (m[3] as List).cast<double>(), (m[4] as List).cast<int>(), m[5] as bool);
+}
+
+/// RGBA pixels (not premultiplied) of [groups] seen as [f] describes; empty
+/// pixels are fully transparent.
+Uint8List rasterize(List<RasterGroup> groups, RasterFrame f) {
+  final w = f.width, h = f.height, view = f.view;
+  final ex = view[0], ey = view[1], ez = view[2], fx = view[3], fy = view[4], fz = view[5];
+  final rx = view[6], ry = view[7], ux = view[8], uy = view[9], uz = view[10];
+  final focal = view[11], cx = view[12], cy = view[13];
+  // Key light from over your shoulder (as the triangle renderer).
+  var lx = -fx + ux * 0.6, ly = -fy + uy * 0.6, lz = -fz + uz * 0.6;
+  final ll = math.sqrt(lx * lx + ly * ly + lz * lz);
+  lx /= ll;
+  ly /= ll;
+  lz /= ll;
+
+  final invDepth = Float32List(w * h); // 1/depth, 0 = nothing yet (larger is nearer)
+  final rgb = Float32List(w * h * 3);
+  final alpha = Float32List(w * h);
+  final sx = Float32List(3), sy = Float32List(3), sz = Float32List(3);
+  final cr = Float32List(3), cg = Float32List(3), cb = Float32List(3);
+  final glass = <(double, int, int, double)>[]; // (1/depth sum, group, index, alpha)
+
+  // Project one triangle into sx/sy/sz (sz = 1/depth); false if behind the camera.
+  bool project(Float32List v, int i, double dx, double dy, double dz) {
+    for (var k = 0; k < 3; k++) {
+      final px = v[i + k * 3] + dx - ex, py = v[i + k * 3 + 1] + dy - ey, pz = v[i + k * 3 + 2] + dz - ez;
+      final d = px * fx + py * fy + pz * fz;
+      if (d < 1) return false;
+      final kk = focal / d;
+      sx[k] = cx + (px * rx + py * ry) * kk;
+      sy[k] = cy - (px * ux + py * uy + pz * uz) * kk;
+      sz[k] = 1 / d;
+    }
+    return true;
+  }
+
+  // Corner colours (0..255) of the triangle at [i] into cr/cg/cb.
+  void shade(RasterGroup g, int i, int argb) {
+    final r = (argb >> 16) & 0xFF, gg = (argb >> 8) & 0xFF, b = argb & 0xFF;
+    final n = g.n;
+    if (n != null) {
+      for (var k = 0; k < 3; k++) {
+        final q = i + k * 3;
+        final d = (n[q] * lx + n[q + 1] * ly + n[q + 2] * lz) / 127;
+        final s = 0.45 + 0.6 * (d > 0 ? d : 0);
+        cr[k] = math.min(255, r * s);
+        cg[k] = math.min(255, gg * s);
+        cb[k] = math.min(255, b * s);
+      }
+      return;
+    }
+    final v = g.v;
+    final ax = v[i + 3] - v[i], ay = v[i + 4] - v[i + 1], az = v[i + 5] - v[i + 2];
+    final bx = v[i + 6] - v[i], by = v[i + 7] - v[i + 1], bz = v[i + 8] - v[i + 2];
+    final nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+    final nl = math.sqrt(nx * nx + ny * ny + nz * nz);
+    final s = 0.45 + 0.6 * (nl == 0 ? 0.5 : ((nx * lx + ny * ly + nz * lz) / nl).abs());
+    for (var k = 0; k < 3; k++) {
+      cr[k] = math.min(255, r * s);
+      cg[k] = math.min(255, gg * s);
+      cb[k] = math.min(255, b * s);
+    }
+  }
+
+  // Fill the projected triangle: depth-tested, then written (opaque) or blended
+  // (glass). [nudge] > 1 lets decals win ties with the cover they sit on.
+  void fill(double a, {double nudge = 1}) {
+    final x0 = sx[0], y0 = sy[0], x1 = sx[1], y1 = sy[1], x2 = sx[2], y2 = sy[2];
+    final area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+    if (area.abs() < 1e-9) return;
+    final minX = math.max(0, math.min(x0, math.min(x1, x2)).floor());
+    final maxX = math.min(w - 1, math.max(x0, math.max(x1, x2)).ceil());
+    final minY = math.max(0, math.min(y0, math.min(y1, y2)).floor());
+    final maxY = math.min(h - 1, math.max(y0, math.max(y1, y2)).ceil());
+    if (minX > maxX || minY > maxY) return;
+    final inv = 1 / area;
+    for (var y = minY; y <= maxY; y++) {
+      final py = y + 0.5;
+      for (var x = minX; x <= maxX; x++) {
+        final px = x + 0.5;
+        final w0 = ((x1 - px) * (y2 - py) - (x2 - px) * (y1 - py)) * inv;
+        final w1 = ((x2 - px) * (y0 - py) - (x0 - px) * (y2 - py)) * inv;
+        final w2 = 1 - w0 - w1;
+        if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+        final z = (w0 * sz[0] + w1 * sz[1] + w2 * sz[2]) * nudge;
+        final p = y * w + x;
+        if (z <= invDepth[p]) continue;
+        final r = w0 * cr[0] + w1 * cr[1] + w2 * cr[2];
+        final g = w0 * cg[0] + w1 * cg[1] + w2 * cg[2];
+        final b = w0 * cb[0] + w1 * cb[1] + w2 * cb[2];
+        if (a >= 1) {
+          invDepth[p] = z;
+          rgb[p * 3] = r;
+          rgb[p * 3 + 1] = g;
+          rgb[p * 3 + 2] = b;
+          alpha[p] = 1;
+        } else {
+          // Glass: over what is behind it, never over what is in front of it.
+          final da = alpha[p], oa = a + da * (1 - a);
+          rgb[p * 3] = (r * a + rgb[p * 3] * da * (1 - a)) / oa;
+          rgb[p * 3 + 1] = (g * a + rgb[p * 3 + 1] * da * (1 - a)) / oa;
+          rgb[p * 3 + 2] = (b * a + rgb[p * 3 + 2] * da * (1 - a)) / oa;
+          alpha[p] = oa;
+        }
+      }
+    }
+  }
+
+  for (var gi = 0; gi < groups.length; gi++) {
+    final g = groups[gi], v = g.v, tint = g.tint;
+    final dx = f.offsets[gi * 3], dy = f.offsets[gi * 3 + 1], dz = f.offsets[gi * 3 + 2];
+    for (var i = 0, t = 0; i < v.length; i += 9, t++) {
+      final tv = tint == null ? 0 : tint[t];
+      final mat = tv >>> 24;
+      if (!f.cutaway && mat == rasterInside) continue;
+      if (!project(v, i, dx, dy, dz)) continue;
+      final see = mat == rasterGlass || mat == rasterDarkGlass || (mat == rasterShell && f.cutaway);
+      // Coloured models: faces turned away are skipped (hidden anyway; faster).
+      if (tint != null && !see) {
+        final area = (sx[1] - sx[0]) * (sy[2] - sy[0]) - (sx[2] - sx[0]) * (sy[1] - sy[0]);
+        if (area > 0) continue;
+      }
+      if (see) {
+        glass.add((sz[0] + sz[1] + sz[2], gi, i, mat == rasterGlass ? 0.22 : mat == rasterDarkGlass ? 0.62 : 0.06));
+        continue;
+      }
+      shade(g, i, tv == 0 ? f.groupColors[gi] : (0xFF000000 | (tv & 0xFFFFFF)));
+      fill(1, nudge: mat == rasterDecal ? 1.004 : 1);
+    }
+  }
+  // Glass and see-through covers: far to near.
+  glass.sort((a, b) => a.$1.compareTo(b.$1));
+  for (final (_, gi, i, a) in glass) {
+    final g = groups[gi];
+    project(g.v, i, f.offsets[gi * 3], f.offsets[gi * 3 + 1], f.offsets[gi * 3 + 2]);
+    shade(g, i, 0xFF000000 | (g.tint![i ~/ 9] & 0xFFFFFF));
+    fill(a);
+  }
+
+  final out = Uint8List(w * h * 4);
+  for (var p = 0; p < w * h; p++) {
+    final a = alpha[p];
+    if (a <= 0) continue;
+    out[p * 4] = rgb[p * 3].round().clamp(0, 255);
+    out[p * 4 + 1] = rgb[p * 3 + 1].round().clamp(0, 255);
+    out[p * 4 + 2] = rgb[p * 3 + 2].round().clamp(0, 255);
+    out[p * 4 + 3] = (a * 255).round();
+  }
+  return out;
+}
+
+/// Renders frames in a background isolate that keeps the model, so orbiting
+/// never blocks the UI. One frame at a time; a newer request replaces one that
+/// is still waiting (that one gets null).
+class TwinRasterWorker {
+  final SendPort _send;
+  final ReceivePort _recv;
+  final Isolate _iso;
+  Completer<Uint8List>? _busy;
+  (RasterFrame, Completer<Uint8List?>)? _next;
+
+  TwinRasterWorker._(this._send, this._recv, this._iso) {
+    _recv.listen((m) => _busy?.complete((m as TransferableTypedData).materialize().asUint8List()));
+  }
+
+  static Future<TwinRasterWorker> start(List<RasterGroup> groups) async {
+    final hello = ReceivePort();
+    final iso = await Isolate.spawn(_main, hello.sendPort);
+    final send = await hello.first as SendPort;
+    final data = ReceivePort();
+    send.send([
+      data.sendPort,
+      [for (final g in groups) [g.v, g.n, g.tint]],
+    ]);
+    return TwinRasterWorker._(send, data, iso);
+  }
+
+  /// The pixels for [f], or null if a newer frame replaced this one first.
+  Future<Uint8List?> render(RasterFrame f) {
+    if (_busy != null) {
+      _next?.$2.complete(null);
+      final c = Completer<Uint8List?>();
+      _next = (f, c);
+      return c.future;
+    }
+    return _run(f);
+  }
+
+  Future<Uint8List?> _run(RasterFrame f) async {
+    final c = _busy = Completer<Uint8List>();
+    _send.send(f.toMessage());
+    final px = await c.future;
+    _busy = null;
+    final n = _next;
+    if (n != null) {
+      _next = null;
+      _run(n.$1).then(n.$2.complete);
+    }
+    return px;
+  }
+
+  void dispose() {
+    _next?.$2.complete(null);
+    _next = null;
+    _iso.kill(priority: Isolate.immediate);
+    _recv.close();
+  }
+
+  static void _main(SendPort to) {
+    final inbox = ReceivePort();
+    to.send(inbox.sendPort);
+    SendPort? reply;
+    var groups = const <RasterGroup>[];
+    inbox.listen((m) {
+      if (reply == null) {
+        final l = m as List;
+        reply = l[0] as SendPort;
+        groups = [
+          for (final g in (l[1] as List).cast<List>())
+            RasterGroup(g[0] as Float32List, g[1] as Int8List?, g[2] as Uint32List?),
+        ];
+        return;
+      }
+      reply!.send(TransferableTypedData.fromList([rasterize(groups, RasterFrame.fromMessage(m as List))]));
+    });
+  }
+}
