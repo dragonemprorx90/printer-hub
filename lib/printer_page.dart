@@ -851,6 +851,7 @@ class _JobPanel extends StatelessWidget {
     if (s.filename == null || !(active || s.state == 'complete')) {
       return Panel(
         title: 'Job',
+        main: true, // the screen's main panel: a soft accent line on top
         icon: Icons.layers_outlined,
         child: Column(children: [
           banner,
