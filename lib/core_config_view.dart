@@ -114,6 +114,10 @@ class _ConfigFileState extends State<_ConfigFile> {
       (s) => s, onError: (_) => null);
   String _find = '';
   final _scroll = ScrollController();
+  int _hit = -1; // which match the arrows are on
+  Object? _splitFrom, _hereFor, _hereLines;
+  List<String> _lines = const [];
+  Map<int, List<String>> _here = const {};
 
   @override
   void dispose() {
@@ -191,7 +195,12 @@ class _ConfigFileState extends State<_ConfigFile> {
                   onRetry: () => setState(() => _text = widget.client.readConfigFile(widget.path)));
             }
             if (!snap.hasData) return const Center(child: CircularProgressIndicator());
-            final lines = snap.data!.split(RegExp(r'\r?\n'));
+            // Split once per file, not on every keystroke in the search box.
+            if (!identical(_splitFrom, snap.data)) {
+              _splitFrom = snap.data;
+              _lines = snap.data!.split(RegExp(r'\r?\n'));
+            }
+            final lines = _lines;
             final sections = [for (final (i, l) in lines.indexed) if (l.trimLeft().startsWith('[')) i];
             final f = _find.trim().toLowerCase();
             // One line's height, grown with the system text size.
@@ -201,7 +210,20 @@ class _ConfigFileState extends State<_ConfigFile> {
               builder: (context, st) {
                 final status = st.data;
                 final warns = status?.warnings ?? const <(String, String, String)>[];
-                final here = {for (var i = 0; i < lines.length; i++) if (warningsAt(lines, i, warns) case final w when w.isNotEmpty) i: w};
+                // Worked out once per file and status, not on every keystroke.
+                if (!identical(_hereFor, status) || !identical(_hereLines, lines)) {
+                  _hereFor = status;
+                  _hereLines = lines;
+                  _here = {for (var i = 0; i < lines.length; i++) if (warningsAt(lines, i, warns) case final w when w.isNotEmpty) i: w};
+                }
+                final here = _here;
+                final hits = f.isEmpty ? const <int>[] : [for (final (i, l) in lines.indexed) if (l.toLowerCase().contains(f)) i];
+                void go(int d) {
+                  if (hits.isEmpty) return;
+                  // From no match yet: Next goes to the first, Previous to the last.
+                  setState(() => _hit = _hit < 0 ? (d > 0 ? 0 : hits.length - 1) : (_hit + d) % hits.length);
+                  _scroll.jumpTo((hits[_hit] * row - 3 * row).clamp(0, _scroll.position.maxScrollExtent));
+                }
                 return Column(children: [
                   if (status?.savePending ?? false)
                     const Padding(
@@ -218,10 +240,30 @@ class _ConfigFileState extends State<_ConfigFile> {
                     child: Row(children: [
                       Expanded(
                         child: TextField(
-                          decoration: const InputDecoration(isDense: true, hintText: 'Find in this file', prefixIcon: Icon(Icons.search_rounded)),
-                          onChanged: (v) => setState(() => _find = v),
+                          decoration: InputDecoration(
+                              isDense: true,
+                              hintText: 'Find in this file',
+                              prefixIcon: const Icon(Icons.search_rounded),
+                              // "3 of 12": where you are among the matches.
+                              suffixText: f.isEmpty
+                                  ? null
+                                  : hits.isEmpty
+                                      ? 'none'
+                                      : _hit < 0
+                                          ? '${hits.length} found'
+                                          : '${_hit % hits.length + 1} of ${hits.length}'),
+                          textInputAction: TextInputAction.search,
+                          onChanged: (v) => setState(() {
+                            _find = v;
+                            _hit = -1; // Enter goes to the first
+                          }),
+                          onSubmitted: (_) => go(1), // Enter: next match
                         ),
                       ),
+                      if (hits.isNotEmpty) ...[
+                        IconButton(tooltip: 'Previous match', icon: const Icon(Icons.keyboard_arrow_up_rounded), onPressed: () => go(-1)),
+                        IconButton(tooltip: 'Next match', icon: const Icon(Icons.keyboard_arrow_down_rounded), onPressed: () => go(1)),
+                      ],
                       if (sections.isNotEmpty)
                         PopupMenuButton<int>(
                           tooltip: 'Go to a section',

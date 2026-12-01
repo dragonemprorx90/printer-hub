@@ -152,6 +152,33 @@ Future<void> notify(String title, String body,
   }
 }
 
+/// Whether the system lets this app show alerts: false when they were
+/// turned off in the phone's or Mac's settings, null when it can't tell.
+Future<bool?> alertsAllowed() async {
+  try {
+    final android = _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+    if (android != null) return await android.areNotificationsEnabled();
+    final ios = _plugin.resolvePlatformSpecificImplementation<IOSFlutterLocalNotificationsPlugin>();
+    if (ios != null) return (await ios.checkPermissions())?.isEnabled;
+    final mac = _plugin.resolvePlatformSpecificImplementation<MacOSFlutterLocalNotificationsPlugin>();
+    if (mac != null) return (await mac.checkPermissions())?.isEnabled;
+  } catch (_) {}
+  return null;
+}
+
+/// Asks the system again (it only shows a prompt if it hasn't been refused).
+Future<bool?> askForAlerts() async {
+  try {
+    final android = _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+    if (android != null) return await android.requestNotificationsPermission();
+    final ios = _plugin.resolvePlatformSpecificImplementation<IOSFlutterLocalNotificationsPlugin>();
+    if (ios != null) return await ios.requestPermissions(alert: true, sound: true, badge: true);
+    final mac = _plugin.resolvePlatformSpecificImplementation<MacOSFlutterLocalNotificationsPlugin>();
+    if (mac != null) return await mac.requestPermissions(alert: true, sound: true, badge: true);
+  } catch (_) {}
+  return null;
+}
+
 /// Mid-print alerts not yet sent for this print: 'first' once the second
 /// layer starts, 'almost' once about 10 minutes are left. [sent] carries
 /// what was already sent for the same file.

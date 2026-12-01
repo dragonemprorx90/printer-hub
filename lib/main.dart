@@ -150,6 +150,8 @@ class _PrinterListPageState extends State<PrinterListPage> {
   /// After a settings backup is restored: read the printer list again and
   /// watch the restored printers.
   void _reloadPrinters() {
+    _fleetStream = null; // new clients: listen to those, not the dropped ones
+    _listStream = null;
     for (final p in _printers) {
       dropClient(p);
       unwatchPrinter(p.key);
@@ -485,6 +487,7 @@ class _PrinterListPageState extends State<PrinterListPage> {
         SingleActivator(LogicalKeyboardKey.keyL, meta: mod, control: !mod): () => _handleLaunch('printerhub://wall'),
         SingleActivator(LogicalKeyboardKey.keyN, meta: mod, control: !mod): () => _edit(),
         SingleActivator(LogicalKeyboardKey.keyF, meta: mod, control: !mod): _findFile,
+        SingleActivator(LogicalKeyboardKey.slash, meta: mod, control: !mod): () => showShortcuts(context, mac: mod),
         SingleActivator(LogicalKeyboardKey.comma, meta: mod, control: !mod): () => Navigator.push(
             context, MaterialPageRoute(builder: (_) => SettingsPage(printers: _printers, onImport: _import, onRestore: _reloadPrinters))),
       },
@@ -520,6 +523,30 @@ class _PrinterListPageState extends State<PrinterListPage> {
       _fleetStream = StreamGroupLite.merge([for (final p in _printers) clientFor(p).stream]);
     }
     return _fleetStream!;
+  }
+
+  // Status updates come several times a second per printer; each card
+  // follows its own. The list itself (order, groups, "next done") and the
+  // attention badge only rebuild when what they show changes.
+  Stream<void>? _listStream, _badgeStream;
+  String _derivedKeys = '';
+
+  void _derive() {
+    _fleet; // (re)made for the current printers
+    if (_listStream != null && _derivedKeys == _fleetKeys) return;
+    _derivedKeys = _fleetKeys;
+    _listStream = _fleet.map((_) => fleetListSignature([for (final p in _printers) clientFor(p).status])).distinct();
+    _badgeStream = _fleet.map((_) => _attention().join('\n')).distinct();
+  }
+
+  Stream<void> get _listChanges {
+    _derive();
+    return _listStream!;
+  }
+
+  Stream<void> get _badgeChanges {
+    _derive();
+    return _badgeStream!;
   }
 
   List<String> _attention() => attentionItems([
@@ -642,7 +669,7 @@ class _PrinterListPageState extends State<PrinterListPage> {
                 onPressed: _scan),
           if (_printers.isNotEmpty)
             StreamBuilder<void>(
-              stream: _fleet,
+              stream: _badgeChanges,
               builder: (context, _) {
                 final items = _attention();
                 return IconButton(
@@ -745,8 +772,8 @@ class _PrinterListPageState extends State<PrinterListPage> {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 760),
                 child: StreamBuilder<void>(
-                  // Rebuild the summary line as printers change state.
-                  stream: _fleet,
+                  // Rebuild the order and summary line as printers change state.
+                  stream: _listChanges,
                   builder: (context, _) {
                     final hideOff = settings.flag('hideOffline', false);
                     final problemsFirst = settings.flag('listSort', false);
@@ -1326,6 +1353,12 @@ class _PrinterCard extends StatelessWidget {
         ),
       ]);
 }
+
+/// What the printer list's order and summary depend on: online, state, file
+/// and minutes left. The same signature means no rebuild is needed.
+String fleetListSignature(List<PrinterStatus> all) => [
+      for (final s in all) '${s.online}/${s.state}/${s.filename}/${s.eta == null ? '' : (s.eta! / 60).round()}',
+    ].join('|');
 
 /// What to say when a scan found nothing, given the networks it swept.
 String noPrintersFound(List<String>? nets) => switch (nets) {

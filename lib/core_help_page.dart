@@ -67,6 +67,11 @@ class _HelpPageState extends State<HelpPage> with SingleTickerProviderStateMixin
             icon: const Icon(Icons.terminal_rounded),
             onPressed: () => showCommandReference(context, client: widget.client),
           ),
+          IconButton(
+            tooltip: 'Keyboard shortcuts',
+            icon: const Icon(Icons.keyboard_rounded),
+            onPressed: () => showShortcuts(context, mac: Theme.of(context).platform == TargetPlatform.macOS),
+          ),
         ],
         bottom: TabBar(
           controller: _tabs,

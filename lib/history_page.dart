@@ -968,6 +968,7 @@ class _JobTile extends StatelessWidget {
               ])
             : Icon(icon, color: color, size: 28, semanticLabel: said),
         title: Text(name,
+            maxLines: MediaQuery.sizeOf(context).width < 600 ? 2 : 1,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(fontWeight: FontWeight.w600)),
         subtitle: Text(

@@ -1297,7 +1297,10 @@ class _FileTile extends StatelessWidget {
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Row(children: [
                   Flexible(
+                    // Phones: two lines, so the end of a slicer's name (material,
+                    // layer height, time) isn't cut off.
                     child: Text(file.name,
+                        maxLines: MediaQuery.sizeOf(context).width < 600 ? 2 : 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontWeight: FontWeight.w600)),
                   ),

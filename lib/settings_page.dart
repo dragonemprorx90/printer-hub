@@ -48,6 +48,8 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
+  // Whether the system lets the app show alerts (false: show how to fix it).
+  late Future<bool?> _allowed = alertsAllowed();
   void _refresh() => setState(() {});
 
   final _scroll = ScrollController();
@@ -527,6 +529,30 @@ class _SettingsPageState extends State<SettingsPage> {
               title: 'Notifications',
               icon: Icons.notifications_outlined,
               child: Column(children: [
+                // Switches on here mean nothing if the system blocks the app's alerts.
+                FutureBuilder<bool?>(
+                  future: _allowed,
+                  builder: (_, a) => a.data != false
+                      ? const SizedBox.shrink()
+                      : Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Row(children: [
+                            Expanded(
+                              child: Hint(
+                                  'Alerts are turned off for Printer Hub in your ${Platform.isMacOS ? 'Mac' : 'device'}\'s settings, so none of these will show. '
+                                  'Turn them on in System Settings → Notifications → Printer Hub.',
+                                  color: C.ink(C.warn)),
+                            ),
+                            TextButton(
+                              onPressed: () async {
+                                await askForAlerts();
+                                if (mounted) setState(() => _allowed = alertsAllowed());
+                              },
+                              child: const Text('Check again'),
+                            ),
+                          ]),
+                        ),
+                ),
                 for (final (key, label) in const [
                   ('notifyDone', 'Print finished'),
                   ('notifyError', 'Print failed or cancelled'),

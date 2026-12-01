@@ -2,7 +2,7 @@
 
 What changed in Printer Hub's core screens in this round: the printer page, Control, Files, History, the console, Settings, notifications, the home screen and printer list, the Wall, the camera, the U1 panels and printer screen, updates, and the shared widgets. Everything is on branch `core-2000`. Nothing here moves or heats a printer by itself: every action still needs your tap, and actions that move, heat or stop a printer ask first as before (more of them now ask during a print).
 
-**2233 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 215 code features (items 2019–2233).** The bugs found and fixed are listed in the audit below; they aren't counted.
+**2242 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 224 code features (items 2019–2242).** The bugs found and fixed are listed in the audit below; they aren't counted.
 
 ## How this list counts
 
@@ -2527,6 +2527,15 @@ The round stopped short of the planned two halves of about 250. The ideas left f
 2231. [tool] History: sorting by cost is quicker on long histories
 2232. [tool] Camera Wall: tiles have screen-reader actions Open printer and Camera full screen; the name is a button
 2233. [tool] Camera: screen readers hear whether the picture is live, paused, connecting or missing
+2234. [tool] Home: the list and its summary rebuild only when a printer's state, online status, file or minutes left change (568 → 324 widgets per round of updates from 4 printers)
+2235. [tool] Home: the attention badge redraws only when what it lists changes
+2236. [tool] Control: the macro and system panels aren't rebuilt on every status update; favourites and recent macros still update at once
+2237. [tool] Settings, Alerts: warns when the phone or Mac blocks Printer Hub's alerts, with Check again
+2238. [tool] Config viewer: "3 of 12" for matches, Next / Previous buttons and Enter to step through them
+2239. [tool] Config viewer: typing in Find no longer re-reads the whole file on every key
+2240. [tool] Camera Wall: the title's summary follows the printers live instead of every 30 seconds
+2241. [tool] Files and History: long names wrap to two lines on phones, so the end isn't cut off
+2242. [tool] Keyboard shortcuts: a list of every shortcut (Help → keyboard button, or Ctrl/Cmd+/ on the home or a printer's screen)
 Bug fixed along the way (not counted): a refused websocket handshake no longer raises an uncaught error; its reason shows as the link error
 Bug fixed in the audit (not counted): upload progress and Cancel over the home bridge were not real; there it now shows "Uploading · Stop after this file" and stops the rest of a batch
 Bug fixed in the audit (not counted): tapping Retry now twice could open a second, leaked websocket
@@ -2549,3 +2558,4 @@ Bug fixed in the audit (not counted): an alert could be lost if the system refus
 Bug fixed in the audit (not counted): the endstop Check button didn't follow a print starting or ending
 Bug fixed in the audit (not counted): Reset notifications didn't cover the new camera-picture option
 Bug fixed in the audit (not counted): a removed camera could still be offered in Switch camera
+Bug fixed in the audit (not counted): the home list stopped following printers after a settings restore (it kept listening to the old connections)

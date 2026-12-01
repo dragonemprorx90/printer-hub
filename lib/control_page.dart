@@ -60,24 +60,45 @@ class _ControlTabState extends State<ControlTab> {
   }
   String get _favScope => 'macros.${widget.printer.key}';
 
+  // Favourites and recent macros are settings (also changed from Overview):
+  // redraw when they change, since the macro panel isn't rebuilt per status update.
+  void _settingsChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    settings.addListener(_settingsChanged);
+  }
+
   @override
   void dispose() {
+    settings.removeListener(_settingsChanged);
     _macroCtl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    // Macros and system don't show the status: built again when this tab
+    // rebuilds or the printer's macro list changes, not on every status update.
+    _macroCache = null;
+    final system = _systemPanel();
     return StatusBuilder(
       client: c,
       builder: (context, s) {
+        if (_macroCache == null || !identical(_macroSrc, c.allMacros) || !identical(_macroHelp, c.commandHelp)) {
+          _macroSrc = c.allMacros;
+          _macroHelp = c.commandHelp;
+          _macroCache = _macroPanel();
+        }
+        final macros = _macroCache!;
         final busy = s.state == 'printing' || s.state == 'paused';
         final move = _movePanel(s, busy);
         final extruder = _extruderPanel(s, busy);
         final tune = _tunePanel(s);
         final offsets = _offsetPanel(s);
-        final macros = _macroPanel(busy);
-        final system = _systemPanel();
         const gap = SizedBox(height: 16, width: 16);
         return LayoutBuilder(builder: (context, cons) {
           if (cons.maxWidth >= 860) {
@@ -649,7 +670,13 @@ class _ControlTabState extends State<ControlTab> {
     }
   }
 
-  Widget _macroPanel(bool busy) {
+  /// Whether a print is running, read when a macro is tapped (the panel
+  /// itself isn't rebuilt on every status update).
+  bool get _busy => const {'printing', 'paused'}.contains(c.status.state);
+  Widget? _macroCache;
+  Object? _macroSrc, _macroHelp;
+
+  Widget _macroPanel() {
     final q = _macroFilter.toLowerCase();
     final favs = settings.favourites(_favScope);
     // Klipper's convention: macros starting with _ are helpers, hidden unless asked.
@@ -700,13 +727,13 @@ class _ControlTabState extends State<ControlTab> {
             for (final r in recent)
               // Long-press: change the parameters before running it again.
               GestureDetector(
-                onLongPress: () => _rerunEdited(r, busy),
+                onLongPress: () => _rerunEdited(r, _busy),
                 child: ActionChip(
                 avatar: Icon(Icons.history_rounded, size: 16, color: C.muted),
                 label: Text(r, style: mono.copyWith(fontSize: 12)),
                 onPressed: () async {
                   if (!await confirm(context, 'Run $r again?',
-                          message: busy ? 'A print is running. Macros can move the printer or change temperatures.' : null,
+                          message: _busy ? 'A print is running. Macros can move the printer or change temperatures.' : null,
                           action: 'Run') ||
                       !mounted) {
                     return;
@@ -733,12 +760,12 @@ class _ControlTabState extends State<ControlTab> {
               child: Wrap(spacing: 8, runSpacing: 8, children: [
                 for (final m in list)
                   GestureDetector(
-                    onLongPress: () => _macroMenu(m, busy),
-                    onSecondaryTap: () => _macroMenu(m, busy),
+                    onLongPress: () => _macroMenu(m, _busy),
+                    onSecondaryTap: () => _macroMenu(m, _busy),
                     child: Semantics(
                       onLongPressHint: 'Options: parameters and favourites',
                       customSemanticsActions: {
-                        const CustomSemanticsAction(label: 'Options'): () => _macroMenu(m, busy),
+                        const CustomSemanticsAction(label: 'Options'): () => _macroMenu(m, _busy),
                       },
                       child: ActionChip(
                         avatar: Icon(
@@ -750,7 +777,7 @@ class _ControlTabState extends State<ControlTab> {
                         ),
                         label: Text(m),
                         tooltip: '${c.helpFor(m) ?? 'Run $m'} (long-press for options)',
-                        onPressed: () => _runMacro(m, busy),
+                        onPressed: () => _runMacro(m, _busy),
                       ),
                     ),
                   ),

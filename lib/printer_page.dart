@@ -142,6 +142,8 @@ class _PrinterPageState extends State<PrinterPage> {
         const SingleActivator(LogicalKeyboardKey.tab, control: true): () => _go((_tab + 1) % 5),
         const SingleActivator(LogicalKeyboardKey.tab, control: true, shift: true): () => _go((_tab + 4) % 5),
         const SingleActivator(LogicalKeyboardKey.escape): () => Navigator.maybePop(context),
+        const SingleActivator(LogicalKeyboardKey.slash, control: true): () => showShortcuts(context, mac: Theme.of(context).platform == TargetPlatform.macOS),
+        const SingleActivator(LogicalKeyboardKey.slash, meta: true): () => showShortcuts(context, mac: Theme.of(context).platform == TargetPlatform.macOS),
         // Ctrl+1…5 (Cmd on a Mac) jump straight to a tab.
         for (final (i, k) in const [
           LogicalKeyboardKey.digit1,

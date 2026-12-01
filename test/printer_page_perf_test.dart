@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:printer_hub/moonraker.dart';
+import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:printer_hub/main.dart' show PrinterListPage, fleetListSignature;
 import 'package:printer_hub/printer_page.dart';
 import 'package:printer_hub/screen_page.dart';
 import 'package:printer_hub/settings.dart';
@@ -169,6 +171,50 @@ void main() {
     expect(rebuilt, lessThan(20));
     await t.pumpWidget(const SizedBox());
     await t.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('home: status updates rebuild the cards, not the whole list', (t) async {
+    t.view.physicalSize = const Size(1000, 900);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final printers = [for (var i = 0; i < 4; i++) Printer(name: 'P$i', host: '127.0.0.1', port: 9200 + i)];
+    SharedPreferences.setMockInitialValues({'printers': [for (final p in printers) jsonEncode(p.toJson())]});
+    await settings.load();
+    for (final p in printers) {
+      clientFor(p).status
+        ..online = true
+        ..applyDelta({'print_stats': {'state': 'printing', 'filename': 'a.gcode'}, 'extruder': {'temperature': 200.0}});
+    }
+    await t.pumpWidget(const MaterialApp(home: PrinterListPage()));
+    for (var i = 0; i < 100; i++) {
+      await t.pump(const Duration(milliseconds: 16));
+    }
+    var rebuilt = 0;
+    debugOnRebuildDirtyWidget = (_, _) => rebuilt++;
+    for (var k = 0; k < 20; k++) {
+      for (final p in printers) {
+        clientFor(p).status.applyDelta({'extruder': {'temperature': 200.0 + k % 3}});
+        clientFor(p).debugEmit();
+      }
+      await t.pump(const Duration(milliseconds: 250));
+    }
+    debugOnRebuildDirtyWidget = null;
+    // ignore: avoid_print
+    print('PERF home: ${rebuilt ~/ 20} widgets rebuilt per round of updates from 4 printers');
+    await t.pumpWidget(const SizedBox());
+    for (final p in printers) {
+      clientFor(p).dispose();
+    }
+    await t.pump(const Duration(minutes: 2));
+  });
+
+  test('home list signature ignores temperatures', () {
+    final a = PrinterStatus()..online = true..applyDelta({'print_stats': {'state': 'printing'}, 'extruder': {'temperature': 200.0}});
+    final before = fleetListSignature([a]);
+    a.applyDelta({'extruder': {'temperature': 201.0}});
+    expect(fleetListSignature([a]), before);
+    a.applyDelta({'print_stats': {'state': 'paused'}});
+    expect(fleetListSignature([a]), isNot(before));
   });
 }
 

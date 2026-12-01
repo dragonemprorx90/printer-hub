@@ -47,6 +47,7 @@ class _WallPageState extends State<WallPage> {
         setState(() => _at++);
       }
     });
+    _watchSummary();
     _clock = Timer.periodic(const Duration(seconds: 30), (_) {
       if (mounted) setState(() {});
     });
@@ -58,12 +59,39 @@ class _WallPageState extends State<WallPage> {
 
   bool _onTop = false;
 
+  // The title's "2 printing · 1 offline": follows the printers as they change
+  // (only the line, not the tiles), instead of waiting for the 30 s clock.
+  final _summary = ValueNotifier('');
+  final _subs = <StreamSubscription<PrinterStatus>>[];
+
+  void _watchSummary() {
+    for (final s in _subs) {
+      s.cancel();
+    }
+    _subs.clear();
+    void update() => _summary.value = fleetSummary([for (final p in widget.printers) clientFor(p).status]);
+    update();
+    for (final p in widget.printers) {
+      _subs.add(clientFor(p).stream.listen((_) => update()));
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant WallPage old) {
+    super.didUpdateWidget(old);
+    if (old.printers != widget.printers) _watchSummary();
+  }
+
   @override
   void dispose() {
     if (_onTop) keepOnTop(false);
     _cycleTimer?.cancel();
     _clock?.cancel();
     _resort?.cancel();
+    for (final s in _subs) {
+      s.cancel();
+    }
+    _summary.dispose();
     Awake.release('wall'); // other screens may still hold it
     super.dispose();
   }
@@ -136,8 +164,11 @@ class _WallPageState extends State<WallPage> {
           alignment: Alignment.centerLeft,
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text('Wall · ${fmtTime(DateTime.now())}', maxLines: 1, overflow: TextOverflow.ellipsis),
-          Text(fleetSummary([for (final p in widget.printers) clientFor(p).status]),
-              maxLines: 1, overflow: TextOverflow.ellipsis, style: T.caption.copyWith(color: C.muted)),
+          ValueListenableBuilder<String>(
+            valueListenable: _summary,
+            builder: (_, line, _) =>
+                Text(line, maxLines: 1, overflow: TextOverflow.ellipsis, style: T.caption.copyWith(color: C.muted)),
+          ),
         ])),
         actions: [
           IconButton(

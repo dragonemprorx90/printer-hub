@@ -1170,3 +1170,73 @@ class _TextDialogState extends State<_TextDialog> {
         ],
       );
 }
+
+
+/// Every keyboard shortcut in the app, by screen (Help → Keyboard shortcuts,
+/// or ⌘/Ctrl / on the home or a printer's screen).
+List<(String, List<(String, String)>)> keyboardShortcuts({required bool mac}) {
+  final m = mac ? '⌘' : 'Ctrl';
+  return [
+    ('Printers (home)', [
+      ('$m 1–9', 'Open a printer, in the order shown'),
+      ('$m F', 'Find a file on every printer'),
+      ('$m N', 'Add a printer'),
+      ('$m L', 'Camera wall'),
+      ('$m ,', 'Settings'),
+      ('$m /', 'This list (on a printer too)'),
+    ]),
+    ('A printer', [
+      ('Ctrl Tab / Ctrl Shift Tab', 'Next / previous tab'),
+      ('$m 1–5', 'Overview, Control, Files, Tools, History'),
+      ('Esc', 'Back'),
+    ]),
+    ('Files', [
+      ('$m F', 'Search'),
+      ('$m A', 'Select all shown'),
+      ('Delete${mac ? ' / ⌘ ⌫' : ''}', 'Delete the selected files'),
+      ('Esc', 'Clear the selection'),
+    ]),
+    ('History', [
+      ('$m F', 'Search'),
+      ('Esc', 'Clear the search'),
+    ]),
+    ('Console', [
+      ('$m F', 'Find in the output'),
+      ('Ctrl L', 'Clear the view'),
+    ]),
+    ('Camera full screen', [
+      ('+ / −', 'Zoom in / out'),
+      ('0', 'Back to the whole picture'),
+      ('S', 'Save a snapshot'),
+    ]),
+    ('Camera wall', [
+      ('← / →', 'Previous / next printer when cycling'),
+      ('Space', 'Hold on this printer'),
+    ]),
+  ];
+}
+
+/// Shows [keyboardShortcuts] in a sheet.
+Future<void> showShortcuts(BuildContext context, {required bool mac}) => showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.85),
+        child: ListView(shrinkWrap: true, padding: const EdgeInsets.fromLTRB(16, 0, 16, 24), children: [
+          const Text('Keyboard shortcuts', style: T.title),
+          for (final (screen, keys) in keyboardShortcuts(mac: mac)) ...[
+            const SizedBox(height: 14),
+            Text(screen.toUpperCase(), style: T.label.copyWith(color: C.muted)),
+            for (final (k, what) in keys)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 3),
+                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  SizedBox(width: 170, child: Text(k, style: mono.copyWith(fontWeight: FontWeight.w700))),
+                  Expanded(child: Text(what)),
+                ]),
+              ),
+          ],
+        ]),
+      ),
+    );

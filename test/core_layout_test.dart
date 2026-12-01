@@ -12,7 +12,7 @@ import 'package:printer_hub/charts.dart';
 import 'package:printer_hub/core_help_page.dart';
 import 'package:printer_hub/wall_page.dart';
 import 'package:printer_hub/main.dart' show PrinterListPage, noPrintersFound, pickPrinterColor;
-import 'package:printer_hub/ui.dart' show Reveal;
+import 'package:printer_hub/ui.dart' show Reveal, keyboardShortcuts;
 import 'package:printer_hub/printer_page.dart';
 import 'dart:convert';
 import 'package:printer_hub/core_config_view.dart';
@@ -473,5 +473,31 @@ void main() {
     expect(find.bySemanticsLabel(RegExp(r'failed, \d')), findsWidgets);
     expect(find.bySemanticsLabel(RegExp(r'finished, \d')), findsWidgets);
     h.dispose();
+  });
+
+  testWidgets('config viewer: matches counted and stepped through', (t) async {
+    t.view.physicalSize = const Size(1000, 900);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(MaterialApp(home: ConfigFilesPage(client: _Fake())));
+    await t.pumpAndSettle();
+    await t.tap(find.text('printer.cfg'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), 'velocity');
+    await t.pump();
+    expect(find.text('1 found'), findsOneWidget);
+    await t.tap(find.byTooltip('Next match'));
+    await t.pump();
+    expect(find.text('1 of 1'), findsOneWidget);
+    await t.enterText(find.byType(TextField), 'nothing like this');
+    await t.pump();
+    expect(find.text('none'), findsOneWidget);
+  });
+
+  test('keyboard shortcuts list: Mac and other keys', () {
+    final mac = keyboardShortcuts(mac: true), pc = keyboardShortcuts(mac: false);
+    expect(mac.first.$2.first.$1, '⌘ 1–9');
+    expect(pc.first.$2.first.$1, 'Ctrl 1–9');
+    expect([for (final (s, _) in pc) s], containsAll(['Files', 'History', 'Console', 'Camera full screen']));
   });
 }
