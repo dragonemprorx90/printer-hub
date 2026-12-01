@@ -40,17 +40,18 @@ class TwinModel {
   }
 
   static Future<TwinModel?> load(String id) => _cache.putIfAbsent(id, () async {
-        try {
-          // Parsed off the UI thread, so opening the printer page doesn't freeze.
-          Future<Float32List> part(String p) async =>
-              compute(_stlTriangles, (await rootBundle.load('assets/printers/$id/$p.stl')).buffer.asUint8List());
-          final meta = jsonDecode(await rootBundle.loadString('assets/printers/$id/meta.json')) as Map;
-          return TwinModel(await part('static'), await part('bed'), await part('gantry'), await part('head'),
-              [for (final v in meta['bed'] as List) (v as num).toDouble()], (meta['tipZ'] as num).toDouble());
-        } catch (_) {
-          return null;
-        }
-      });
+    try {
+      // Parsed off the UI thread, so opening the printer page doesn't freeze.
+      Future<Float32List> part(String p) async =>
+          compute(_stlTriangles, (await rootBundle.load('assets/printers/$id/$p.stl')).buffer.asUint8List());
+      final meta = jsonDecode(await rootBundle.loadString('assets/printers/$id/meta.json')) as Map;
+      return TwinModel(await part('static'), await part('bed'), await part('gantry'), await part('head'), [
+        for (final v in meta['bed'] as List) (v as num).toDouble(),
+      ], (meta['tipZ'] as num).toDouble());
+    } catch (_) {
+      return null;
+    }
+  });
 }
 
 Float32List _stlTriangles(Uint8List b) => parseStl(b).v;
@@ -145,17 +146,22 @@ class TwinPainter extends CustomPainter {
   final List<double> _camAt; // the camera when made: it is changed in place
   static final _none = Float32List(0);
 
-  TwinPainter(this.m, this.pose, this.cam, this.printed, this.layerZ,
-      {this.cutaway = false,
-      Float32List? upcoming,
-      required this.frame,
-      required this.bed,
-      required this.metal,
-      required this.head,
-      required this.print,
-      required this.now})
-      : upcoming = upcoming ?? _none,
-        _camAt = [cam.yaw, cam.pitch, cam.dist, cam.tx, cam.ty, cam.tz];
+  TwinPainter(
+    this.m,
+    this.pose,
+    this.cam,
+    this.printed,
+    this.layerZ, {
+    this.cutaway = false,
+    Float32List? upcoming,
+    required this.frame,
+    required this.bed,
+    required this.metal,
+    required this.head,
+    required this.print,
+    required this.now,
+  }) : upcoming = upcoming ?? _none,
+       _camAt = [cam.yaw, cam.pitch, cam.dist, cam.tx, cam.ty, cam.tz];
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -225,8 +231,13 @@ class TwinPainter extends CustomPainter {
     final tip = Float32List(4);
     view.project(pose.hx, pose.hy, m.tipZ, tip, 0);
     view.project(pose.hx, pose.hy, pose.bedZ + 0.5, tip, 2);
-    canvas.drawLine(Offset(tip[0], tip[1]), Offset(tip[2], tip[3]),
-        Paint()..color = now.withValues(alpha: 0.5)..strokeWidth = 1);
+    canvas.drawLine(
+      Offset(tip[0], tip[1]),
+      Offset(tip[2], tip[3]),
+      Paint()
+        ..color = now.withValues(alpha: 0.5)
+        ..strokeWidth = 1,
+    );
     canvas.drawCircle(Offset(tip[2], tip[3]), 3.5, Paint()..color = now);
 
     // ponytail: the part is drawn over the printer (no depth test for lines), so it
@@ -237,7 +248,12 @@ class TwinPainter extends CustomPainter {
       ..strokeWidth = 1.8;
     // Older (lower) layers a little darker than the top so the part's shape reads.
     final top = layerZ > 0 ? layerZ : 1.0;
-    final shades = [for (var k = 0; k < 6; k++) Paint()..color = Color.lerp(print, const Color(0xFF7A4A1E), (5 - k) / 8)!..strokeWidth = 1.2];
+    final shades = [
+      for (var k = 0; k < 6; k++)
+        Paint()
+          ..color = Color.lerp(print, const Color(0xFF7A4A1E), (5 - k) / 8)!
+          ..strokeWidth = 1.2,
+    ];
     for (var i = 0; i + 4 < printed.length; i += 5) {
       final z = printed[i + 2] + pose.bedZ;
       final shade = shades[((printed[i + 2] / top) * 5).clamp(0, 5).round()];
@@ -290,7 +306,11 @@ Color partColor(PrinterStatus s) {
       if (slot.label == 'T$tool' && slot.color != null) {
         final c = Color(slot.color! | 0xFF000000);
         final l = c.computeLuminance();
-        return l < 0.05 ? Color.lerp(c, const Color(0xFF9AA3AE), 0.55)! : l > 0.85 ? Color.lerp(c, const Color(0xFF9AA3AE), 0.35)! : c;
+        return l < 0.05
+            ? Color.lerp(c, const Color(0xFF9AA3AE), 0.55)!
+            : l > 0.85
+            ? Color.lerp(c, const Color(0xFF9AA3AE), 0.35)!
+            : c;
       }
     }
   }
@@ -501,11 +521,8 @@ class _PrinterTwinState extends State<PrinterTwin> {
     // A finished job keeps its whole part on the bed until the next one starts.
     final done = s.state == 'complete' && _file != null && s.filename == _file;
     final g = busy || done ? _g : null;
-    final printed = done
-        ? _printedFor(g, double.infinity, null, m.size)
-        : _printedFor(g, z, s.fileProgress, m.size);
+    final printed = done ? _printedFor(g, double.infinity, null, m.size) : _printedFor(g, z, s.fileProgress, m.size);
     final layerZ = g == null || done ? -1.0 : g.z.lastWhere((v) => v <= z + 1e-3, orElse: () => -1);
-    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
     final pose = TwinPose.of(m, pos);
     if (_follow) {
       _cam
@@ -517,32 +534,36 @@ class _PrinterTwinState extends State<PrinterTwin> {
     // Hot parts glow: the head towards orange with the nozzle, the bed towards red.
     final head = Color.lerp(C.accent, const Color(0xFFFF7A2F), (s.hotend - 40).clamp(0, 220) / 220)!;
     final bed = Color.lerp(const Color(0xFF3A3F47), const Color(0xFF8A3A2E), (s.bed - 35).clamp(0, 75) / 75)!;
-    Widget chip(IconData icon, String tip, VoidCallback onTap, {bool on = false}) => Padding(
-          padding: const EdgeInsets.only(left: 4),
-          child: IconButton.filledTonal(
-            tooltip: tip,
-            isSelected: on,
-            visualDensity: VisualDensity.compact,
-            onPressed: onTap,
-            icon: Icon(icon, size: 18),
-          ),
-        );
+    Widget chip(IconData icon, String tip, VoidCallback onTap, {bool on = false}) => IconButton(
+      tooltip: tip,
+      isSelected: on,
+      visualDensity: VisualDensity.compact,
+      color: on ? C.accent : C.muted,
+      onPressed: onTap,
+      icon: Icon(icon, size: 20),
+    );
+    // One translucent bar for the overlay controls and the readout, so they read over the model.
+    BoxDecoration glass() => BoxDecoration(
+      color: C.surface.withValues(alpha: 0.86),
+      border: Border.all(color: C.border),
+      borderRadius: BorderRadius.circular(99),
+    );
     final label = !s.online
-                ? 'Live 3D view: the printer is offline'
-                : busy
-                    ? 'Live 3D view: printing, ${(s.progress * 100).round()} percent, nozzle at '
-                        '${pos.length > 2 ? 'X ${pos[0].round()}, Y ${pos[1].round()}, Z ${z.toStringAsFixed(1)}' : 'an unknown position'}'
-                    : done
-                        ? 'Live 3D view: print finished, the whole part is shown'
-                        : 'Live 3D view: ${s.state}';
+        ? 'Live 3D view: the printer is offline'
+        : busy
+        ? 'Live 3D view: printing, ${(s.progress * 100).round()} percent, nozzle at '
+              '${pos.length > 2 ? 'X ${pos[0].round()}, Y ${pos[1].round()}, Z ${z.toStringAsFixed(1)}' : 'an unknown position'}'
+        : done
+        ? 'Live 3D view: print finished, the whole part is shown'
+        : 'Live 3D view: ${s.state}';
     return Focus(
       onKeyEvent: (node, e) {
         if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
         final k = e.logicalKey;
         void orbit(double yaw, double pitch) => setState(() {
-              _cam.yaw += yaw;
-              _cam.pitch = (_cam.pitch + pitch).clamp(-0.05, 1.5);
-            });
+          _cam.yaw += yaw;
+          _cam.pitch = (_cam.pitch + pitch).clamp(-0.05, 1.5);
+        });
         if (k == LogicalKeyboardKey.arrowLeft) {
           orbit(0.08, 0);
         } else if (k == LogicalKeyboardKey.arrowRight) {
@@ -562,114 +583,159 @@ class _PrinterTwinState extends State<PrinterTwin> {
         }
         return KeyEventResult.handled;
       },
-      child: Stack(children: [
-      Listener(
-        onPointerSignal: (e) {
-          if (e is PointerScrollEvent) {
-            setState(() => _cam.dist = (_cam.dist * math.exp(e.scrollDelta.dy * 0.002)).clamp(150.0, 5000.0));
-          }
-        },
-        child: GestureDetector(
-          onDoubleTap: () => _preset('iso'),
-          onScaleStart: (_) => _scale = 1,
-          onScaleUpdate: (d) => setState(() {
-            if (d.pointerCount >= 2) {
-              _cam.dist = (_cam.dist * _scale / d.scale).clamp(150.0, 5000.0);
-              _scale = d.scale;
-            } else {
-              _cam.yaw -= d.focalPointDelta.dx * 0.01;
-              _cam.pitch = (_cam.pitch + d.focalPointDelta.dy * 0.01).clamp(-0.05, 1.5);
-            }
-          }),
-          child: Semantics(
-           label: label,
-           child: RepaintBoundary(
-            child: CustomPaint(
-            size: Size.infinite,
-            painter: TwinPainter(m, pose, _cam, printed, layerZ,
-                cutaway: _cutaway,
-                upcoming: done ? null : _upcomingFor(g, s.fileProgress, m.size),
-                frame: const Color(0xFF9AA3AE),
-                bed: bed,
-                metal: const Color(0xFFC9CED6),
-                head: head,
-                print: ink,
-                now: Color.lerp(ink, Colors.white, 0.45)!),
-          ),
-          ),
-          ),
-        ),
-      ),
-      if (!s.online)
-        Positioned.fill(
-          child: IgnorePointer(
-            child: Container(
-              color: Colors.black.withValues(alpha: 0.35),
-              alignment: Alignment.center,
-              child: const Text('Offline: showing the last known position',
-                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+      child: Stack(
+        children: [
+          Listener(
+            onPointerSignal: (e) {
+              if (e is PointerScrollEvent) {
+                setState(() => _cam.dist = (_cam.dist * math.exp(e.scrollDelta.dy * 0.002)).clamp(150.0, 5000.0));
+              }
+            },
+            child: GestureDetector(
+              onDoubleTap: () => _preset('iso'),
+              onScaleStart: (_) => _scale = 1,
+              onScaleUpdate: (d) => setState(() {
+                if (d.pointerCount >= 2) {
+                  _cam.dist = (_cam.dist * _scale / d.scale).clamp(150.0, 5000.0);
+                  _scale = d.scale;
+                } else {
+                  _cam.yaw -= d.focalPointDelta.dx * 0.01;
+                  _cam.pitch = (_cam.pitch + d.focalPointDelta.dy * 0.01).clamp(-0.05, 1.5);
+                }
+              }),
+              child: Semantics(
+                label: label,
+                child: RepaintBoundary(
+                  child: CustomPaint(
+                    size: Size.infinite,
+                    painter: TwinPainter(
+                      m,
+                      pose,
+                      _cam,
+                      printed,
+                      layerZ,
+                      cutaway: _cutaway,
+                      upcoming: done ? null : _upcomingFor(g, s.fileProgress, m.size),
+                      frame: const Color(0xFF9AA3AE),
+                      bed: bed,
+                      metal: const Color(0xFFC9CED6),
+                      head: head,
+                      print: ink,
+                      now: Color.lerp(ink, Colors.white, 0.45)!,
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
-        ),
-      Positioned(
-        top: 8,
-        left: 8,
-        right: 8,
-        // Narrow phones: the buttons shrink to fit instead of overflowing.
-        child: Align(
-          alignment: Alignment.topRight,
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-          chip(Icons.threed_rotation_rounded, 'Three-quarter view', () => _preset('iso')),
-          chip(Icons.crop_portrait_rounded, 'Front view', () => _preset('front')),
-          chip(Icons.crop_square_rounded, 'Top view', () => _preset('top')),
-          chip(Icons.flip_to_back_rounded, _cutaway ? 'Show the whole printer' : 'Cut away the near side',
-              () => setState(() => _cutaway = !_cutaway),
-              on: _cutaway),
-          chip(Icons.my_location_rounded, _follow ? 'Stop following the nozzle' : 'Follow the nozzle',
-              () => setState(() {
-                    _follow = !_follow;
-                    if (_follow) _cam.dist = math.min(_cam.dist, 700);
-                  }),
-              on: _follow),
-          if (!widget.fullscreen)
-            chip(Icons.fullscreen_rounded, 'Full screen', () {
-              Navigator.of(context).push(MaterialPageRoute<void>(
-                builder: (_) => Scaffold(
-                  appBar: AppBar(title: const Text('Live 3D')),
-                  body: SafeArea(child: PrinterTwin(client: c, fullscreen: true)),
+          if (!s.online)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: Container(
+                  color: Colors.black.withValues(alpha: 0.35),
+                  alignment: Alignment.center,
+                  child: const Text(
+                    'Offline: showing the last known position',
+                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+                  ),
                 ),
-              ));
-            }),
-            ]),
+              ),
+            ),
+          Positioned(
+            top: 8,
+            left: 8,
+            right: 8,
+            // Narrow phones: the buttons shrink to fit instead of overflowing.
+            child: Align(
+              alignment: Alignment.topRight,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Container(
+                  decoration: glass(),
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      // ponytail: three view buttons folded into one menu; double-tap still resets.
+                      PopupMenuButton<String>(
+                        tooltip: 'Views',
+                        icon: Icon(Icons.threed_rotation_rounded, size: 20, color: C.muted),
+                        onSelected: _preset,
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(value: 'iso', child: Text('Three-quarter view')),
+                          PopupMenuItem(value: 'front', child: Text('Front view')),
+                          PopupMenuItem(value: 'top', child: Text('Top view')),
+                        ],
+                      ),
+                      chip(
+                        Icons.flip_to_back_rounded,
+                        _cutaway ? 'Show the whole printer' : 'Cut away the near side',
+                        () => setState(() => _cutaway = !_cutaway),
+                        on: _cutaway,
+                      ),
+                      chip(
+                        Icons.my_location_rounded,
+                        _follow ? 'Stop following the nozzle' : 'Follow the nozzle',
+                        () => setState(() {
+                          _follow = !_follow;
+                          if (_follow) _cam.dist = math.min(_cam.dist, 700);
+                        }),
+                        on: _follow,
+                      ),
+                      if (!widget.fullscreen)
+                        chip(Icons.fullscreen_rounded, 'Full screen', () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => Scaffold(
+                                appBar: AppBar(title: const Text('Live 3D')),
+                                body: SafeArea(child: PrinterTwin(client: c, fullscreen: true)),
+                              ),
+                            ),
+                          );
+                        }),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           ),
-        ),
+          Positioned(
+            left: 10,
+            right: 10,
+            bottom: 10,
+            child: Align(
+              alignment: Alignment.bottomLeft,
+              child: Container(
+                decoration: glass(),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                child: Text(
+                  [
+                    if (pos.length > 2)
+                      'X ${pos[0].toStringAsFixed(0)}  Y ${pos[1].toStringAsFixed(0)}  Z ${z.toStringAsFixed(2)}',
+                    if (busy && s.currentLayer != null)
+                      'Layer ${s.currentLayer}${s.totalLayers != null ? '/${s.totalLayers}' : ''}',
+                    if (busy) '${(s.progress * 100).round()}%',
+                    if (s.state == 'printing' && s.eta != null) timeLeftText(s.eta!),
+                    if (s.state == 'paused') 'Paused',
+                    if (penDown(s) case final down?) down ? 'Pen down' : 'Pen up',
+                    if (s.state == 'error') 'Error${s.message != null ? ': ${s.message}' : ''}',
+                    if (done) 'Finished',
+                    if (busy && _g == null && _note == null) 'Loading the part…',
+                    ?_note,
+                  ].join('  ·  '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: T.caption.copyWith(
+                    color: C.text,
+                    fontSize: 12,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
-      Positioned(
-        left: 12,
-        right: 12,
-        bottom: 10,
-        child: Text(
-          [
-            if (pos.length > 2)
-              'X ${pos[0].toStringAsFixed(0)}  Y ${pos[1].toStringAsFixed(0)}  Z ${z.toStringAsFixed(2)}',
-            if (busy && s.currentLayer != null) 'Layer ${s.currentLayer}${s.totalLayers != null ? '/${s.totalLayers}' : ''}',
-            if (busy) '${(s.progress * 100).round()}%',
-            if (s.state == 'printing' && s.eta != null) timeLeftText(s.eta!),
-            if (s.state == 'paused') 'Paused',
-            if (penDown(s) case final down?) down ? 'Pen down' : 'Pen up',
-            if (s.state == 'error') 'Error${s.message != null ? ': ${s.message}' : ''}',
-            if (done) 'Finished',
-            if (busy && _g == null && _note == null) 'Loading the part…',
-            ?_note,
-          ].join('  ·  '),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(color: muted, fontSize: 12, fontFeatures: const [FontFeature.tabularFigures()]),
-        ),
-      ),
-    ]),
     );
   }
 }

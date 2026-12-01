@@ -22,6 +22,7 @@ An audit of `lib/` and the plugin (grep for radii, font sizes, raw colours and s
 
 The fix is two small static token classes, `R` and `T`, plus one shared `StateView` widget. Static classes match how `C` already works and keep each change a one-word edit. `ThemeExtension`/`TextTheme` would need `Theme.of(context)` at every call site for no gain here.
 
+
 ## 2026-12 refresh ("studio"): the current direction
 
 The user: the UI looks old next to the new features, and the same action sits on several screens. This section overrides the older notes below where they clash. No `/hub/*` change, no behaviour removed: a removed duplicate must stay reachable from its one home.
@@ -46,7 +47,6 @@ The user: the UI looks old next to the new features, and the same action sits on
 - Settings appear once, in Settings (searchable). Screens may link to their section but don't copy the switch.
 - When two screens do the same job (two calculators for the same thing, two exports of the same CSV, two ways to edit a printer), keep the better one, delete the other, and point its old entry at the kept one.
 - Each removal is listed in the area's improvements doc under "Removed duplicates" with where the action lives now.
-
 
 ## Tokens
 
