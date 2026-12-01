@@ -7,6 +7,9 @@ import 'package:printer_hub/console_page.dart';
 import 'package:printer_hub/control_page.dart';
 import 'package:printer_hub/files_page.dart';
 import 'package:printer_hub/history_page.dart';
+import 'package:printer_hub/main.dart' show PrinterListPage;
+import 'package:printer_hub/printer_page.dart';
+import 'dart:convert';
 import 'package:printer_hub/moonraker.dart';
 import 'package:printer_hub/settings.dart';
 import 'package:printer_hub/settings_page.dart';
@@ -51,10 +54,12 @@ class _Fake extends MoonrakerClient {
   Future<List<String>> snapshotFiles() async => const [];
 }
 
-Future<void> _show(WidgetTester t, double width, Widget page) async {
+Future<void> _show(WidgetTester t, double width, Widget page, {double text = 1}) async {
   t.view.physicalSize = Size(width * 2, 800 * 2);
   t.view.devicePixelRatio = 2;
-  await t.pumpWidget(MaterialApp(home: Scaffold(body: page)));
+  await t.pumpWidget(MaterialApp(
+      home: MediaQuery.withClampedTextScaling(
+          minScaleFactor: text, maxScaleFactor: text, child: Scaffold(body: page))));
   await t.pump(const Duration(milliseconds: 500));
   await t.pump(const Duration(seconds: 1));
 }
@@ -124,6 +129,72 @@ void main() {
         await t.pump(const Duration(milliseconds: 200));
         expect(t.takeException(), isNull, reason: 'scroll $i');
       }
+    });
+  }
+
+  // Large system text (accessibility) on a phone.
+  for (final (name, page) in [
+    ('console', () => ConsoleTab(client: _Fake())),
+    ('control', () => ControlTab(client: _Fake(), printer: const Printer(name: 'K2', host: 'fake.local'))),
+    ('files', () => FilesTab(client: _Fake(), printer: const Printer(name: 'K2', host: 'fake.local'))),
+    ('history', () => HistoryTab(client: _Fake())),
+  ]) {
+    testWidgets('$name lays out with 1.5x text at 360 px', (t) async {
+      addTearDown(t.view.reset);
+      final errors = <FlutterErrorDetails>[];
+      final old = FlutterError.onError;
+      FlutterError.onError = errors.add;
+      await _show(t, 360, page(), text: 1.5);
+      FlutterError.onError = old;
+      expect([for (final e in errors) if (!e.toString().contains('charts.dart')) e.toString().split('\n').take(12).join('\n')], isEmpty);
+    });
+  }
+
+  // The printer page (every tab) and the home screen with printers that
+  // can't be reached.
+  for (final width in const [320.0, 360.0, 1280.0]) {
+    testWidgets('printer page tabs lay out offline at ${width.round()} px', (t) async {
+      addTearDown(t.view.reset);
+      const p = Printer(name: 'A printer with a long name for phones', host: '127.0.0.1', port: 3);
+      final errors = <FlutterErrorDetails>[];
+      final old = FlutterError.onError;
+      FlutterError.onError = errors.add;
+      for (var tab = 0; tab < 5; tab++) {
+        await _show(t, width, const PrinterPage(printer: p, tab: 0));
+        await t.pumpWidget(const SizedBox());
+        t.view.physicalSize = Size(width * 2, 800 * 2);
+        await t.pumpWidget(MaterialApp(home: PrinterPage(printer: p, tab: tab)));
+        await t.pump(const Duration(seconds: 1));
+      }
+      FlutterError.onError = old;
+      await t.pumpWidget(const SizedBox());
+      dropClient(p);
+      await t.pump(const Duration(minutes: 2));
+      expect([for (final e in errors) if (!e.toString().contains('charts.dart')) e.toString().split('\n').take(12).join('\n')], isEmpty);
+    });
+
+    testWidgets('home screen lays out offline at ${width.round()} px', (t) async {
+      addTearDown(t.view.reset);
+      const ps = [
+        Printer(name: 'K2 Plus in the garage', host: '127.0.0.1', port: 5),
+        Printer(name: 'U1', host: '127.0.0.1', port: 6),
+      ];
+      SharedPreferences.setMockInitialValues({
+        'printers': [for (final p in ps) jsonEncode(p.toJson())],
+        'seenVersion': '99.0.0',
+      });
+      await settings.load();
+      final errors = <FlutterErrorDetails>[];
+      final old = FlutterError.onError;
+      FlutterError.onError = errors.add;
+      await _show(t, width, const PrinterListPage());
+      FlutterError.onError = old;
+      await t.pumpWidget(const SizedBox());
+      for (final p in ps) {
+        dropClient(p);
+      }
+      await t.pump(const Duration(minutes: 2));
+      expect([for (final e in errors) e.toString().split('\n').take(12).join('\n')], isEmpty);
     });
   }
 }

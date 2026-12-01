@@ -183,7 +183,8 @@ class _ControlTabState extends State<ControlTab> {
           },
         ),
         const SizedBox(height: 6),
-        Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+        // Wraps under large text instead of overflowing.
+        Wrap(alignment: WrapAlignment.center, crossAxisAlignment: WrapCrossAlignment.center, children: [
           Text(const [0.1, 1.0, 10.0, 50.0].contains(_step) ? 'Step (mm)' : 'Step: $_step mm',
               style: TextStyle(color: C.muted, fontSize: 12)),
           TextButton(
