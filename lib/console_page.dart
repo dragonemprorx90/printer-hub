@@ -109,7 +109,10 @@ class _ConsoleTabState extends State<ConsoleTab> {
     setState(() {});
   }
 
-  late final _history = CommandHistory(settings.strings('console.history'));
+  // Per printer (one's macros aren't another's); the old shared list seeds it the first time.
+  String get _histKey => 'console.history.${widget.client.host}:${widget.client.port}';
+  late final _history = CommandHistory(
+      settings.strings(_histKey).isNotEmpty ? settings.strings(_histKey) : settings.strings('console.history'));
   bool _errorsOnly = false, _hideTemps = true, _sentOnly = false;
   int _running = 0; // commands sent and not answered yet (homing can take a while)
   DateTime? _clearedAt; // "Clear" hides what came before, it doesn't delete it
@@ -224,7 +227,7 @@ class _ConsoleTabState extends State<ConsoleTab> {
                           icon: const Icon(Icons.close_rounded, size: 18),
                           onPressed: () {
                             set2(() => _history.remove(c));
-                            settings.setStrings('console.history', _history.items);
+                            settings.setStrings(_histKey, _history.items);
                           },
                         ),
                       ]),
@@ -278,7 +281,7 @@ class _ConsoleTabState extends State<ConsoleTab> {
       _ctl.clear();
       _focus.requestFocus();
       _history.add(text);
-      settings.setStrings('console.history', _history.items);
+      settings.setStrings(_histKey, _history.items);
     }
     setState(() => _running++); // the Recent chip and the suggestions follow the field
     if (_scroll.hasClients) _scroll.jumpTo(0);
@@ -515,7 +518,7 @@ class _ConsoleTabState extends State<ConsoleTab> {
                                 }
                                 if (c == '\u0000clear') {
                                   setState(_history.clear);
-                                  settings.setStrings('console.history', const []);
+                                  settings.setStrings(_histKey, const []);
                                   return;
                                 }
                                 _setField(c);
@@ -758,6 +761,12 @@ class _Reference extends StatefulWidget {
 }
 
 class _ReferenceState extends State<_Reference> {
+  // This printer's recent commands (the console keeps them per printer).
+  List<String> get _recent {
+    final c = widget.client;
+    final own = c == null ? const <String>[] : settings.strings('console.history.${c.host}:${c.port}');
+    return own.isNotEmpty ? own : settings.strings('console.history');
+  }
   String _q = '';
   Risk? _risk;
   bool _marlin = false;
@@ -837,12 +846,12 @@ class _ReferenceState extends State<_Reference> {
                       style: T.caption.copyWith(color: C.muted)),
                 ),
                 // Commands you used lately, first.
-                if (_risk == null && q.isEmpty && settings.strings('console.history').isNotEmpty) ...[
+                if (_risk == null && q.isEmpty && _recent.isNotEmpty) ...[
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
                     child: Text('RECENTLY USED', style: T.label.copyWith(color: C.muted)),
                   ),
-                  for (final c in settings.strings('console.history').reversed.take(5))
+                  for (final c in _recent.reversed.take(5))
                     ListTile(
                       dense: true,
                       leading: const Icon(Icons.history_rounded, size: 20),

@@ -738,7 +738,7 @@ class _JobTile extends StatelessWidget {
                     'in_progress' => 'Printing',
                     final s => s.replaceAll('_', ' '),
                   }),
-                  StatTile(label: 'Started', value: '${fmtDate(job.start)} ${fmtTime(job.start)}'),
+                  StatTile(label: 'Started', value: fmtDateTime(job.start)),
                   if (job.status != 'in_progress' && job.duration > 0)
                     StatTile(label: 'Ended about', value: fmtTime(job.start.add(Duration(seconds: job.duration.round())))),
                   StatTile(label: 'Print time', value: fmtDuration(job.duration)),
@@ -935,7 +935,7 @@ class _JobTile extends StatelessWidget {
   }
 
   /// One line about this print, for the clipboard.
-  String _summary() => '${job.filename.split('/').last} · ${job.status} · ${fmtDate(job.start)} ${fmtTime(job.start)} · '
+  String _summary() => '${job.filename.split('/').last} · ${job.status} · ${fmtDateTime(job.start)} · '
       '${fmtDuration(job.duration)} · ${fmtFilament(job.filament)} · ${money(jobCost(job))}';
 
   String? _reason(PrintJob j) {
@@ -1000,7 +1000,10 @@ class _JobTile extends StatelessWidget {
             if (job.status == 'in_progress' && client.status.filename == job.filename && client.status.state == 'printing')
               'printing now ${(client.status.progress * 100).round()}%',
             // "3d ago, 14:20": when in the day, too.
-            DateTime.now().difference(job.start).inHours < 1 ? fmtAgo(job.start) : '${fmtAgo(job.start)}, ${fmtTime(job.start)}',
+            // (A week on, fmtAgo is the date itself: then just the time after it.)
+            DateTime.now().difference(job.start).inHours < 1
+                ? fmtAgo(job.start)
+                : '${fmtAgo(job.start)}, ${DateTime.now().difference(job.start).inDays >= 7 ? fmtHmOnly(job.start) : fmtTime(job.start)}',
             fmtDuration(job.duration),
             fmtFilament(job.filament),
             ?job.material,

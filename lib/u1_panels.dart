@@ -26,8 +26,8 @@ class HeaterPanel extends StatelessWidget {
     if (d['connected'] != true) return 'Not connected';
     if (d['fault'] == true) return 'Fault: ${d['fault_reason'] ?? 'unknown'}';
     final mode = '${d['mode'] ?? 'off'}';
-    if (mode == 'drying') return 'Drying filament at ${(d['target'] as num? ?? 0).round()}°C';
-    if (d['heating'] == true) return 'Heating to ${(d['target'] as num? ?? 0).round()}°C';
+    if (mode == 'drying') return 'Drying filament at ${Units.deg(d['target'] as num? ?? 0, unit: true)}';
+    if (d['heating'] == true) return 'Heating to ${Units.deg(d['target'] as num? ?? 0, unit: true)}';
     return mode == 'off' || mode.isEmpty ? 'Off' : mode[0].toUpperCase() + mode.substring(1);
   }
 
@@ -41,7 +41,7 @@ class HeaterPanel extends StatelessWidget {
           for (final (m, t, h) in dryPresets)
             ListTile(
               title: Text(m),
-              trailing: Text('${t.clamp(30, 70)}°C · $h h${t > 70 ? ' (heater max)' : ''}'),
+              trailing: Text('${Units.deg(t.clamp(30, 70), unit: true)} · $h h${t > 70 ? ' (heater max)' : ''}'),
               onTap: () => Navigator.pop(ctx, (m, t, h)),
             ),
           ListTile(title: const Text('Choose temperature and time…'), onTap: () => Navigator.pop(ctx, ('', 0, 0))),
@@ -277,6 +277,7 @@ class _TimelapsePanelState extends State<TimelapsePanel> {
       return;
     }
     await run(context, () => widget.client.deleteTimelapse(path), done: 'Deleted');
+    if (!mounted) return; // left the page meanwhile
     setState(() => _list = widget.client.timelapses().catchError((_) => <(String, int, DateTime)>[]));
   }
   final _busy = <String>{};
@@ -1591,6 +1592,7 @@ class _MeshHistoryState extends State<MeshHistory> {
     final kept = list.length > 20 ? list.sublist(list.length - 20) : list;
     if (!mounted) return;
     await run(context, () => widget.client.dbSet('meshes', kept), done: 'Mesh saved to history');
+    if (!mounted) return; // left the page meanwhile
     setState(() => _list = _load());
   }
 

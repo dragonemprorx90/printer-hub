@@ -933,15 +933,31 @@ String fmtAgo(DateTime t) {
 
 String fmtDate(DateTime t) => '${t.year}-${_two(t.month)}-${_two(t.day)}';
 
-String fmtClock(DateTime t) =>
-    '${_two(t.hour)}:${_two(t.minute)}:${_two(t.second)}';
+/// "18:42:07", or "6:42:07 PM" with the 12-hour setting.
+String fmtClock(DateTime t) => Units.twelveHour
+    ? '${t.hour % 12 == 0 ? 12 : t.hour % 12}:${_two(t.minute)}:${_two(t.second)} ${t.hour < 12 ? 'AM' : 'PM'}'
+    : '${_two(t.hour)}:${_two(t.minute)}:${_two(t.second)}';
+
+/// "18:42", or "6:42 PM" with the 12-hour setting; no date.
+String fmtHmOnly(DateTime t) => Units.twelveHour
+    ? '${t.hour % 12 == 0 ? 12 : t.hour % 12}:${_two(t.minute)} ${t.hour < 12 ? 'AM' : 'PM'}'
+    : '${_two(t.hour)}:${_two(t.minute)}';
+
+/// A stored "HH:mm" (quiet hours, rules) shown the way the clock setting
+/// says: "22:00" or "10:00 PM". Anything else is shown as it is.
+String fmtHmText(String hhmm) {
+  final m = RegExp(r'^(\d{1,2}):(\d{2})$').firstMatch(hhmm.trim());
+  if (m == null) return hhmm;
+  return fmtHmOnly(DateTime(2000, 1, 1, int.parse(m[1]!), int.parse(m[2]!)));
+}
+
+/// "2026-11-01 18:42": the date once, then the time.
+String fmtDateTime(DateTime t) => '${fmtDate(t)} ${fmtHmOnly(t)}';
 
 /// "18:42" today, "Tue 18:42" on another day.
 String fmtTime(DateTime t) {
   final now = DateTime.now();
-  final hm = Units.twelveHour
-      ? '${t.hour % 12 == 0 ? 12 : t.hour % 12}:${_two(t.minute)} ${t.hour < 12 ? 'AM' : 'PM'}'
-      : '${_two(t.hour)}:${_two(t.minute)}';
+  final hm = fmtHmOnly(t);
   final sameDay =
       t.year == now.year && t.month == now.month && t.day == now.day;
   if (sameDay) return hm;

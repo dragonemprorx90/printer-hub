@@ -104,13 +104,14 @@ class _ControlTabState extends State<ControlTab> {
           if (cons.maxWidth >= 860) {
             return SingleChildScrollView(
               padding: const EdgeInsets.all(16),
-              child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              // Capped on very wide windows.
+              child: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 1400), child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Expanded(
                     child: Column(
                         children: staggered([move, gap, extruder, gap, offsets, gap, system]))),
                 gap,
                 Expanded(child: Column(children: staggered([tune, gap, macros]))),
-              ]),
+              ]))),
             );
           }
           return ListView(padding: const EdgeInsets.all(16), children: staggered([
@@ -297,8 +298,8 @@ class _ControlTabState extends State<ControlTab> {
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         if (cold && !busy && s.online)
           Hint(s.hotendTarget >= minT
-              ? 'Heating: ${s.hotend.toStringAsFixed(0)} of ${s.hotendTarget.toStringAsFixed(0)}°C. Extruding unlocks at ${minT.round()}°C.'
-              : 'Nozzle is ${s.hotend.toStringAsFixed(0)}°C. Heat it to at least ${minT.round()}°C to extrude.'),
+              ? 'Heating: ${Units.deg(s.hotend)} of ${Units.deg(s.hotendTarget, unit: true)}. Extruding unlocks at ${Units.deg(minT, unit: true)}.'
+              : 'Nozzle is ${Units.deg(s.hotend, unit: true)}. Heat it to at least ${Units.deg(minT, unit: true)} to extrude.'),
         if (!busy && s.online)
           Padding(
             padding: const EdgeInsets.only(bottom: 10),

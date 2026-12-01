@@ -350,7 +350,9 @@ class _WallTile extends StatelessWidget {
               child: IconButton(
                 tooltip: 'Hide this camera on the wall',
                 visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.videocam_off_outlined, size: 18, color: Colors.white70),
+                // A dark circle behind it, so it shows on a bright picture too.
+                style: IconButton.styleFrom(backgroundColor: Colors.black.withValues(alpha: 0.45)),
+                icon: const Icon(Icons.videocam_off_outlined, size: 18, color: Colors.white),
                 onPressed: () => settings.setFlag('wallCamOff.${printer.key}', true),
               ),
             ),
@@ -386,7 +388,7 @@ class _WallTile extends StatelessWidget {
                   if (client.viaRelay && s.online)
                     Tooltip(
                       message: 'Connected from away, through your home bridge',
-                      child: Padding(padding: const EdgeInsets.only(right: 6), child: Icon(Icons.public_rounded, size: 16, color: C.accent)),
+                      child: Padding(padding: const EdgeInsets.only(right: 6), child: Icon(Icons.public_rounded, size: 16, color: C.ink(C.accent))),
                     ),
                   StatusPill(state: s.state, online: s.online, gaveUp: client.connectionFailures >= 3, klippy: client.klippy?.$1),
                 ]),

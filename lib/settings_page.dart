@@ -639,13 +639,13 @@ class _SettingsPageState extends State<SettingsPage> {
                         settings.setText(k, '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}');
                         _refresh();
                       },
-                      child: Text(settings.text(k).isEmpty ? (k == 'quietFrom' ? 'From…' : 'To…') : settings.text(k)),
+                      child: Text(settings.text(k).isEmpty ? (k == 'quietFrom' ? 'From…' : 'To…') : fmtHmText(settings.text(k))),
                     ),
                   // Whether it's quiet right now, and until when.
                   if (settings.text('quietFrom').isNotEmpty &&
                       settings.text('quietTo').isNotEmpty &&
                       inWindow(DateTime.now(), from: settings.text('quietFrom'), to: settings.text('quietTo')))
-                    Text('Quiet now, until ${settings.text('quietTo')}', style: T.caption.copyWith(color: C.ink(C.accent))),
+                    Text('Quiet now, until ${fmtHmText(settings.text('quietTo'))}', style: T.caption.copyWith(color: C.ink(C.accent))),
                   if (settings.text('quietFrom').isEmpty != settings.text('quietTo').isEmpty)
                     Text('Set both times to turn quiet hours on', style: T.caption.copyWith(color: C.ink(C.warn))),
                   if (settings.text('quietFrom').isNotEmpty || settings.text('quietTo').isNotEmpty)
@@ -889,7 +889,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     onChanged: (v) async {
                       settings.setFlag('orcaLink', v);
                       if (!v) await orcaLink?.stop();
-                      setState(() {});
+                      if (mounted) setState(() {});
                     },
                   ),
                   Text(

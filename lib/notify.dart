@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:http/http.dart' as http;
 
+import 'core_util.dart';
 import 'insights.dart';
 import 'moonraker.dart';
 import 'settings.dart';
@@ -140,6 +141,8 @@ Future<void> notify(String title, String body,
               maxProgress: 100,
               progress: progress ?? 0,
               onlyAlertOnce: progress != null,
+              // One group per printer in the shade, like Apple's threads.
+              groupKey: printerKey,
               styleInformation: image == null ? null : BigPictureStyleInformation(FilePathAndroidBitmap(image))),
         },
       );
@@ -248,17 +251,22 @@ void watchPrinter(Printer p, MoonrakerClient c) {
     if (!s.online) {
       // Offline mid-print: Klipper stopping is urgent; a lost link only after a while.
       if (last == 'printing' || last == 'paused') {
-        final job = milestoneFile ?? '';
+        // The file's own name, and how far it got.
+        final job = [
+          if ((milestoneFile ?? '').isNotEmpty) milestoneFile!.split('/').last,
+          if (s.progress > 0) '${(s.progress * 100).round()}%',
+        ].join(' · ');
         if (offlineAlert(c.klippy?.$1, lostSince ??= DateTime.now(), DateTime.now(),
                 shutdownAlerted: shutdownAlerted, lostAlerted: lostAlerted)
             case final kind? when settings.flag('notifyError')) {
           if (kind == 'shutdown') {
             shutdownAlerted = true;
-            _say(p.key, urgent: true, '${p.name}: Klipper stopped during the print', c.offlineReason ?? job);
+            _say(p.key, urgent: true, '${p.name}: Klipper stopped during the print',
+                [?c.offlineReason, if (job.isNotEmpty) job].join(' · '));
           } else {
             lostAlerted = true;
             _say(p.key, '${p.name}: lost contact during the print',
-                '${c.offlineReason ?? 'No answer'} for 10 minutes. The print may still be running: $job');
+                '${c.offlineReason ?? 'No answer'} for 10 minutes. The print may still be running${job.isEmpty ? '.' : ': $job'}');
           }
         }
       }
@@ -276,6 +284,9 @@ void watchPrinter(Printer p, MoonrakerClient c) {
       if (settings.text('lastWas.${p.key}') != wasLine(s)) settings.setText('lastWas.${p.key}', wasLine(s));
     }
     final state = s.state, file = s.filename ?? '';
+    // In alert text: the file's own name, not its folder path.
+    final name = file.split('/').last;
+    String withProgress() => '$name · ${(s.progress * 100).round()}% · ${_short(s.printDuration)} in';
     if (file != milestoneFile) {
       milestoneFile = file;
       // Joining a print already past these points shouldn't alert.
@@ -295,8 +306,9 @@ void watchPrinter(Printer p, MoonrakerClient c) {
           // ignore: deprecated_member_use
           if (voiceOver) SemanticsService.announce('${p.name}: $q percent done', TextDirection.ltr);
           // One progress alert per printer that updates, not three stacked ones.
-          if (settings.flag('notifyQuarters', false)) {
-            _say(p.key, '${p.name}: $q% done', file, replace: 100000 + p.key.hashCode.abs() % 100000, progress: q);
+          // Not twice: "Tell me at" for this very percent sends its own alert.
+          if (settings.flag('notifyQuarters', false) && ProgressAlerts.at(p.key) != q) {
+            _say(p.key, '${p.name}: $q% done', name, replace: 100000 + p.key.hashCode.abs() % 100000, progress: q);
           }
         }
       }
@@ -304,9 +316,9 @@ void watchPrinter(Printer p, MoonrakerClient c) {
     for (final m in milestones(state: state, layer: s.currentLayer, eta: s.eta, sent: sent)) {
       sent.add(m);
       if (m == 'first' && settings.flag('notifyFirstLayer')) {
-        _say(p.key, '${p.name}: first layer done', 'Have a look before it goes on: $file');
+        _say(p.key, '${p.name}: first layer done', 'Have a look before it goes on: $name');
       } else if (m == 'almost' && settings.flag('notifyAlmost')) {
-        _say(p.key, '${p.name}: almost done', 'About 10 minutes left on $file');
+        _say(p.key, '${p.name}: almost done', 'About 10 minutes left on $name');
       }
     }
     if (last != null && state != last) {
@@ -325,7 +337,7 @@ void watchPrinter(Printer p, MoonrakerClient c) {
         sent = {};
         failureAlerted = '';
         driftAlerted = '';
-        if (settings.flag('notifyStart', false)) _say(p.key, '${p.name}: print started', file);
+        if (settings.flag('notifyStart', false)) _say(p.key, '${p.name}: print started', name);
       }
       // No Spoolman: take this print's filament off the on-device spool in use.
       if (state == 'complete' || state == 'cancelled' || state == 'error') _useLocalSpool(p.key, s.filamentUsed);
@@ -335,18 +347,18 @@ void watchPrinter(Printer p, MoonrakerClient c) {
         final cost = grams / 1000 * settings.pricePerKg('${s.jobMeta['filament_type'] ?? ''}') +
             s.printDuration / 3600 * settings.number('printerWatts', 350) / 1000 * settings.number('kwhPrice', 0.30);
         _sayWithPhoto(p.key, c, '${p.name}: print finished',
-            '$file · ${_short(s.printDuration)} · about ${settings.text('currency', r'$')}${cost.toStringAsFixed(2)}');
+            '$name · ${_short(s.printDuration)} · about ${settings.text('currency', r'$')}${cost.toStringAsFixed(2)}');
       } else if (state == 'error' && settings.flag('notifyError')) {
-        _sayWithPhoto(p.key, c, urgent: true, '${p.name}: print failed', s.message ?? file);
+        _sayWithPhoto(p.key, c, urgent: true, '${p.name}: print failed', [?s.message, withProgress()].join(' · '));
       } else if (state == 'cancelled' && settings.flag('notifyError')) {
-        _say(p.key, '${p.name}: print cancelled', file);
+        _say(p.key, '${p.name}: print cancelled', withProgress());
       } else if (state == 'paused' &&
           last == 'printing' &&
           settings.flag('notifyPause')) {
         final out = [for (final (n, has, on) in s.filamentSensors) if (on && !has) n].firstOrNull;
         _say(p.key, '${p.name}: print paused',
             '${out != null ? 'Filament ran out (${out.replaceAll('_', ' ')} sensor)' : s.message ?? 'Check the printer (filament run-out?)'}'
-            '${s.currentLayer == null ? '' : ' · layer ${s.currentLayer}'}');
+            '${s.currentLayer == null ? '' : ' · layer ${s.currentLayer}'} · $name');
       }
     }
     last = state;
@@ -357,7 +369,7 @@ void watchPrinter(Printer p, MoonrakerClient c) {
     if (waitCool && s.bed < settings.number('bedCool', 35) && s.bed > 0) {
       waitCool = false;
       if (settings.flag('notifyBedCool', false)) {
-        _say(p.key, '${p.name}: bed has cooled', 'Down to ${s.bed.round()}°C. Prints usually come off easily now.');
+        _say(p.key, '${p.name}: bed has cooled', 'Down to ${fmtTemp(s.bed, fahrenheit: settings.flag('fahrenheit', false))}. Prints usually come off easily now.');
       }
     }
 
@@ -376,14 +388,14 @@ void watchPrinter(Printer p, MoonrakerClient c) {
         when DateTime.now().difference(t).inSeconds >= 60 && driftAlerted != file) {
       driftAlerted = file;
       _say(p.key, urgent: true, '${p.name}: nozzle temperature off',
-          'It is ${s.hotend.round()}°C but should be ${s.hotendTarget.round()}°C. Check the printer.');
+          'It is ${fmtTemp(s.hotend, fahrenheit: settings.flag('fahrenheit', false))} but should be ${fmtTemp(s.hotendTarget, fahrenheit: settings.flag('fahrenheit', false))}. Check the printer.');
     }
 
     final fw = s.failureWatch;
     if (fw?['failing'] == true && failureAlerted != file) {
       failureAlerted = file;
       if (settings.flag('notifyFailure')) {
-        _say(p.key, urgent: true, '${p.name}: possible print failure', 'Looks like spaghetti. Check the camera: $file');
+        _say(p.key, urgent: true, '${p.name}: possible print failure', 'Looks like spaghetti. Check the camera: $name');
       }
     }
 

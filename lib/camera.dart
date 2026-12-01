@@ -809,7 +809,7 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
         ),
       ),
     );
-    if (pick == null) return;
+    if (pick == null || !mounted) return; // the view may have closed while the sheet was up
     if (pick == 'switch') {
       if (!context.mounted) return;
       final cams = cameraLists[widget.client.host] ?? const <WebcamInfo>[];

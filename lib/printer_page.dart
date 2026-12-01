@@ -281,7 +281,7 @@ class _PrinterPageState extends State<PrinterPage> {
                         '${_client.relayDelay == null ? '' : ' · ${_client.relayDelay!.inMilliseconds} ms'}',
                     child: Padding(
                       padding: const EdgeInsets.only(right: 8),
-                      child: Icon(Icons.public_rounded, color: C.accent, size: 20),
+                      child: Icon(Icons.public_rounded, color: C.ink(C.accent), size: 20),
                     ),
                   ),
                 StatusPill(state: s.data!.state, online: s.data!.online, gaveUp: _client.connectionFailures >= 3, klippy: _client.klippy?.$1),
@@ -432,7 +432,7 @@ class _OverviewTabState extends State<OverviewTab> {
     }
     final now = DateTime.now();
     final safe = widget.printer.name.replaceAll(RegExp(r'[^\w-]+'), '_');
-    final stamp = fmtClock(now).replaceAll(':', '');
+    final stamp = now.toIso8601String().substring(11, 19).replaceAll(':', ''); // file names: always 24 h
     var out = bytes, ext = cam.snapshotExtension;
     if (settings.flag('cam.stamp', true)) {
       final s = c.status;
@@ -528,9 +528,13 @@ class _OverviewTabState extends State<OverviewTab> {
               );
         return LayoutBuilder(builder: (context, box) {
           if (box.maxWidth >= 860) {
+            // Capped on very wide windows, so the camera doesn't push the job panel off screen.
             return SingleChildScrollView(
               padding: const EdgeInsets.all(16),
-              child: Row(
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 1400),
+                  child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Expanded(
@@ -544,6 +548,8 @@ class _OverviewTabState extends State<OverviewTab> {
                   ),
                 ],
               ),
+              ),
+            ),
             );
           }
           return ListView(padding: const EdgeInsets.all(16), children: staggered([
@@ -1303,7 +1309,7 @@ class _Temps extends StatelessWidget {
             for (final (m, n, b, ch) in preheatPresets)
               ActionChip(
                 label: Text(m),
-                tooltip: 'Nozzle $n°, bed $b°${ch > 0 && s.chamberHeatable ? ', chamber $ch°' : ''}',
+                tooltip: 'Nozzle ${Units.deg(n, unit: true)}, bed ${Units.deg(b, unit: true)}${ch > 0 && s.chamberHeatable ? ', chamber ${Units.deg(ch, unit: true)}' : ''}',
                 onPressed: () async {
                   if (!await confirm(context, 'Preheat for $m?',
                           message: 'Nozzle ${Units.deg(n, unit: true)}, bed ${Units.deg(b, unit: true)}'
@@ -1478,7 +1484,7 @@ class _CfsPanel extends StatelessWidget {
                 const Spacer(),
                 Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
                   if (b.temperature != null)
-                    Text('${b.temperature!.toStringAsFixed(0)}°C',
+                    Text(Units.deg(b.temperature!, unit: true),
                         style: TextStyle(fontSize: 12, color: C.muted)),
                   if (b.humidity != null) ...[
                     Builder(builder: (_) {

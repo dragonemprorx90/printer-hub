@@ -949,7 +949,7 @@ class _EmptyState extends StatelessWidget {
                 color: C.accent.withValues(alpha: 0.12),
                 shape: BoxShape.circle,
               ),
-              child: Icon(Icons.print_rounded, size: 44, color: C.accent),
+              child: Icon(Icons.print_rounded, size: 44, color: C.ink(C.accent)),
             ),
             const SizedBox(height: 20),
             const Text('No printers yet',
@@ -1110,7 +1110,7 @@ class _PrinterCard extends StatelessWidget {
                     if (client.viaRelay && s.online)
                       Tooltip(
                         message: 'Connected from away, through your home bridge',
-                        child: Padding(padding: const EdgeInsets.only(right: 6), child: Icon(Icons.public_rounded, size: 16, color: C.accent)),
+                        child: Padding(padding: const EdgeInsets.only(right: 6), child: Icon(Icons.public_rounded, size: 16, color: C.ink(C.accent))),
                       ),
                     StatusPill(state: s.state, online: s.online, dense: true, gaveUp: client.connectionFailures >= 3, klippy: client.klippy?.$1),
                     Expanded(
@@ -1711,7 +1711,7 @@ class _PrinterDialogState extends State<PrinterDialog> {
                   label: const Text('More options: API key, camera, connection'),
                 ),
               ),
-            if (_error != null) Text(_error!, style: const TextStyle(color: C.danger)),
+            if (_error != null) Text(_error!, style: TextStyle(color: C.ink(C.danger))),
             if (_testing)
               const Padding(padding: EdgeInsets.only(top: 8), child: LinearProgressIndicator())
             else if (_tested case (final ok, final msg))

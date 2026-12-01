@@ -2,7 +2,7 @@
 
 What changed in Printer Hub's core screens in this round: the printer page, Control, Files, History, the console, Settings, notifications, the home screen and printer list, the Wall, the camera, the U1 panels and printer screen, updates, and the shared widgets. Everything is on branch `core-2000`. Nothing here moves or heats a printer by itself: every action still needs your tap, and actions that move, heat or stop a printer ask first as before (more of them now ask during a print).
 
-**2244 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 226 code features (items 2019–2244).** The bugs found and fixed are listed in the audit below; they aren't counted.
+**2254 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 236 code features (items 2019–2254).** The bugs found and fixed are listed in the audit below; they aren't counted.
 
 ## How this list counts
 
@@ -2538,6 +2538,16 @@ The round stopped short of the planned two halves of about 250. The ideas left f
 2242. [tool] Keyboard shortcuts: a list of every shortcut (Help → keyboard button, or Ctrl/Cmd+/ on the home or a printer's screen)
 2243. [tool] History: a print's details open at once; its pictures and spools load inside (no more waiting behind "Opening…", and it opens with the printer off)
 2244. [tool] Config viewer: long lines scroll sideways instead of being cut off
+2245. [tool] Dates: History no longer shows the date twice for prints older than a week
+2246. [tool] 12-hour clock: quiet hours, the upload time and History follow the clock setting
+2247. [tool] °F: alerts, CFS box, extrude hints, dryer and preheat tooltips follow the temperature setting
+2248. [tool] Alerts: show the file's name (not its folder path); failed and cancelled alerts keep the file, progress and time printed
+2249. [tool] Alerts (Android): grouped per printer
+2250. [tool] Alerts: no duplicate 50% or 75% alert when Tell me at is set for the same percent
+2251. [tool] Console: command history kept per printer
+2252. [tool] Overview and Control: capped width on very wide windows
+2253. [tool] Camera Wall: the hide-camera button shows on bright pictures
+2254. [tool] Light theme: remote-connection icons, the welcome icon and Add printer errors are readable
 Bug fixed along the way (not counted): a refused websocket handshake no longer raises an uncaught error; its reason shows as the link error
 Bug fixed in the audit (not counted): upload progress and Cancel over the home bridge were not real; there it now shows "Uploading · Stop after this file" and stops the rest of a batch
 Bug fixed in the audit (not counted): tapping Retry now twice could open a second, leaked websocket
@@ -2562,3 +2572,4 @@ Bug fixed in the audit (not counted): Reset notifications didn't cover the new c
 Bug fixed in the audit (not counted): a removed camera could still be offered in Switch camera
 Bug fixed in the audit (not counted): the home list stopped following printers after a settings restore (it kept listening to the old connections)
 Bug fixed in the audit (not counted): the "Why did it stop?" row in a failed print's details overflowed by 107 px on phones
+Bug fixed (not counted): four places could update a page after it had closed (camera options, timelapse delete, mesh save, Orca switch)
