@@ -3,18 +3,24 @@
 Every release of Printer Hub (app, home bridge, relay and Orca plugin ship together).
 Downloads: [GitHub releases](https://github.com/dragonemprorx90/printer-hub/releases).
 
-## 1.30.0 — unreleased
+## 1.31.0 — 2026-12-01
 
-- A new look: calmer and flatter, with clearer numbers, no shadows, and new dark and light colours.
-- Printer list: names get the full width, and on a phone the extra toolbar buttons (find printers, all printers, wall) are in the ⋯ menu.
-- Overview: the Printing panel shows the ring next to the file name and time left, with stats in an even grid. Without a camera you get a slim row instead of a black box.
-- Files: more room to search; recent, tags, tidy up, new folder, grid view and refresh are in the ⋯ menu. Error messages are shorter and plainer.
-- Live 3D view: a 3D twin of the K2 Plus or U1 (or a plain plate) that moves with the printer and grows the part from the G-code as it prints, with heat glow, cutaway, views, follow-the-nozzle and full screen. Pen plotters draw the picture as it plots.
+- Live 3D view: a 3D twin of your K2 Plus or U1 that moves with the printer and grows the part from the G-code as it prints, with see-through covers, views, follow-the-nozzle and full screen. Pen plotters draw the picture as it plots.
+- Real printers in 3D: full-detail, coloured K2 Plus and U1 models (silver frame and black walls on the K2, white with true blacks on the U1), green textured plates, and no colour breaking at any angle.
+- Smooth on Mac and iPhone: the 3D view is drawn on the GPU, so dragging, zooming and the door follow your hand at full sharpness. A door button opens and shuts the door, and "Removed from bed" clears a finished print after you confirm.
+- Printer parts (Edit printer → Printer parts): pick the heaters, sensors and chamber heater yourself, add or remove Klipper objects, and reset to the defaults.
 - Pen plotter page: write and draw on a Klipper pen plotter with templates, worksheets, mail merge, multi-page jobs, paper and pen presets, history and re-plot.
 - Tools: many more calculators, a materials reference, Fix a print problem, a G-code and Klipper reference, a G-code inspector, model check, charts and quotes.
 - Core screens: a Help page with guides and a command reference, and hundreds of smaller improvements to Overview, Control, Files, History, Console and Settings.
 - OrcaSlicer: a live printer page in Orca's Device tab with every printer, small temperature graphs, "Finished" badges and checked settings; K2 Plus and U1 bed models.
 - Smoother: the printer page repaints only what changed (3D view, camera and chart each on their own layer).
+
+## 1.30.0 — 2026-11-24
+
+- A new look: calmer and flatter, with clearer numbers, no shadows, and new dark and light colours.
+- Printer list: names get the full width, and on a phone the extra toolbar buttons (find printers, all printers, wall) are in the ⋯ menu.
+- Overview: the Printing panel shows the ring next to the file name and time left, with stats in an even grid. Without a camera you get a slim row instead of a black box.
+- Files: more room to search; recent, tags, tidy up, new folder, grid view and refresh are in the ⋯ menu. Error messages are shorter and plainer.
 
 ## 1.29.0 — 2026-11-24
 
