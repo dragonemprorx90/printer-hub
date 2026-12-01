@@ -68,6 +68,26 @@ class _PrinterHubAppState extends State<PrinterHubApp> with WidgetsBindingObserv
     if (settings.theme == 'system') _changed();
   }
 
+  // Back from the background (or a laptop waking): links may have died
+  // quietly, and "Clear alerts when I open the app" applies again.
+  // (Desktop fires "resumed" on every window focus: act only after the app
+  // was really in the background for a while.)
+  DateTime? _away;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      _away ??= DateTime.now();
+      return;
+    }
+    if (state != AppLifecycleState.resumed || _away == null) return;
+    final gone = DateTime.now().difference(_away!);
+    _away = null;
+    if (gone < const Duration(seconds: 20)) return;
+    reconnectQuiet();
+    if (settings.flag('clearOnOpen', false)) clearAlerts();
+  }
+
   void _changed() => setState(() {});
 
   Palette get _palette {
@@ -1665,9 +1685,16 @@ class _PrinterDialogState extends State<PrinterDialog> {
             _field(_name, 'Name', hint: 'K2 Plus'),
             _field(_host, 'IP address or name', hint: '192.168.1.50 or k2.local'),
             _field(_port, 'Moonraker port', number: true),
+            // A secret like the API key: hidden until asked.
             _field(_relay, 'Remote access code (optional)',
                 hint: 'PHB1:… from your home bridge, for use away from home',
+                obscure: !_showCode,
                 suffix: Row(mainAxisSize: MainAxisSize.min, children: [
+                  IconButton(
+                    tooltip: _showCode ? 'Hide the code' : 'Show the code',
+                    icon: Icon(_showCode ? Icons.visibility_off_outlined : Icons.visibility_outlined),
+                    onPressed: () => setState(() => _showCode = !_showCode),
+                  ),
                   IconButton(
                     tooltip: 'Paste',
                     icon: const Icon(Icons.content_paste_rounded),
@@ -1761,6 +1788,7 @@ class _PrinterDialogState extends State<PrinterDialog> {
   }
 
   bool _showKey = false; // the API key is hidden like a password until asked
+  bool _showCode = false; // so is the remote access code
 
   Widget _field(TextEditingController c, String label,
           {String? hint, bool number = false, Widget? suffix, bool obscure = false}) =>

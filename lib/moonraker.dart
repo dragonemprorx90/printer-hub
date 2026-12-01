@@ -853,7 +853,18 @@ class MoonrakerClient {
   void connect() {
     _closed = false;
     _open();
+    // At home Moonraker sends something every second (host stats). Silence
+    // for 45 s means the link died without saying so (a laptop that slept,
+    // Wi-Fi that changed): reconnect. Only the connection; nothing is sent
+    // to the printer.
+    _stale?.cancel();
+    _stale = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (_closed || viaRelay || _sendRaw == null || !status.online) return;
+      if (lastSeen != null && DateTime.now().difference(lastSeen!) > const Duration(seconds: 45)) reconnect();
+    });
   }
+
+  Timer? _stale;
 
   void _open() => _openAsync();
 
@@ -864,6 +875,7 @@ class MoonrakerClient {
     _reconnect?.cancel();
     _failures = 0;
     linkError = null;
+    lastSeen = DateTime.now(); // the watchdog waits for this attempt instead of starting another
     _emit(); // the Offline pill goes back to Reconnecting at once
     _open();
   }
@@ -913,7 +925,7 @@ class MoonrakerClient {
         // A refused handshake fails `ready` too; keep the reason for the UI
         // (the stream's onError below schedules the retry).
         ch.ready.then((_) {}, onError: (Object e) {
-          if (gen == _gen) linkError = '$e';
+          if (gen == _gen) linkError = linkReason(e);
         });
         _sendRaw = ch.sink.add;
         ch.stream.listen(
@@ -925,7 +937,7 @@ class MoonrakerClient {
       }
       _subscribe();
     } catch (e) {
-      linkError = '$e';
+      linkError = linkReason(e);
       if (gen == _gen) _scheduleReconnect();
     }
   }
@@ -964,7 +976,7 @@ class MoonrakerClient {
     _reconnect?.cancel();
     // Quick retries first, then every 15 s so an offline bridge doesn't
     // burn through the relay's free-plan request allowance.
-    _reconnect = Timer(Duration(seconds: _failures <= 3 ? 3 : 15), _open);
+    _reconnect = Timer(reconnectDelay(_failures, math.Random().nextDouble()), _open);
   }
 
   Future<dynamic> _call(String method,
@@ -2274,6 +2286,7 @@ class MoonrakerClient {
 
   void dispose() {
     _closed = true;
+    _stale?.cancel();
     _schedTimer?.cancel();
     _reconnect?.cancel();
     _resub?.cancel();
@@ -2411,6 +2424,52 @@ class WebcamInfo {
     return w > 0 && h > 0 ? w / h : null;
   }
 }
+
+/// How long to wait before reconnect attempt [failures]: quick at first,
+/// then every 15 s, every minute after 10 tries; ±30% ([r] in 0–1) so
+/// several printers don't all retry at the same moment.
+Duration reconnectDelay(int failures, double r) {
+  final base = failures <= 3 ? 3000 : failures <= 10 ? 15000 : 60000;
+  return Duration(milliseconds: (base * (0.7 + 0.6 * r)).round());
+}
+
+/// Back in the app after a while: reconnect home-network links that look
+/// online but have been quiet for over 20 s (connections only). Offline
+/// printers keep their own retry timer; bridge links have their own check.
+void reconnectQuiet() {
+  final now = DateTime.now();
+  for (final c in _clients.values) {
+    if (!c.viaRelay && c.status.online && c.lastSeen != null && now.difference(c.lastSeen!) > const Duration(seconds: 20)) {
+      c.reconnect();
+    }
+  }
+}
+
+/// Why a connection failed, in plain words, and never with the API key
+/// (the websocket address carries it as ?token=…).
+String linkReason(Object e) {
+  final m = hideSecrets('$e');
+  final l = m.toLowerCase();
+  // Network problems first: their text has a port number that could look like "401".
+  if (l.contains('refused')) return 'The printer refused the connection (is Moonraker running?)';
+  if (l.contains('timed out') || l.contains('timeout')) return 'No answer from the printer (timed out)';
+  if (l.contains('failed host lookup') || l.contains('nodename nor servname')) return 'Can\'t find that address on this network';
+  if (l.contains('network is unreachable') || l.contains('no route to host')) return 'This device can\'t reach that network';
+  if (RegExp(r'http status (401|403)\b|\b(401|403) (unauthorized|forbidden)').hasMatch(l)) {
+    return 'Moonraker turned the connection down (wrong or missing API key?)';
+  }
+  if (l.contains('not upgraded')) return 'Moonraker didn\'t accept the connection (check the API key and port)';
+  return m;
+}
+
+/// [s] with tokens, keys and passwords in addresses replaced by "…".
+String hideSecrets(String s) => s
+    .replaceAllMapped(
+        RegExp(r"([?&](?:token|api_key|apikey|key|access_token|oneshot_token|pwd|pass|passwd|password|secret|auth)=)[^&\s'\x22]+",
+            caseSensitive: false),
+        (m) => '${m[1]}…')
+    .replaceAll(RegExp(r'PHB1:[A-Za-z0-9_\-=+/]+'), 'PHB1:…')
+    .replaceAllMapped(RegExp(r'(\w+://)[^/@\s]+@'), (m) => '${m[1]}…@');
 
 /// A short name for a Klipper state when Moonraker answers but Klipper isn't ready.
 String klippyLabel(String state) => switch (state) {

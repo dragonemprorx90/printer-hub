@@ -542,7 +542,10 @@ void _useLocalSpool(String key, double mm) {
   final i = settings.number('localSpool.$key', -1).round();
   final l = settings.jsonList('localSpools');
   if (i < 0 || i >= l.length || mm <= 0) return;
-  final left = (((l[i]['grams'] as num?)?.toDouble() ?? 0) - gramsFromMm(mm)).clamp(0, 1e9);
+  // Your filament diameter and density, like the rest of the app.
+  final r = settings.number('filamentDiameter', 1.75) / 2;
+  final used = math.pi * r * r * mm / 1000 * settings.number('filamentDensity', 1.24);
+  final left = (((l[i]['grams'] as num?)?.toDouble() ?? 0) - used).clamp(0, 1e9);
   l[i] = {...l[i], 'grams': left.round()};
   settings.setJsonList('localSpools', l);
 }

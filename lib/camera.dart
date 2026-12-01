@@ -618,7 +618,8 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
           TextButton.icon(
             style: TextButton.styleFrom(foregroundColor: Colors.white70),
             onPressed: () {
-              Clipboard.setData(ClipboardData(text: '$text\n$detail${_url == null ? '' : '\nCamera: $_url'}'));
+              // (No password or token from the camera address.)
+              Clipboard.setData(ClipboardData(text: hideSecrets('$text\n$detail${_url == null ? '' : '\nCamera: $_url'}')));
               toast(context, 'Error copied');
             },
             icon: const Icon(Icons.copy_rounded, size: 16),

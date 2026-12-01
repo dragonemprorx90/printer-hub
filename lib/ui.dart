@@ -4,6 +4,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/material.dart';
+
+import 'moonraker.dart' show hideSecrets;
 import 'package:flutter/services.dart';
 
 class Palette {
@@ -898,7 +900,7 @@ class StateView extends StatelessWidget {
 
 /// "Exception: x" and "ParallelWaitError(2 errors): x" read as just "x".
 String cleanError(String m) =>
-    m.replaceFirst(RegExp(r'^(\w*Exception: |\w+Error\(.*?\): )'), '');
+    hideSecrets(m).replaceFirst(RegExp(r'^(\w*Exception: |\w+Error\(.*?\): )'), '');
 
 String fmtDuration(num? secs) {
   if (secs == null || secs <= 0 || !secs.isFinite) return '—';
@@ -1208,12 +1210,14 @@ List<(String, List<(String, String)>)> keyboardShortcuts({required bool mac}) {
     ]),
     ('Files', [
       ('$m F', 'Search'),
+      ('$m R / F5', 'Refresh'),
       ('$m A', 'Select all shown'),
       ('Delete${mac ? ' / ⌘ ⌫' : ''}', 'Delete the selected files'),
       ('Esc', 'Clear the selection'),
     ]),
     ('History', [
       ('$m F', 'Search'),
+      ('$m R / F5', 'Refresh'),
       ('Esc', 'Clear the search'),
     ]),
     ('Console', [

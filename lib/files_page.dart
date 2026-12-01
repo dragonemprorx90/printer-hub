@@ -1179,6 +1179,10 @@ class _FilesTabState extends State<FilesTab> {
       // deletes the selection (asks first), Esc clears the selection.
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): _searchFocus.requestFocus,
+        // Desktop: no pull-to-refresh with a mouse.
+        const SingleActivator(LogicalKeyboardKey.keyR, control: true): _load,
+        const SingleActivator(LogicalKeyboardKey.keyR, meta: true): _load,
+        const SingleActivator(LogicalKeyboardKey.f5): _load,
         const SingleActivator(LogicalKeyboardKey.keyF, meta: true): _searchFocus.requestFocus,
         const SingleActivator(LogicalKeyboardKey.keyA, control: true): () => setState(() => _sel.addAll(_visible.map((f) => f.path))),
         const SingleActivator(LogicalKeyboardKey.keyA, meta: true): () => setState(() => _sel.addAll(_visible.map((f) => f.path))),
@@ -1477,7 +1481,7 @@ class _FileSheetState extends State<_FileSheet> {
         presets: settings.presets('chamber').where((p) => p > 0).toList());
     if (t == null || t <= 0 || !mounted) return;
     c.startPrintAfterChamber(f.path, t);
-    toast(context, 'Heating the chamber to $t°C. The print starts when it gets there.');
+    toast(context, 'Heating the chamber to ${Units.deg(t, unit: true)}. The print starts when it gets there.');
     Navigator.of(context).pop();
   }
 

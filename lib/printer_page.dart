@@ -898,14 +898,14 @@ class _JobPanel extends StatelessWidget {
                 // What the file still needs, from the slicer's total.
                 if (active && s.jobMeta['filament_total'] is num && (s.jobMeta['filament_total'] as num) > s.filamentUsed)
                   StatTile(label: 'Filament to go', value: fmtFilament((s.jobMeta['filament_total'] as num) - s.filamentUsed)),
-                StatTile(label: 'Filament', value: '${fmtFilament(s.filamentUsed)} · ${gramsFromMm(s.filamentUsed).round()} g'),
+                StatTile(label: 'Filament', value: '${fmtFilament(s.filamentUsed)} · ${gramsUsed(s.filamentUsed).round()} g'),
                 if (paceVsSlicer(s.printDuration, s.fileProgress, (s.jobMeta['estimated_time'] as num?)?.toDouble())
                     case final p? when active)
                   StatTile(label: 'Vs slicer', value: paceText(p)),
                 if (active)
                   StatTile(
                       label: 'Cost so far',
-                      value: '${settings.text('currency', r'$')}${_cost(gramsFromMm(s.filamentUsed), s.printDuration).toStringAsFixed(2)}'
+                      value: '${settings.text('currency', r'$')}${_cost(gramsUsed(s.filamentUsed), s.printDuration).toStringAsFixed(2)}'
                           '${s.jobMeta['filament_weight_total'] is num && s.jobMeta['estimated_time'] is num ? ' of ${settings.text('currency', r'$')}${_cost((s.jobMeta['filament_weight_total'] as num).toDouble(), (s.jobMeta['estimated_time'] as num).toDouble()).toStringAsFixed(2)}' : ''}'),
                 if (s.fans.where((f) => f.label.startsWith('Part')).firstOrNull case final f? when active)
                   StatTile(label: 'Part fan', value: '${(f.value * 100).round()}%'),
@@ -1684,7 +1684,7 @@ class _Actions extends StatelessWidget {
               onPressed: () async {
                 if (await confirm(context, 'Cancel this print?',
                         message: 'This cannot be undone. ${fmtDuration(s.printDuration)} of printing and '
-                            '${gramsFromMm(s.filamentUsed).round()} g of filament so far will be lost.',
+                            '${gramsUsed(s.filamentUsed).round()} g of filament so far will be lost.',
                         action: 'Cancel print',
                         danger: true) &&
                     context.mounted &&

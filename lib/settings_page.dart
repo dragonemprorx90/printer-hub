@@ -23,9 +23,12 @@ import 'whats_new.dart';
 
 const _shareTag = 'PH1:';
 
-/// Printers as one shareable code (also shown as a QR code).
-String exportPrinters(List<Printer> printers) => _shareTag +
-    base64Url.encode(utf8.encode(jsonEncode([for (final p in printers) p.toJson()])));
+/// Printers as one shareable code (also shown as a QR code). Without
+/// [secrets], API keys and remote access codes are left out.
+String exportPrinters(List<Printer> printers, {bool secrets = true}) => _shareTag +
+    base64Url.encode(utf8.encode(jsonEncode([
+      for (final p in printers) {...p.toJson(), if (!secrets) ...{'apiKey': null, 'relayCode': null}},
+    ])));
 
 /// Throws FormatException for anything that isn't an export code.
 List<Printer> importPrinters(String code) {
@@ -241,10 +244,13 @@ class _SettingsPageState extends State<SettingsPage> {
       if (ok != true || !mounted) return;
       chosen = [for (final p in widget.printers) if (keep.contains(p.key)) p];
     }
-    final code = exportPrinters(chosen);
+    var secrets = true;
     await showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
+      // The switch below changes the code, so the dialog redraws.
+      builder: (ctx) => StatefulBuilder(builder: (ctx, set) {
+        final code = exportPrinters(chosen, secrets: secrets);
+        return AlertDialog(
         title: const Text('Share printers'),
         content: SizedBox(
           width: 320,
@@ -264,8 +270,15 @@ class _SettingsPageState extends State<SettingsPage> {
             const SizedBox(height: 12),
             Text(
               'Scan it with "Scan to import" on the other device, or copy the code '
-              'and use "Import printers". API keys are included.',
+              'and use "Import printers".',
               style: TextStyle(color: C.muted, fontSize: 12),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Include API keys and remote access codes'),
+              subtitle: Text(secrets ? 'Anyone with this code can reach your printers' : 'Add them on the other device', style: TextStyle(color: C.muted, fontSize: 12)),
+              value: secrets,
+              onChanged: (v) => set(() => secrets = v),
             ),
           ]),
         ),
@@ -281,7 +294,8 @@ class _SettingsPageState extends State<SettingsPage> {
             label: const Text('Copy code'),
           ),
         ],
-      ),
+      );
+      }),
     );
   }
 

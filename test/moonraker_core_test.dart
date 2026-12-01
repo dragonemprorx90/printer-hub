@@ -9,7 +9,8 @@ import 'package:printer_hub/camera.dart';
 import 'package:printer_hub/discovery.dart';
 import 'package:printer_hub/settings.dart';
 import 'package:printer_hub/moonraker.dart';
-import 'package:printer_hub/history_page.dart' show isoWithOffset, historyCsv, historyJson;
+import 'package:printer_hub/history_page.dart' show isoWithOffset, historyCsv, historyJson, gramsUsed;
+import 'package:printer_hub/settings_page.dart' show exportPrinters, importPrinters;
 import 'package:printer_hub/notify.dart';
 import 'package:printer_hub/u1_panels.dart';
 import 'package:printer_hub/ui.dart';
@@ -383,5 +384,41 @@ void main() {
     await settings.load();
     flushQuietAlerts(); // alerts aren't set up in tests: kept, not thrown away
     expect(settings.strings('quietHeld'), ['K2: print finished']);
+  });
+
+  test('connection errors never show the API key', () {
+    const raw = "WebSocketException: Connection to 'http://k2:7125/websocket?token=SECRET123#' was not upgraded to websocket";
+    expect(linkReason(raw), isNot(contains('SECRET123')));
+    expect(linkReason(raw), contains('API key'));
+    expect(hideSecrets('http://user:pw@cam/x?token=abc&y=1'), 'http://…@cam/x?token=…&y=1');
+    expect(linkReason('SocketException: Connection refused'), contains('refused'));
+    // A port number that happens to contain 401 is not an API key problem.
+    expect(linkReason('SocketException: Connection refused (OS Error), address = k2, port = 54012'), contains('refused'));
+    expect(hideSecrets('rtsp://cam/s?user=a&pwd=hunter2'), 'rtsp://cam/s?user=a&pwd=…');
+    expect(hideSecrets('code PHB1:abc_DEF-123= failed'), 'code PHB1:… failed');
+  });
+
+  test('reconnect waits: quick, then slower, spread out', () {
+    expect(reconnectDelay(1, 0.5), const Duration(seconds: 3));
+    expect(reconnectDelay(5, 0.5), const Duration(seconds: 15));
+    expect(reconnectDelay(20, 0.5), const Duration(seconds: 60));
+    expect(reconnectDelay(1, 0).inMilliseconds, 2100);
+    expect(reconnectDelay(1, 1).inMilliseconds, 3900);
+  });
+
+  test('sharing printers can leave the secrets out', () {
+    const p = Printer(name: 'K2', host: 'k2.local', apiKey: 'key', relayCode: 'PHB1:x');
+    final open = importPrinters(exportPrinters([p], secrets: false)).single;
+    expect((open.name, open.apiKey, open.relayCode), ('K2', null, null));
+    expect(importPrinters(exportPrinters([p])).single.apiKey, 'key');
+  });
+
+  test('grams follow the filament settings', () async {
+    SharedPreferences.setMockInitialValues({'filamentDiameter': 2.85});
+    await settings.load();
+    expect(gramsUsed(1000), greaterThan(7.5)); // 2.85 mm: about 7.9 g per metre
+    SharedPreferences.setMockInitialValues({});
+    await settings.load();
+    expect(gramsUsed(1000), closeTo(2.98, 0.05));
   });
 }

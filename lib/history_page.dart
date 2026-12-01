@@ -135,8 +135,12 @@ String isoWithOffset(DateTime t) {
   return '${t.toIso8601String().split('.').first}$sign$h:$m';
 }
 
-double _grams(PrintJob j) => filamentGrams(j.filament,
+/// Grams for [mm] of filament with your diameter and density settings (the
+/// same everywhere: printer page, History, alerts).
+double gramsUsed(double mm) => filamentGrams(mm,
     diameter: settings.number('filamentDiameter', 1.75), density: settings.number('filamentDensity', 1.24));
+
+double _grams(PrintJob j) => gramsUsed(j.filament);
 
 /// History as JSON (a list of jobs with the same fields as the CSV).
 String historyJson(List<PrintJob> jobs,
@@ -375,6 +379,10 @@ class _HistoryTabState extends State<HistoryTab> {
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): _focusSearch,
+        // Desktop: no pull-to-refresh with a mouse.
+        const SingleActivator(LogicalKeyboardKey.keyR, control: true): _load,
+        const SingleActivator(LogicalKeyboardKey.keyR, meta: true): _load,
+        const SingleActivator(LogicalKeyboardKey.f5): _load,
         const SingleActivator(LogicalKeyboardKey.keyF, meta: true): _focusSearch,
       },
       child: RefreshIndicator(
