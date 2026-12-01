@@ -1460,6 +1460,19 @@ class MoonrakerClient {
     );
   }
 
+  /// Each endstop and whether it's triggered, read from the MCU. Nothing
+  /// moves, but Klipper flushes its motion queue to read them, so (like
+  /// Mainsail) this refuses while a print runs.
+  Future<Map<String, bool>> queryEndstops() async {
+    if (!status.online || status.state == 'printing' || status.state == 'paused') {
+      throw MoonrakerError('Endstops can be checked when no print is running');
+    }
+    final r = await _http.get(_uri(['printer', 'query_endstops', 'status']), headers: authHeaders);
+    _check(r);
+    final res = (jsonDecode(r.body)['result'] as Map?) ?? const {};
+    return {for (final e in res.entries) '${e.key}': '${e.value}'.toUpperCase() == 'TRIGGERED'};
+  }
+
   Map? _cfgSettings; // Klipper's parsed config, read once for macro hints
 
   /// The parameters a macro reads (`params.TEMP|default(200)`), from its
@@ -1915,20 +1928,25 @@ class MoonrakerClient {
             flipY: w['flip_vertical'] == true,
             quarterTurns: (((w['rotation'] as num?) ?? 0) / 90).round() % 4,
             aspect: WebcamInfo.parseAspect('${w['aspect_ratio'] ?? ''}'),
+            snapshotUrl: snapshotFor('${w['snapshot_url'] ?? ''}', host),
           ),
     ];
   }
 
   // --- History --------------------------------------------------------------
 
-  Future<List<PrintJob>> history({int start = 0, int limit = 40}) async {
+  Future<List<PrintJob>> history({int start = 0, int limit = 40}) async => (await _historyPage(start, limit)).$1;
+
+  /// One page of jobs, newest first, and how many jobs Moonraker has in all.
+  Future<(List<PrintJob>, int?)> _historyPage(int start, int limit) async {
     final r = await _http.get(
         _uri(['server', 'history', 'list'],
             {'start': '$start', 'limit': '$limit', 'order': 'desc'}),
         headers: authHeaders);
     _check(r);
-    final jobs = (jsonDecode(r.body)['result']?['jobs'] as List?) ?? const [];
-    return [
+    final res = jsonDecode(r.body)['result'];
+    final jobs = (res?['jobs'] as List?) ?? const [];
+    return ([
       for (final j in jobs)
         PrintJob(
           '${j['filename']}',
@@ -1944,7 +1962,7 @@ class MoonrakerClient {
           id: j['job_id'] == null ? null : '${j['job_id']}',
           estimate: ((j['metadata'] as Map?)?['estimated_time'] as num?)?.toDouble(),
         ),
-    ];
+    ], (res?['count'] as num?)?.toInt());
   }
 
   /// Removes one job from Moonraker's print history (not the file).
@@ -1974,9 +1992,21 @@ class MoonrakerClient {
     return lastHistory = (jobs, totals);
   }
 
-  /// Every job, newest first.
+  /// Every job, newest first. With history already loaded, only the newest
+  /// page is fetched and joined to what's known; Moonraker's job count
+  /// tells when that isn't enough (jobs deleted elsewhere), then all again.
   Future<List<PrintJob>> allHistory() async {
-    final all = <PrintJob>[];
+    final (first, count) = await _historyPage(0, 100);
+    if (first.length < 100) return first;
+    final known = lastHistory?.$1;
+    if (known != null && count != null && first.last.id != null) {
+      final at = known.indexWhere((j) => j.id == first.last.id);
+      if (at >= 0) {
+        final merged = [...first, ...known.skip(at + 1)];
+        if (merged.length == count) return merged;
+      }
+    }
+    final all = [...first];
     while (true) {
       final page = await history(start: all.length, limit: 100);
       all.addAll(page);
@@ -2349,13 +2379,26 @@ double? mcuLoad(Object? stats) {
   return ((stats['mcu_task_avg'] as num) + 3 * (stats['mcu_task_stddev'] as num)) / 0.0025;
 }
 
+/// A webcam snapshot URL as this device must ask for it: relative paths and
+/// "localhost" (as seen from the printer) point at the printer.
+String? snapshotFor(String url, String host) {
+  final u = url.trim();
+  if (u.isEmpty) return null;
+  if (!u.startsWith('http')) return 'http://$host${u.startsWith('/') ? '' : '/'}$u';
+  final p = Uri.tryParse(u);
+  if (p != null && (p.host == 'localhost' || p.host == '127.0.0.1')) return p.replace(host: host).toString();
+  return u;
+}
+
 /// A camera from Moonraker's list and its display settings.
 class WebcamInfo {
   final String name, url;
   final bool flipX, flipY;
   final int quarterTurns;
   final double? aspect; // width / height, null when not set
-  const WebcamInfo(this.name, this.url, {this.flipX = false, this.flipY = false, this.quarterTurns = 0, this.aspect});
+  final String? snapshotUrl; // one still picture, when the camera serves one
+  const WebcamInfo(this.name, this.url,
+      {this.flipX = false, this.flipY = false, this.quarterTurns = 0, this.aspect, this.snapshotUrl});
 
   /// "4:3" -> 1.33; anything else -> null.
   static double? parseAspect(String s) {

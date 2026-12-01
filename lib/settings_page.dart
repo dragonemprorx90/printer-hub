@@ -530,6 +530,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 for (final (key, label) in const [
                   ('notifyDone', 'Print finished'),
                   ('notifyError', 'Print failed or cancelled'),
+                  ('notifyPhoto', 'Camera picture with finished and failed alerts'),
                   ('notifyPause', 'Print paused (e.g. filament run-out)'),
                   ('notifyFailure', 'Possible print failure (spaghetti)'),
                   ('notifyFirstLayer', 'First layer done'),
@@ -548,7 +549,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: Text(label),
-                    value: settings.flag(key, !const {'notifyStart', 'notifyQuarters', 'notifyBedCool', 'notifySilent', 'clearOnOpen'}.contains(key)), // these start off
+                    value: settings.flag(key, !const {'notifyStart', 'notifyQuarters', 'notifyBedCool', 'notifySilent', 'clearOnOpen', 'notifyPhoto'}.contains(key)), // these start off (a camera picture can show on a lock screen)
                     onChanged: (v) {
                       settings.setFlag(key, v);
                       _refresh();

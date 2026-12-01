@@ -65,6 +65,7 @@ void forgetCamera(String host) {
   _detected.remove(host);
   _detectedAt.remove(host);
   cameraDefaults.remove(host);
+  cameraLists.remove(host);
 }
 
 /// The camera to use for [client]: [typed] if set, else Creality's WebRTC
@@ -90,9 +91,20 @@ Future<String?> detectCamera(MoonrakerClient client, String? typed) async {
   final list = await cams;
   if (list == null) return null; // Moonraker unreachable: don't cache
   _detectedAt[host] = DateTime.now();
-  list.isEmpty ? cameraDefaults.remove(host) : cameraDefaults[host] = list.first;
-  return _detected[host] = list.isEmpty ? null : list.first.url;
+  cameraLists[host] = list;
+  if (list.isEmpty) {
+    cameraDefaults.remove(host);
+    return _detected[host] = null;
+  }
+  // The camera picked in the app, else Moonraker's first.
+  final chosen = settings.text('cam.pick.$host');
+  final cam = list.firstWhere((w) => w.url == chosen, orElse: () => list.first);
+  cameraDefaults[host] = cam;
+  return _detected[host] = cam.url;
 }
+
+/// Every camera Moonraker lists for a host, for "Switch camera".
+final cameraLists = <String, List<WebcamInfo>>{};
 
 /// How Moonraker's web UI shows each host's camera (flip, rotation, aspect),
 /// used until the picture is adjusted in the app.
@@ -709,8 +721,15 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
   int get _turns => settings.number(_turnsKey, (_defaults?.quarterTurns ?? 0).toDouble()).toInt();
   bool get _flip => settings.flag(_flipKey, _defaults?.flipX ?? false);
 
-  String get _turnsKey => 'cam.turns.${widget.client.host}';
-  String get _flipKey => 'cam.flip.${widget.client.host}';
+  // A second or third camera keeps its own rotation and mirroring; the
+  // first keeps the old keys, so existing settings stay.
+  String get _camSuffix => switch (cameraLists[widget.client.host]) {
+        final l? when l.length > 1 && _url != null && _url != l.first.url && l.any((w) => w.url == _url) =>
+          '.${l.indexWhere((w) => w.url == _url)}',
+        _ => '',
+      };
+  String get _turnsKey => 'cam.turns.${widget.client.host}$_camSuffix';
+  String get _flipKey => 'cam.flip.${widget.client.host}$_camSuffix';
   String get _brightKey => 'cam.bright.${widget.client.host}';
   String get _contrastKey => 'cam.contrast.${widget.client.host}';
   String get _guideKey => 'cam.guide.${widget.client.host}';
@@ -741,6 +760,8 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
             ('fps', Icons.speed_rounded, 'Frame rate: ${settings.flag(_fpsKey, false) ? 'shown' : 'hidden'}'),
             ('light', Icons.lightbulb_outline_rounded,
                 'Light on while watching: ${settings.flag(_lightKey, false) ? 'on' : 'off'}'),
+            if ((cameraLists[widget.client.host]?.length ?? 0) > 1 && (widget.cameraUrl ?? '').isEmpty)
+              ('switch', Icons.switch_video_rounded, 'Camera: ${_defaults?.name.isNotEmpty == true ? _defaults!.name : 'switch'}'),
             ('reset', Icons.restart_alt_rounded, 'Reset'),
           ])
             ListTile(leading: Icon(icon), title: Text(label), onTap: () => Navigator.pop(ctx, k)),
@@ -749,6 +770,29 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
       ),
     );
     if (pick == null) return;
+    if (pick == 'switch') {
+      if (!context.mounted) return;
+      final cams = cameraLists[widget.client.host] ?? const <WebcamInfo>[];
+      final url = await showDialog<String>(
+        context: context,
+        builder: (ctx) => SimpleDialog(title: const Text('Camera'), children: [
+          for (final (i, w) in cams.indexed)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, w.url),
+              child: Row(children: [
+                Icon(w.url == _url ? Icons.radio_button_checked_rounded : Icons.radio_button_unchecked_rounded, size: 18),
+                const SizedBox(width: 10),
+                Expanded(child: Text(w.name.isEmpty ? 'Camera ${i + 1}' : w.name, overflow: TextOverflow.ellipsis)),
+              ]),
+            ),
+        ]),
+      );
+      if (url == null || url == _url || !mounted) return;
+      settings.setText('cam.pick.${widget.client.host}', url);
+      forgetCamera(widget.client.host);
+      await restart();
+      return;
+    }
     setState(() {
       if (pick == 'rotate') settings.setNumber(_turnsKey, ((_turns + 1) % 4).toDouble());
       if (pick == 'rotateLeft') settings.setNumber(_turnsKey, ((_turns + 3) % 4).toDouble());

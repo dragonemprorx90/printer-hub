@@ -2,7 +2,7 @@
 
 What changed in Printer Hub's core screens in this round: the printer page, Control, Files, History, the console, Settings, notifications, the home screen and printer list, the Wall, the camera, the U1 panels and printer screen, updates, and the shared widgets. Everything is on branch `core-2000`. Nothing here moves or heats a printer by itself: every action still needs your tap, and actions that move, heat or stop a printer ask first as before (more of them now ask during a print).
 
-**2203 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 185 code features (items 2019–2203).** The bugs found and fixed are listed in the audit below; they aren't counted.
+**2210 numbered items: round 1 has 2018 (272 code features and 1746 content entries), and round 2 adds 192 code features (items 2019–2210).** The bugs found and fixed are listed in the audit below; they aren't counted.
 
 ## How this list counts
 
@@ -2497,6 +2497,13 @@ The round stopped short of the planned two halves of about 250. The ideas left f
 2201. [tool] Files: rows show the slicer's print time, material and filament weight (at home, from Moonraker's file details)
 2202. [tool] Files: sort by quickest or longest print; files without an estimate go last
 2203. [tool] Files: works on older Moonraker versions that don't send file details (asked once, then plain lists)
+2204. [tool] Printer health: check the endstops (triggered or open) on demand, when no print is running; press a switch by hand and check again
+2205. [tool] Find printers: also finds printers whose API is only reachable through the web UI on port 80, and adds them with that port
+2206. [tool] Camera: switch between the printer's cameras when Moonraker lists more than one; the choice is remembered
+2207. [tool] Camera: each extra camera keeps its own rotation and mirroring
+2208. [tool] Alerts: optional camera picture with "print finished" and "print failed" alerts (off by default; at most 3 seconds' wait, sent without it otherwise)
+2209. [tool] Camera pictures for alerts work from away too (through the home bridge) and with cameras whose snapshot address says localhost
+2210. [tool] History: after the first load, only the newest page is fetched and joined to what's known (much less over the bridge); a full reload when jobs were deleted elsewhere
 Bug fixed along the way (not counted): a refused websocket handshake no longer raises an uncaught error; its reason shows as the link error
 Bug fixed in the audit (not counted): upload progress and Cancel over the home bridge were not real; there it now shows "Uploading · Stop after this file" and stops the rest of a batch
 Bug fixed in the audit (not counted): tapping Retry now twice could open a second, leaked websocket
@@ -2515,3 +2522,7 @@ Bug fixed in the audit (not counted): Rotate and Mirror ignored the printer's ca
 Bug fixed in the audit (not counted): camera defaults could apply to a typed or Creality camera on the same host
 Bug fixed in the audit (not counted): a Test result stayed on screen after the address was changed
 Bug fixed in the audit (not counted): the MCU load query could add up to 10 seconds to Printer health
+Bug fixed in the audit (not counted): an alert could be lost if the system refused its picture; it's now sent without
+Bug fixed in the audit (not counted): the endstop Check button didn't follow a print starting or ending
+Bug fixed in the audit (not counted): Reset notifications didn't cover the new camera-picture option
+Bug fixed in the audit (not counted): a removed camera could still be offered in Switch camera

@@ -3,6 +3,11 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:printer_hub/camera.dart';
+import 'package:printer_hub/discovery.dart';
+import 'package:printer_hub/settings.dart';
 import 'package:printer_hub/moonraker.dart';
 import 'package:printer_hub/notify.dart';
 import 'package:printer_hub/u1_panels.dart';
@@ -223,5 +228,125 @@ void main() {
     await c.directory('');
     expect(seen.length, n + 1); // not asked with extended again
     await srv.close(force: true);
+  });
+
+  test('endstops: read when idle, refused while printing (no request)', () async {
+    final (srv, seen) = await _server((_) => 200, (_) => jsonEncode({'result': {'x': 'TRIGGERED', 'y': 'open', 'z': 'open'}}));
+    final c = MoonrakerClient(host: '127.0.0.1', port: srv.port);
+    await expectLater(c.queryEndstops(), throwsA(isA<MoonrakerError>())); // not connected
+    c.status.online = true;
+    expect(await c.queryEndstops(), {'x': true, 'y': false, 'z': false});
+    expect(seen.single, startsWith('GET /printer/query_endstops/status'));
+    c.status.applyDelta({'print_stats': {'state': 'printing'}});
+    await expectLater(c.queryEndstops(), throwsA(isA<MoonrakerError>()));
+    expect(seen, hasLength(1));
+    await srv.close(force: true);
+  });
+
+  test('discovery probe: Moonraker on any port, web pages ignored', () async {
+    var web = false;
+    final (srv, _) = await _server((_) => 200, (p) => web
+        ? '<html>router</html>'
+        : p.endsWith('/server/info')
+            ? jsonEncode({'result': {'klippy_state': 'ready', 'moonraker_version': 'v0.9.3-12'}})
+            : jsonEncode({'result': {'hostname': 'k2'}}));
+    final c = http.Client();
+    final f = await probeMoonraker(c, '127.0.0.1', srv.port);
+    expect((f!.name, f.port, f.klippy, f.version), ('k2', srv.port, 'ready', 'v0.9.3'));
+    web = true;
+    expect(await probeMoonraker(c, '127.0.0.1', srv.port), isNull);
+    c.close();
+    await srv.close(force: true);
+  });
+
+  test('camera: the one picked in the app, else the first', () async {
+    final (srv, _) = await _server((_) => 200, (_) => jsonEncode({
+          'result': {
+            'webcams': [
+              {'name': 'nozzle', 'stream_url': 'http://cam/a'},
+              {'name': 'room', 'stream_url': 'http://cam/b', 'rotation': 90},
+            ]
+          }
+        }));
+    SharedPreferences.setMockInitialValues({});
+    await settings.load();
+    final c = MoonrakerClient(host: '127.0.0.1', port: srv.port);
+    expect(await detectCamera(c, null), 'http://cam/a');
+    expect(cameraLists['127.0.0.1'], hasLength(2));
+    settings.setText('cam.pick.127.0.0.1', 'http://cam/b');
+    forgetCamera('127.0.0.1');
+    expect(await detectCamera(c, null), 'http://cam/b');
+    expect(cameraDefaults['127.0.0.1']!.quarterTurns, 1);
+    settings.setText('cam.pick.127.0.0.1', '');
+    await srv.close(force: true);
+  });
+
+  test('alert picture: the camera snapshot saved to a file', () async {
+    SharedPreferences.setMockInitialValues({});
+    await settings.load();
+    final srv = await HttpServer.bind('127.0.0.1', 0);
+    srv.listen((r) async {
+      if (r.uri.path == '/server/webcams/list') {
+        r.response.write(jsonEncode({
+          'result': {
+            'webcams': [
+              {'name': 'cam', 'stream_url': '/s', 'snapshot_url': 'http://127.0.0.1:${srv.port}/snap'}
+            ]
+          }
+        }));
+      } else {
+        r.response.headers.contentType = ContentType('image', 'jpeg');
+        r.response.add([0xFF, 0xD8, 0xFF, 0xD9]);
+      }
+      await r.response.close();
+    });
+    final c = MoonrakerClient(host: '127.0.0.1', port: srv.port);
+    final path = await alertPhoto(c, 'k');
+    expect(File(path!).readAsBytesSync(), [0xFF, 0xD8, 0xFF, 0xD9]);
+    File(path).deleteSync();
+    await srv.close(force: true);
+  });
+
+  test('history: later loads fetch only the newest page, unless jobs went missing', () async {
+    var jobs = [for (var i = 250; i >= 1; i--) {'job_id': '$i', 'filename': 'f$i.gcode', 'status': 'completed', 'start_time': i * 100}];
+    var listCalls = 0;
+    final srv = await HttpServer.bind('127.0.0.1', 0);
+    srv.listen((r) async {
+      if (r.uri.path == '/server/history/list') {
+        listCalls++;
+        final start = int.parse(r.uri.queryParameters['start']!), limit = int.parse(r.uri.queryParameters['limit']!);
+        r.response.write(jsonEncode({
+          'result': {'count': jobs.length, 'jobs': jobs.skip(start).take(limit).toList()}
+        }));
+      } else {
+        r.response.write(jsonEncode({'result': {'job_totals': {'total_jobs': jobs.length}}}));
+      }
+      await r.response.close();
+    });
+    final c = MoonrakerClient(host: '127.0.0.1', port: srv.port);
+    expect((await c.historyAndTotals()).$1, hasLength(250));
+    expect(listCalls, 3);
+    // Two new prints.
+    jobs = [{'job_id': '252', 'filename': 'n2.gcode', 'status': 'completed', 'start_time': 25200}, {'job_id': '251', 'filename': 'n1.gcode', 'status': 'completed', 'start_time': 25100}, ...jobs];
+    listCalls = 0;
+    final again = (await c.historyAndTotals()).$1;
+    expect((again.length, again.first.id, again.last.id, listCalls), (252, '252', '1', 1));
+    // An old job deleted elsewhere: the count differs, so all again.
+    jobs.removeLast();
+    listCalls = 0;
+    expect((await c.historyAndTotals()).$1, hasLength(251));
+    expect(listCalls, 3); // the first page is reused, then the rest
+    await srv.close(force: true);
+  });
+
+  test('snapshot URLs and picture types', () {
+    expect(snapshotFor('/webcam/?action=snapshot', 'k2'), 'http://k2/webcam/?action=snapshot');
+    expect(snapshotFor('webcam/snap', 'k2'), 'http://k2/webcam/snap');
+    expect(snapshotFor('http://localhost:8080/?action=snapshot', 'k2'), 'http://k2:8080/?action=snapshot');
+    expect(snapshotFor('http://cam.lan/s', 'k2'), 'http://cam.lan/s');
+    expect(snapshotFor(' ', 'k2'), isNull);
+    expect(imageExtension([0xFF, 0xD8, 0xFF]), 'jpg');
+    expect(imageExtension([0x89, 0x50, 0x4E, 0x47, 0x0D]), 'png');
+    expect(imageExtension([0x3C, 0x68]), isNull); // an HTML error page
   });
 }

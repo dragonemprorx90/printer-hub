@@ -455,12 +455,12 @@ class _PrinterListPageState extends State<PrinterListPage> {
           known: {for (final p in _printers) p.host},
           onAddAll: (list) {
             Navigator.pop(context);
-            _import([for (final f in list) Printer(name: f.name, host: f.host)]);
+            _import([for (final f in list) Printer(name: f.name, host: f.host, port: f.port)]);
             toast(context, 'Added ${list.length} printers. Edit each to add its camera or remote access code.');
           },
           onAdd: (f) {
             Navigator.pop(context);
-            _edit(prefill: Printer(name: f.name, host: f.host));
+            _edit(prefill: Printer(name: f.name, host: f.host, port: f.port));
           },
         ),
       );
@@ -1413,7 +1413,7 @@ class _DiscoverySheetState extends State<_DiscoverySheet> {
                     leading: Icon(Icons.print_rounded, color: C.accent),
                     title: Text(f.name, style: const TextStyle(fontWeight: FontWeight.w700)),
                     // What answered: Klipper's state and Moonraker's version.
-                    subtitle: Text([f.host, if (f.klippy != null) 'Klipper ${f.klippy}', ?f.version].join(' · ')),
+                    subtitle: Text([f.port == 7125 ? f.host : '${f.host}:${f.port}', if (f.klippy != null) 'Klipper ${f.klippy}', ?f.version].join(' · ')),
                     trailing: widget.known.contains(f.host)
                         ? Text('Added', style: TextStyle(color: C.muted))
                         : FilledButton(onPressed: () => widget.onAdd(f), child: const Text('Add')),

@@ -862,6 +862,60 @@ class HealthPanel extends StatefulWidget {
   State<HealthPanel> createState() => _HealthPanelState();
 }
 
+/// Endstops on demand: press a switch by hand, check again, see it change.
+class _Endstops extends StatefulWidget {
+  final MoonrakerClient client;
+  const _Endstops({required this.client});
+  @override
+  State<_Endstops> createState() => _EndstopsState();
+}
+
+class _EndstopsState extends State<_Endstops> {
+  Future<Map<String, bool>>? _q;
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder<PrinterStatus>(
+        stream: widget.client.stream, // the button follows a print starting or ending
+        builder: (context, _) => _build(context),
+      );
+
+  Widget _build(BuildContext context) {
+    final busy = const {'printing', 'paused'}.contains(widget.client.status.state);
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Expanded(child: Text('Endstops', style: T.label.copyWith(color: C.muted))),
+          TextButton.icon(
+            onPressed: busy || !widget.client.status.online ? null : () => setState(() => _q = widget.client.queryEndstops()),
+            icon: const Icon(Icons.sensors_rounded, size: 18),
+            label: Text(_q == null ? 'Check' : 'Check again'),
+          ),
+        ]),
+        if (busy) Text('Available when no print is running.', style: T.caption.copyWith(color: C.muted)),
+        if (_q != null)
+          FutureBuilder<Map<String, bool>>(
+            future: _q,
+            builder: (_, s) {
+              if (s.hasError) return Text(cleanError('${s.error}'), style: T.small.copyWith(color: C.ink(C.danger)));
+              if (!s.hasData) return const LinearProgressIndicator();
+              if (s.data!.isEmpty) return Text('The printer reports no endstops.', style: T.small.copyWith(color: C.muted));
+              return Wrap(spacing: 16, runSpacing: 6, children: [
+                for (final e in s.data!.entries)
+                  Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(e.value ? Icons.radio_button_checked_rounded : Icons.radio_button_unchecked_rounded,
+                        size: 16, color: e.value ? C.ink(C.warn) : C.muted),
+                    const SizedBox(width: 4),
+                    Text('${e.key.replaceAll('_', ' ')}: ${e.value ? 'triggered' : 'open'}', style: T.small),
+                  ]),
+              ]);
+            },
+          ),
+      ]),
+    );
+  }
+}
+
 class _HealthPanelState extends State<HealthPanel> {
   late var _data = widget.client.health();
   var _asked = DateTime.now(); // when the health was last read
@@ -939,6 +993,7 @@ class _HealthPanelState extends State<HealthPanel> {
               Wrap(spacing: 28, runSpacing: 12, children: [
                 for (final (k, v) in rows) StatTile(label: k, value: v),
               ]),
+              _Endstops(client: widget.client),
               FutureBuilder<List<(String, String, String)>>(
                 future: _updates, // once, not on every status update
                 builder: (_, u) => (u.data ?? const []).isEmpty

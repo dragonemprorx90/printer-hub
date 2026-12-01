@@ -7,6 +7,7 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter/widgets.dart' show WidgetsBinding;
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:http/http.dart' as http;
 
 import 'insights.dart';
 import 'moonraker.dart';
@@ -115,31 +116,40 @@ Future<void> initNotifications() async {
         ? ('progress', 'Print progress', Importance.low)
         : ('prints', 'Print alerts', Importance.high);
 
-Future<void> notify(String title, String body, {String? printerKey, int? replace, bool urgent = false, int? progress}) async {
+Future<void> notify(String title, String body,
+    {String? printerKey, int? replace, bool urgent = false, int? progress, String? imagePath}) async {
   if (!_ready) return;
-  await _plugin.show(
-    // [replace]: the same id updates one alert instead of stacking (progress).
-    id: replace ?? _nextId++,
-    title: title,
-    body: body,
-    payload: printerKey,
-    notificationDetails: NotificationDetails(
-      // "Silent alerts" in Settings: a banner without the sound.
-      // threadIdentifier groups each printer's alerts together in Notification Center.
-      macOS: DarwinNotificationDetails(presentSound: !settings.flag('notifySilent', false), threadIdentifier: printerKey),
-      iOS: DarwinNotificationDetails(presentSound: !settings.flag('notifySilent', false), threadIdentifier: printerKey),
-      android: switch (alertChannel(urgent: urgent, progress: replace != null)) {
-        (final id, final name, final imp) => AndroidNotificationDetails(id, name,
-            importance: imp,
-            priority: imp == Importance.low ? Priority.low : Priority.high,
-            // Progress alerts show a bar and update quietly.
-            showProgress: progress != null,
-            maxProgress: 100,
-            progress: progress ?? 0,
-            onlyAlertOnce: progress != null),
-      },
-    ),
-  );
+  final id = replace ?? _nextId++; // [replace]: the same id updates one alert instead of stacking (progress)
+  NotificationDetails details(String? image) => NotificationDetails(
+        // "Silent alerts" in Settings: a banner without the sound.
+        // threadIdentifier groups each printer's alerts together in Notification Center.
+        macOS: DarwinNotificationDetails(
+            presentSound: !settings.flag('notifySilent', false),
+            threadIdentifier: printerKey,
+            attachments: image == null ? null : [DarwinNotificationAttachment(image)]),
+        iOS: DarwinNotificationDetails(
+            presentSound: !settings.flag('notifySilent', false),
+            threadIdentifier: printerKey,
+            attachments: image == null ? null : [DarwinNotificationAttachment(image)]),
+        android: switch (alertChannel(urgent: urgent, progress: progress != null)) {
+          (final ch, final name, final imp) => AndroidNotificationDetails(ch, name,
+              importance: imp,
+              priority: imp == Importance.low ? Priority.low : Priority.high,
+              // Progress alerts show a bar and update quietly.
+              showProgress: progress != null,
+              maxProgress: 100,
+              progress: progress ?? 0,
+              onlyAlertOnce: progress != null,
+              styleInformation: image == null ? null : BigPictureStyleInformation(FilePathAndroidBitmap(image))),
+        },
+      );
+  try {
+    await _plugin.show(id: id, title: title, body: body, payload: printerKey, notificationDetails: details(imagePath));
+  } catch (_) {
+    // A picture the system won't take must not cost the alert: send it without.
+    if (imagePath == null) rethrow;
+    await _plugin.show(id: id, title: title, body: body, payload: printerKey, notificationDetails: details(null));
+  }
 }
 
 /// Mid-print alerts not yet sent for this print: 'first' once the second
@@ -297,10 +307,10 @@ void watchPrinter(Printer p, MoonrakerClient c) {
         final grams = math.pi * r * r * s.filamentUsed / 1000 * settings.number('filamentDensity', 1.24);
         final cost = grams / 1000 * settings.pricePerKg('${s.jobMeta['filament_type'] ?? ''}') +
             s.printDuration / 3600 * settings.number('printerWatts', 350) / 1000 * settings.number('kwhPrice', 0.30);
-        _say(p.key, '${p.name}: print finished',
+        _sayWithPhoto(p.key, c, '${p.name}: print finished',
             '$file · ${_short(s.printDuration)} · about ${settings.text('currency', r'$')}${cost.toStringAsFixed(2)}');
       } else if (state == 'error' && settings.flag('notifyError')) {
-        _say(p.key, urgent: true, '${p.name}: print failed', s.message ?? file);
+        _sayWithPhoto(p.key, c, urgent: true, '${p.name}: print failed', s.message ?? file);
       } else if (state == 'cancelled' && settings.flag('notifyError')) {
         _say(p.key, '${p.name}: print cancelled', file);
       } else if (state == 'paused' &&
@@ -388,11 +398,66 @@ void unwatchPrinter(String key) {
 
 /// Local alerts, unless this printer is muted or it's quiet hours
 /// (Settings → Notifications). [urgent] ones still come in quiet hours.
-void _say(String key, String title, String body, {bool urgent = false, int? replace, int? progress}) {
+void _say(String key, String title, String body, {bool urgent = false, int? replace, int? progress, String? imagePath}) {
   if (alertsMuted(key)) return;
   final from = settings.text('quietFrom'), to = settings.text('quietTo');
   if (!urgent && from.isNotEmpty && to.isNotEmpty && inWindow(DateTime.now(), from: from, to: to)) return;
-  notify(title, body, printerKey: key, replace: replace, urgent: urgent, progress: progress);
+  notify(title, body, printerKey: key, replace: replace, urgent: urgent, progress: progress, imagePath: imagePath);
+}
+
+/// [_say] with a camera picture of the printer, when "Camera picture" is on
+/// and one comes within a few seconds; else without.
+Future<void> _sayWithPhoto(String key, MoonrakerClient c, String title, String body, {bool urgent = false}) async {
+  // At most 3 seconds for the picture: the alert matters more.
+  final photo = settings.flag('notifyPhoto', false) && !alertsMuted(key)
+      ? await alertPhoto(c, key).timeout(const Duration(seconds: 3), onTimeout: () => null)
+      : null;
+  _say(key, title, body, urgent: urgent, imagePath: photo);
+}
+
+/// 'jpg', 'png' or 'gif' from an image's first bytes; null for anything else.
+String? imageExtension(List<int> b) => switch (b) {
+      [0xFF, 0xD8, ...] => 'jpg',
+      [0x89, 0x50, 0x4E, 0x47, ...] => 'png',
+      [0x47, 0x49, 0x46, ...] => 'gif',
+      _ => null,
+    };
+
+/// A still from the printer's camera saved to a temporary file, or null.
+/// Read-only: Moonraker's snapshot URL at home, the bridge's frame from away.
+@visibleForTesting
+Future<String?> alertPhoto(MoonrakerClient c, String key) async {
+  try {
+    Uint8List? bytes;
+    if (c.viaRelay) {
+      bytes = await c.relayFrame().timeout(const Duration(seconds: 8));
+    } else {
+      final cams = await c.webcamList().timeout(const Duration(seconds: 4));
+      final chosen = settings.text('cam.pick.${c.host}');
+      final cam = cams.where((w) => w.url == chosen).firstOrNull ?? cams.firstOrNull;
+      final url = cam?.snapshotUrl;
+      if (url == null) return null;
+      final r = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 5));
+      if (r.statusCode == 200 && (r.headers['content-type'] ?? '').startsWith('image/')) bytes = r.bodyBytes;
+    }
+    if (bytes == null || bytes.isEmpty) return null;
+    // Pictures from alerts more than a day old aren't on screen any more.
+    for (final old in Directory.systemTemp.listSync().whereType<File>()) {
+      if (old.path.contains('printer-hub-alert-') && DateTime.now().difference(old.statSync().modified).inDays >= 1) {
+        try {
+          old.deleteSync();
+        } catch (_) {}
+      }
+    }
+    // The extension tells iOS and macOS what the picture is.
+    final ext = imageExtension(bytes);
+    if (ext == null) return null;
+    final f = File('${Directory.systemTemp.path}/printer-hub-alert-${key.hashCode.abs()}-${DateTime.now().millisecondsSinceEpoch}.$ext');
+    await f.writeAsBytes(bytes);
+    return f.path;
+  } catch (_) {
+    return null;
+  }
 }
 
 /// Muted with "Mute alerts" on the printer page, until a time.

@@ -51,7 +51,7 @@ class AppSettings extends ChangeNotifier {
   static const notifyKeys = [
     'notifyDone', 'notifyError', 'notifyPause', 'notifyFailure', 'notifyFirstLayer', 'notifyAlmost', 'notifyHumidity',
     'notifyMaintenance', 'notifyDrift', 'notifyStart', 'notifyBedCool', 'notifySilent', 'clearOnOpen', 'notifyQuarters',
-    'feedback', 'quietFrom', 'quietTo', 'humidityLimit', 'notifyDry', 'bedCool',
+    'feedback', 'quietFrom', 'quietTo', 'humidityLimit', 'notifyDry', 'bedCool', 'notifyPhoto',
   ];
 
   /// Alerts back to how a new install starts (which ones, quiet hours,
