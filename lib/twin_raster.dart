@@ -301,6 +301,9 @@ class TwinRasterWorker {
   final ReceivePort _recv;
   final Isolate _iso;
   Completer<(Uint8List, Float32List)>? _busy;
+
+  /// Drawing a frame right now (a pool sends new frames only to idle workers).
+  bool get busy => _busy != null;
   (RasterFrame, Completer<(Uint8List, Float32List)?>)? _next;
 
   TwinRasterWorker._(this._send, this._recv, this._iso) {

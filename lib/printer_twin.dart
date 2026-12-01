@@ -645,7 +645,10 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
   bool _cutaway = false; // x-ray: covers go see-through (the glass door already shows the part)
   // Depth-tested frames from a background isolate (twin_raster.dart). Not under
   // `flutter test`, where the triangle fallback is drawn.
-  TwinRasterWorker? _raster;
+  // Several workers draw different frames at the same time (a full-quality frame
+  // takes a few hundred ms), so the door swing and orbiting stay sharp.
+  List<TwinRasterWorker> _raster = const [];
+  int _sent = 0, _shown = 0; // frame numbers: an older frame never replaces a newer one
 
   // The door button: swings the door open (about 100°) and shut, animated.
   late final AnimationController _door = AnimationController(vsync: this, duration: const Duration(milliseconds: 900))
@@ -752,12 +755,20 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
     final m = (id == null ? null : await TwinModel.load(id)) ?? TwinModel.plain(c.status.axisMax);
     if (!mounted || id != _modelId) return;
     if (!Platform.environment.containsKey('FLUTTER_TEST')) {
-      TwinRasterWorker.start(m.rasterGroups).then((w) {
-        if (!mounted || id != _modelId) return w.dispose();
+      final n = (Platform.numberOfProcessors - 2).clamp(2, 6);
+      Future.wait([for (var i = 0; i < n; i++) TwinRasterWorker.start(m.rasterGroups)]).then((ws) {
+        if (!mounted || id != _modelId) {
+          for (final w in ws) {
+            w.dispose();
+          }
+          return;
+        }
         final old = _raster;
         _wantKey = null;
-        setState(() => _raster = w);
-        old?.dispose();
+        setState(() => _raster = ws);
+        for (final w in old) {
+          w.dispose();
+        }
       });
     }
     setState(() {
@@ -825,7 +836,9 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
   @override
   void dispose() {
     _sub?.cancel();
-    _raster?.dispose();
+    for (final w in _raster) {
+      w.dispose();
+    }
     _door.dispose();
     _img?.dispose();
     super.dispose();
@@ -835,12 +848,12 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
   /// request); shows it when it comes back. While orbiting, frames that are
   /// overtaken by newer ones are skipped.
   void _requestFrame(TwinPose pose, Size size, List<Color> colors) {
-    final w = _raster;
-    if (w == null || size.isEmpty || !size.isFinite) return;
-    final moving = _interacting || _door.isAnimating;
-    // At rest: 1.5x the screen's pixels, scaled down when drawn (sharper edges and
-    // small details such as the logo); one slower frame, only after you stop.
-    final scale = moving ? 1.0 : math.min(MediaQuery.devicePixelRatioOf(context) * 1.5, 3.0);
+    if (_raster.isEmpty || size.isEmpty || !size.isFinite) return;
+    // Full quality: 1.5x the screen's pixels, scaled down when drawn (smooth edges,
+    // readable small details), also while the door swings. While you drag, the
+    // screen's own pixels, so the view follows your hand.
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final scale = _interacting ? dpr : math.min(dpr * 1.5, 3.0);
     final pw = (size.width * scale).round(), ph = (size.height * scale).round();
     final v = Projection(_cam, Size(pw.toDouble(), ph.toDouble()), halfFov: twinHalfFov);
     final view = [v.ex, v.ey, v.ez, v.fx, v.fy, v.fz, v.rx, v.ry, v.ux, v.uy, v.uz, v.focal, v.cx, v.cy];
@@ -854,12 +867,18 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
     ];
     final key = [pw, ph, ...view, ...offsets, ...argb, ...turns, _cutaway].join(',');
     if (key == _wantKey) return;
+    // An idle worker takes it; if all are busy, the next finished frame rebuilds
+    // the view and asks again with whatever is newest then.
+    final w = _raster.where((w) => !w.busy).firstOrNull;
+    if (w == null) return;
     _wantKey = key;
+    final seq = ++_sent;
     w.render(RasterFrame(pw, ph, view, offsets, argb, _cutaway, turns)).then((r) {
-      if (r == null || !mounted) return;
+      if (r == null || !mounted || seq < _shown) return;
+      _shown = seq;
       final (px, depth) = r;
       ui.decodeImageFromPixels(px, pw, ph, ui.PixelFormat.rgba8888, (img) {
-        if (!mounted) return img.dispose();
+        if (!mounted || seq < _shown) return img.dispose(); // a newer frame got here first
         final old = _img;
         setState(() {
           _img = img;
