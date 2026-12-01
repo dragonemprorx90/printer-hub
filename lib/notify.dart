@@ -576,11 +576,10 @@ Future<void> _dailyReminders(Printer p, MoonrakerClient c) async {
   } catch (_) {}
 }
 
+/// "1h 5m" or "12m": the same way the app writes durations.
 String _short(double secs) {
   final d = Duration(seconds: secs.round());
-  return d.inHours > 0
-      ? '${d.inHours}h${(d.inMinutes % 60).toString().padLeft(2, '0')}'
-      : '${d.inMinutes}m';
+  return d.inHours > 0 ? '${d.inHours}h ${d.inMinutes % 60}m' : '${d.inMinutes}m';
 }
 
 void _setBar(String text) {

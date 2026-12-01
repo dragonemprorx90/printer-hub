@@ -200,6 +200,7 @@ class _HistoryTabState extends State<HistoryTab> {
   String? _lastState;
   final _search = TextEditingController();
   final _searchFocus = FocusNode();
+  Timer? _typing;
   final _list = ScrollController();
 
   /// Ctrl/Cmd+F: to the top and into the search box.
@@ -244,6 +245,7 @@ class _HistoryTabState extends State<HistoryTab> {
     _sub?.cancel();
     _search.dispose();
     _searchFocus.dispose();
+    _typing?.cancel();
     _list.dispose();
     super.dispose();
   }
@@ -300,7 +302,7 @@ class _HistoryTabState extends State<HistoryTab> {
         _goodOnly = false;
         _material = '';
         _span = null;
-        _search.clear();
+        _search.clear(); _typing?.cancel(); // a search still waiting mustn't come back
         _query = '';
       });
 
@@ -515,7 +517,7 @@ class _HistoryTabState extends State<HistoryTab> {
                   bindings: {
                     if (_query.isNotEmpty)
                       const SingleActivator(LogicalKeyboardKey.escape): () => setState(() {
-                            _search.clear();
+                            _search.clear(); _typing?.cancel(); // a search still waiting mustn't come back
                             _query = '';
                           }),
                   },
@@ -532,11 +534,17 @@ class _HistoryTabState extends State<HistoryTab> {
                               tooltip: 'Clear search',
                               icon: const Icon(Icons.close_rounded, size: 18),
                               onPressed: () => setState(() {
-                                _search.clear();
+                                _search.clear(); _typing?.cancel(); // a search still waiting mustn't come back
                                 _query = '';
                               }),
                             )),
-                  onChanged: (v) => setState(() => _query = v),
+                  // Filtering thousands of prints on every key is slow: wait for a pause in typing.
+                  onChanged: (v) {
+                    _typing?.cancel();
+                    _typing = Timer(const Duration(milliseconds: 150), () {
+                      if (mounted) setState(() => _query = v);
+                    });
+                  },
                 ),
                 ),
                 // Clean out the failures in one go (the files stay).

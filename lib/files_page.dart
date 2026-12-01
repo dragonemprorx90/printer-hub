@@ -60,12 +60,14 @@ class _FilesTabState extends State<FilesTab> {
   String get _favScope => 'files.${widget.printer.key}';
 
   StreamSubscription<void>? _changes;
+  Timer? _typing;
   Timer? _reloadSoon;
 
   @override
   void dispose() {
     _changes?.cancel();
     _reloadSoon?.cancel();
+    _typing?.cancel();
     _searchCtl.dispose();
     _searchFocus.dispose();
     super.dispose();
@@ -389,7 +391,7 @@ class _FilesTabState extends State<FilesTab> {
       ]),
     );
     if (pick == null || !mounted) return;
-    _searchCtl.text = '#$pick';
+    _searchCtl.text = '#$pick'; _typing?.cancel();
     setState(() => _query = '#$pick');
   }
 
@@ -691,7 +693,7 @@ class _FilesTabState extends State<FilesTab> {
             _load();
           },
           onOpenDir: (d) {
-            _searchCtl.clear();
+            _searchCtl.clear(); _typing?.cancel(); // a search still waiting mustn't come back
             setState(() {
               _query = '';
               _favOnly = _recentOnly = _newOnly = false;
@@ -700,7 +702,7 @@ class _FilesTabState extends State<FilesTab> {
           },
           onTag: (t) {
             // Show every file with this tag.
-            _searchCtl.text = '#$t';
+            _searchCtl.text = '#$t'; _typing?.cancel();
             setState(() => _query = '#$t');
             _ensureAll();
           },
@@ -734,13 +736,17 @@ class _FilesTabState extends State<FilesTab> {
                         tooltip: 'Clear search',
                         icon: const Icon(Icons.close_rounded, size: 18),
                         onPressed: () => setState(() {
-                          _searchCtl.clear();
+                          _searchCtl.clear(); _typing?.cancel(); // a search still waiting mustn't come back
                           _query = '';
                         }),
                       )),
+            // Sorting thousands of files on every key is slow: wait for a pause in typing.
             onChanged: (v) {
-              setState(() => _query = v);
               if (v.isNotEmpty) _ensureAll();
+              _typing?.cancel();
+              _typing = Timer(const Duration(milliseconds: 150), () {
+                if (mounted) setState(() => _query = v);
+              });
             },
           ),
         ),
@@ -828,7 +834,7 @@ class _FilesTabState extends State<FilesTab> {
     // What's narrowing the list, each with × to drop it.
     final active = <(String, VoidCallback)>[
       if (_query.isNotEmpty) ('"$_query"', () => setState(() {
-            _searchCtl.clear();
+            _searchCtl.clear(); _typing?.cancel(); // a search still waiting mustn't come back
             _query = '';
           })),
       if (_favOnly) ('Favourites', () => setState(() => _favOnly = false)),
@@ -1048,7 +1054,7 @@ class _FilesTabState extends State<FilesTab> {
                             : 'No files printed in the last 30 days',
                     action: TextButton(
                       onPressed: () => setState(() {
-                        _searchCtl.clear();
+                        _searchCtl.clear(); _typing?.cancel(); // a search still waiting mustn't come back
                         _query = '';
                         _favOnly = false;
                         _recentOnly = false;

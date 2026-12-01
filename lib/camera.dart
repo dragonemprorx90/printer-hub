@@ -4,6 +4,7 @@ import 'dart:io' show Platform;
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -327,6 +328,11 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
       }
     } else if (state == AppLifecycleState.resumed && _background) {
       _background = false;
+      // Still out of sight: start when it shows, not now.
+      if (_tm != null && !_tm!.value.enabled) {
+        _hiddenStop = true;
+        return;
+      }
       restart();
     }
   }
@@ -553,8 +559,47 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
     _renderer = null;
   }
 
+  // Out of sight for 5 s (another tab, a page on top, the Wall behind a
+  // printer): stop the stream, so N hidden cameras don't keep downloading;
+  // start again when it shows.
+  ValueListenable<TickerModeData>? _tm;
+  Timer? _hideTimer;
+  bool _hiddenStop = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final tm = TickerMode.getValuesNotifier(context);
+    if (!identical(tm, _tm)) {
+      _tm?.removeListener(_tickerChanged);
+      _tm = tm..addListener(_tickerChanged);
+      if (!tm.value.enabled) _tickerChanged(); // already out of sight (a hidden tab, a tile behind a page)
+    }
+  }
+
+  void _tickerChanged() {
+    if (!mounted) return;
+    if (!_tm!.value.enabled) {
+      _hideTimer ??= Timer(const Duration(seconds: 5), () {
+        _hideTimer = null;
+        if (!mounted || _tm!.value.enabled || _mode == _Mode.stopped || _mode == _Mode.none) return;
+        _hiddenStop = true;
+        _teardown();
+        _set(_Mode.probing); // no renderer now: show the spinner, not a stale video view
+      });
+    } else {
+      _hideTimer?.cancel();
+      _hideTimer = null;
+      if (_hiddenStop && _mode != _Mode.stopped) {
+        _hiddenStop = false;
+        restart(keepBackoff: true);
+      }
+    }
+  }
+
   /// Releases the camera (e.g. while a fullscreen view has its own session).
   Future<void> stop() async {
+    _hiddenStop = false; // paused on purpose: showing it again mustn't restart it
     await _teardown();
     _set(_Mode.stopped);
   }
@@ -585,6 +630,8 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     if (_litByUs) widget.client.setLed(false).catchError((_) {});
+    _hideTimer?.cancel();
+    _tm?.removeListener(_tickerChanged);
     _teardown();
     _shown?.evict(); // the last frame needn't stay in the image cache
     super.dispose();
@@ -672,6 +719,7 @@ class PrinterCameraState extends State<PrinterCamera> with WidgetsBindingObserve
         _frame == null
             ? const Center(child: CircularProgressIndicator())
             : _frameView(),
+      _Mode.webrtc when _renderer == null => const Center(child: CircularProgressIndicator()),
       _Mode.webrtc => RTCVideoView(
         _renderer!,
         objectFit: widget.fit == BoxFit.contain
