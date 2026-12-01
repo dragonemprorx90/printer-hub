@@ -1,0 +1,22 @@
+name: twin3d
+description: GPU (SceneKit on Metal) renderer for Printer Hub's live 3D printer view, shown as a Flutter texture.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ">=3.8.0 <4.0.0"
+  flutter: ">=3.24.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      ios:
+        pluginClass: Twin3DPlugin
+        sharedDarwinSource: true
+      macos:
+        pluginClass: Twin3DPlugin
+        sharedDarwinSource: true

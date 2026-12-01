@@ -46,6 +46,8 @@ dependencies:
   url_launcher: ^6.3.3
   hub_link:
     path: packages/hub_link
+  twin3d:
+    path: packages/twin3d
   mobile_scanner: ^7.5.0
   webview_flutter: ^4.13.0
   pdfx: ^2.11.0

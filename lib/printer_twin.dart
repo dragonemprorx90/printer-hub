@@ -14,6 +14,9 @@ import 'gcode.dart';
 import 'mesh.dart';
 import 'moonraker.dart';
 import 'orca_link.dart' show orcaModel;
+
+import 'package:twin3d/twin3d.dart';
+
 import 'twin_raster.dart';
 import 'ui.dart';
 
@@ -671,6 +674,11 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
   // they keep up; at rest the view is redrawn at full sharpness.
   bool _interacting = false;
   ui.Image? _img;
+
+  // The GPU renderer (SceneKit on Metal, iPhone and Mac): every frame drawn at
+  // once, so dragging and the door follow your hand. Null: the CPU renderer.
+  Twin3D? _gpu;
+  Object? _gpuLinesKey; // what the lines sent to the GPU show (part, next moves, colours)
   Float32List? _depth;
   Camera? _imgCam; // the camera [_img] was drawn with: lines on top use it too
   String? _wantKey;
@@ -762,7 +770,25 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
     _modelId = id;
     final m = (id == null ? null : await TwinModel.load(id)) ?? TwinModel.plain(c.status.axisMax);
     if (!mounted || id != _modelId) return;
-    if (!Platform.environment.containsKey('FLUTTER_TEST')) {
+    final gpu = Platform.environment.containsKey('FLUTTER_TEST') ? null : await Twin3D.create();
+    if (gpu != null) {
+      if (!mounted || id != _modelId) {
+        gpu.dispose();
+        return;
+      }
+      await gpu.setModel([
+        (m.frame, m.frameNormals, m.frameTint),
+        (m.bed, m.bedNormals, m.bedTint),
+        (m.gantry, m.gantryNormals, m.gantryTint),
+        (m.head, m.headNormals, m.headTint),
+        (m.door, m.doorNormals, m.doorTint),
+      ], hinge: m.doorHinge);
+      final old = _gpu;
+      _wantKey = null;
+      _gpuLinesKey = null;
+      _gpu = gpu;
+      old?.dispose();
+    } else if (!Platform.environment.containsKey('FLUTTER_TEST')) {
       // One strip of each frame per worker; each keeps its strip of the still parts
       // drawn, so the door swing only redraws the door.
       final n = (Platform.numberOfProcessors - 2).clamp(2, 4);
@@ -845,6 +871,7 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
 
   @override
   void dispose() {
+    _gpu?.dispose();
     _sub?.cancel();
     for (final w in _raster) {
       w.dispose();
@@ -852,6 +879,75 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
     _door.dispose();
     _img?.dispose();
     super.dispose();
+  }
+
+  /// GPU: sends the frame this view needs (nothing if it hasn't changed). Drawn
+  /// at 2x the screen's pixels and scaled down, for smooth edges.
+  void _gpuFrame(Twin3D gpu, TwinPose pose, Size size, List<Color> colors) {
+    if (size.isEmpty || !size.isFinite) return;
+    final scale = MediaQuery.devicePixelRatioOf(context) * 2;
+    final pw = (size.width * scale).round(), ph = (size.height * scale).round();
+    final m = _m!;
+    final v = Projection(_cam, Size(pw.toDouble(), ph.toDouble()), halfFov: twinHalfFov);
+    final offsets = [0.0, 0.0, 0.0, 0.0, 0.0, pose.bedZ, 0.0, pose.hy, 0.0, pose.hx, pose.hy, m.tipZ, 0.0, 0.0, 0.0];
+    final argb = [for (final c in colors) c.toARGB32(), colors.first.toARGB32()];
+    final key = [
+      pw,
+      ph,
+      v.ex,
+      v.ey,
+      v.ez,
+      _cam.tx,
+      _cam.ty,
+      _cam.tz,
+      ...offsets,
+      ...argb,
+      _doorAngle,
+      _cutaway,
+    ].join(',');
+    if (key == _wantKey) return;
+    _wantKey = key;
+    gpu.frame(
+      w: math.min(pw, 8192),
+      h: math.min(ph, 8192),
+      eye: [v.ex, v.ey, v.ez],
+      target: [_cam.tx, _cam.ty, _cam.tz],
+      fovDegrees: twinHalfFov * 2 * 180 / math.pi,
+      offsets: offsets,
+      colors: argb,
+      door: _doorAngle,
+      cutaway: _cutaway,
+    );
+  }
+
+  /// GPU: the printed part (shaded by height, the current layer brighter) and the
+  /// next moves (faint), as depth-tested lines on the bed; sent when they change.
+  void _gpuLines(Twin3D gpu, Float32List printed, Float32List? upcoming, double layerZ, Color ink) {
+    final key = (printed, upcoming, layerZ, ink);
+    if (key == _gpuLinesKey) return;
+    _gpuLinesKey = key;
+    final now = Color.lerp(ink, Colors.white, 0.45)!;
+    final top = layerZ > 0 ? layerZ : 1.0;
+    final up = upcoming ?? Float32List(0);
+    final n = printed.length ~/ 5 + up.length ~/ 5;
+    final xyz = Float32List(n * 6), rgba = Uint8List(n * 4);
+    var k = 0;
+    void seg(Float32List l, int i, Color c) {
+      xyz.setAll(k * 6, [l[i], l[i + 1], l[i + 2], l[i + 3], l[i + 4], l[i + 2]]);
+      rgba.setAll(k * 4, [(c.r * 255).round(), (c.g * 255).round(), (c.b * 255).round(), (c.a * 255).round()]);
+      k++;
+    }
+
+    for (var i = 0; i + 4 < printed.length; i += 5) {
+      final c = (printed[i + 2] - layerZ).abs() < 1e-3
+          ? now
+          : Color.lerp(ink, const Color(0xFF7A4A1E), (5 - ((printed[i + 2] / top) * 5).clamp(0, 5).round()) / 8)!;
+      seg(printed, i, c);
+    }
+    for (var i = 0; i + 4 < up.length; i += 5) {
+      seg(up, i, now.withValues(alpha: 0.35));
+    }
+    gpu.setLines(xyz, rgba);
   }
 
   /// Asks the worker for the frame this view needs (if it differs from the last
@@ -1013,7 +1109,16 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
                 child: RepaintBoundary(
                   child: LayoutBuilder(
                     builder: (context, box) {
-                      _requestFrame(pose, box.biggest, [const Color(0xFF9AA3AE), bed, const Color(0xFFC9CED6), head]);
+                      final colors = [const Color(0xFF9AA3AE), bed, const Color(0xFFC9CED6), head];
+                      final gpu = _gpu;
+                      if (gpu != null) {
+                        _gpuFrame(gpu, pose, box.biggest, colors);
+                        _gpuLines(gpu, printed, done ? null : _upcomingFor(g, s.fileProgress, m.size), layerZ, ink);
+                        return SizedBox.expand(
+                          child: Texture(textureId: gpu.textureId, filterQuality: FilterQuality.medium),
+                        );
+                      }
+                      _requestFrame(pose, box.biggest, colors);
                       return CustomPaint(
                         size: Size.infinite,
                         painter: TwinPainter(
