@@ -291,6 +291,23 @@ class TwinPose {
   }
 }
 
+/// The whole toolpath for the GPU, once per file: every extrusion segment in
+/// print order (every [step]-th when there are more than [cap]), laid out as
+/// [printedSoFar]'s.
+({Float32List segs, int step}) gpuPath(GcodeModel g, List<double> size, {int cap = 250000}) =>
+    (segs: printedSoFar(g, double.infinity, size, cap: cap), step: math.max(1, (g.segments / cap).ceil()));
+
+/// How many of [gpuPath]'s [len] segments are printed at height [z] and
+/// [progress] (0..1 through the file's moves; null: everything up to [z]).
+int gpuPathCount(GcodeModel g, int step, int len, double z, double? progress) {
+  var below = 0;
+  for (var i = 0; i < g.layers.length && g.z[i] <= z + 1e-3; i++) {
+    below += g.layers[i].length ~/ 4;
+  }
+  final up = progress == null ? below : math.min(below, (g.segments * progress.clamp(0.0, 1.0)).round());
+  return math.min(len, (up / step).ceil());
+}
+
 /// The printed part so far: extrusion segments of every layer at or below [z],
 /// thinned to at most [cap] (every n-th one) so drawing stays fast.
 /// x1, y1, layer z, x2, y2 per segment, in model coordinates (bed centred).
@@ -651,7 +668,7 @@ Color partColor(PrinterStatus s) {
 /// Null for printers, or before the plotter has a saved height.
 bool? penDown(PrinterStatus s) {
   final zd = (s.plotVars['plot_zdown'] as num?)?.toDouble();
-  final pos = s.toolPosition;
+  final pos = s.headPosition;
   if (!s.plotter || zd == null || pos.length < 3) return null;
   return pos[2] <= zd + 0.05;
 }
@@ -749,6 +766,10 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
   // once, so dragging and the door follow your hand. Null: the CPU renderer.
   Twin3D? _gpu;
   Object? _gpuLinesKey; // what the lines sent to the GPU show (part, next moves, colours)
+  Object? _gpuPathKey; // the toolpath the GPU holds (file, colour)
+  Float32List _gpuPathSegs = Float32List(0);
+  int _gpuPathStep = 1;
+  int? _gpuPathShown; // how many of its segments it shows
   Float32List? _depth;
   Camera? _imgCam; // the camera [_img] was drawn with: lines on top use it too
   String? _wantKey;
@@ -853,6 +874,7 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
       await _gpuModel(gpu, m);
       final old = _gpu;
       _gpuLinesKey = null;
+      _gpuPathKey = null;
       _gpu = gpu;
       old?.dispose();
     } else {
@@ -965,7 +987,7 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
     }
     // Rebuild only when something the view shows changed (not for every fan or
     // sensor update the printer streams).
-    final pos = s.toolPosition;
+    final pos = s.headPosition;
     final sig = [
       s.online,
       s.state,
@@ -1056,6 +1078,43 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
 
   /// GPU: the printed part (shaded by height, the current layer brighter) and the
   /// next moves (faint), as depth-tested lines on the bed; sent when they change.
+  /// Sends the whole toolpath to the GPU when the file (or the part's colour) changes:
+  /// lower layers a little darker, as the line view shades them.
+  void _gpuPath(Twin3D gpu, GcodeModel? g, List<double> size, Color ink) {
+    final key = (g, ink);
+    if (key == _gpuPathKey) return;
+    _gpuPathKey = key;
+    _gpuPathShown = 0;
+    if (g == null) {
+      _gpuPathSegs = Float32List(0);
+      gpu.setPathCount(0);
+      return;
+    }
+    final (:segs, :step) = gpuPath(g, size);
+    _gpuPathSegs = segs;
+    _gpuPathStep = step;
+    final n = segs.length ~/ 5;
+    final top = g.z.isEmpty ? 1.0 : math.max(g.z.last, 0.2);
+    final rgba = Uint8List(n * 4);
+    for (var i = 0; i < n; i++) {
+      final c = Color.lerp(ink, const Color(0xFF7A4A1E), (1 - (segs[i * 5 + 2] / top).clamp(0.0, 1.0)) * 0.35)!;
+      rgba.setAll(i * 4, [(c.r * 255).round(), (c.g * 255).round(), (c.b * 255).round(), 255]);
+    }
+    final layerH = g.z.length > 1 ? (g.z[1] - g.z[0]).clamp(0.08, 0.6).toDouble() : 0.2;
+    gpu.setPath(segs, rgba, height: layerH);
+  }
+
+  /// The printed segments of the layer printing now (among the first [n] of the path), to
+  /// draw brighter over the strands.
+  Float32List _layerAt(int n, double layerZ) {
+    if (layerZ < 0 || n <= 0) return Float32List(0);
+    var i = n;
+    while (i > 0 && (_gpuPathSegs[(i - 1) * 5 + 2] - layerZ).abs() < 1e-3) {
+      i--;
+    }
+    return Float32List.sublistView(_gpuPathSegs, i * 5, n * 5);
+  }
+
   void _gpuLines(Twin3D gpu, Float32List printed, Float32List? upcoming, double layerZ, Color ink) {
     final key = (printed, upcoming, layerZ, ink);
     if (key == _gpuLinesKey) return;
@@ -1144,7 +1203,7 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
     final m = _m;
     if (m == null) return const Center(child: CircularProgressIndicator());
     final s = c.status;
-    final pos = s.toolPosition;
+    final pos = s.headPosition;
     final z = pos.length > 2 ? pos[2] : 0.0;
     final busy = s.state == 'printing' || s.state == 'paused';
     // A finished job keeps its whole part on the bed until the next one starts.
@@ -1152,7 +1211,8 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
     final g = busy || done ? _g : null;
     // A finished (or cancelled) job can be cleared: the "Removed from bed" button.
     final finished = s.online && (s.state == 'complete' || s.state == 'cancelled');
-    final printed = done ? _printedFor(g, double.infinity, null, m.size) : _printedFor(g, z, s.fileProgress, m.size);
+    // Only the CPU and painter views draw from this; the GPU holds the whole path.
+    late final printed = done ? _printedFor(g, double.infinity, null, m.size) : _printedFor(g, z, s.fileProgress, m.size);
     final layerZ = g == null || done ? -1.0 : g.z.lastWhere((v) => v <= z + 1e-3, orElse: () => -1);
     final pose = TwinPose.of(m, pos);
     if (_follow) {
@@ -1247,7 +1307,17 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
                       final gpu = _gpu;
                       if (gpu != null) {
                         _gpuFrame(gpu, pose, box.biggest, colors);
-                        _gpuLines(gpu, printed, done ? null : _upcomingFor(g, s.fileProgress, m.size), layerZ, ink);
+                        _gpuPath(gpu, g, m.size, ink);
+                        final n = g == null
+                            ? 0
+                            : done
+                                ? _gpuPathSegs.length ~/ 5
+                                : gpuPathCount(g, _gpuPathStep, _gpuPathSegs.length ~/ 5, z, s.fileProgress);
+                        if (n != _gpuPathShown) {
+                          _gpuPathShown = n;
+                          gpu.setPathCount(n);
+                        }
+                        _gpuLines(gpu, _layerAt(n, layerZ), done ? null : _upcomingFor(g, s.fileProgress, m.size), layerZ, ink);
                         return SizedBox.expand(
                           child: Texture(textureId: gpu.textureId, filterQuality: FilterQuality.medium),
                         );

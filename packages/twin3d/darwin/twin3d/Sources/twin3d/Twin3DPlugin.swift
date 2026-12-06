@@ -63,6 +63,12 @@ public class Twin3DPlugin: NSObject, FlutterPlugin {
     case "setLines":
       views[viewId(a)]?.setLines(a)
       result(nil)
+    case "setPath":
+      views[viewId(a)]?.setPath(a)
+      result(nil)
+    case "setPathCount":
+      views[viewId(a)]?.setPathCount(a)
+      result(nil)
     case "frame":
       views[viewId(a)]?.frame(a)
       result(nil)
@@ -112,6 +118,11 @@ final class Twin3DView: NSObject, FlutterTexture {
   private var shells: [SCNMaterial] = []
   private var insides: [SCNNode] = []
   private let lines = SCNNode()
+  // The whole toolpath as flat filament strands, uploaded once per file; setPathCount
+  // shows the first N (how far the print is) without rebuilding anything.
+  private let path = SCNNode()
+  private var pathElement: SCNGeometryElement?
+  private var pathSegs = 0
 
   private var pixelBuffer: CVPixelBuffer?
   private var textureCache: CVMetalTextureCache?
@@ -164,6 +175,7 @@ final class Twin3DView: NSObject, FlutterTexture {
     ambient.light!.intensity = 330
     scene.rootNode.addChildNode(ambient)
     scene.rootNode.addChildNode(lines)
+    scene.rootNode.addChildNode(path)
   }
 
   // MARK: model
@@ -307,6 +319,69 @@ final class Twin3DView: NSObject, FlutterTexture {
 
   /// The printed part and the next moves: line segments (x, y, z pairs, on the bed)
   /// with an RGBA colour each, depth-tested like everything else.
+  /// a["v"]: x1, y1, z, x2, y2 per segment (bed centred, z = the layer's top); a["c"]: RGBA per
+  /// segment; a["w"], a["h"]: strand width and layer height (mm). Each segment is a flat strip on
+  /// top plus an upright one along its middle, so the part reads as solid from any side.
+  func setPath(_ a: [String: Any]) {
+    path.childNodes.forEach { $0.removeFromParentNode() }
+    pathElement = nil
+    pathSegs = 0
+    let v = floats(a["v"])
+    guard let c = bytes(a["c"]), v.count >= 5 else { return }
+    let w = Float((a["w"] as? NSNumber)?.doubleValue ?? 0.45) / 2
+    let h = Float((a["h"] as? NSNumber)?.doubleValue ?? 0.2)
+    let segs = min(v.count / 5, c.count / 4)
+    var pos = [Float](), nor = [Float](), col = [Float](), idx = [UInt32]()
+    pos.reserveCapacity(segs * 24); nor.reserveCapacity(segs * 24); col.reserveCapacity(segs * 32); idx.reserveCapacity(segs * 12)
+    c.withUnsafeBytes { p in
+      for s in 0..<segs {
+        let x1 = v[s * 5], y1 = v[s * 5 + 1], z = v[s * 5 + 2], x2 = v[s * 5 + 3], y2 = v[s * 5 + 4]
+        var dx = x2 - x1, dy = y2 - y1
+        let len = max((dx * dx + dy * dy).squareRoot(), 1e-6)
+        dx /= len; dy /= len
+        let nx = -dy * w, ny = dx * w  // across the strand
+        let base = UInt32(pos.count / 3)
+        // top strip
+        pos += [x1 + nx, y1 + ny, z, x1 - nx, y1 - ny, z, x2 - nx, y2 - ny, z, x2 + nx, y2 + ny, z]
+        nor += [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]
+        // upright strip
+        pos += [x1, y1, z, x1, y1, z - h, x2, y2, z - h, x2, y2, z]
+        let sx = -dy, sy = dx
+        nor += [sx, sy, 0.3, sx, sy, 0.3, sx, sy, 0.3, sx, sy, 0.3]
+        let rgba = (0..<4).map { Float(p.load(fromByteOffset: s * 4 + $0, as: UInt8.self)) / 255 }
+        for _ in 0..<8 { col += rgba }
+        idx += [base, base + 1, base + 2, base, base + 2, base + 3,
+                base + 4, base + 5, base + 6, base + 4, base + 6, base + 7]
+      }
+    }
+    let element = SCNGeometryElement(
+      data: idx.withUnsafeBufferPointer { Data(buffer: $0) }, primitiveType: .triangles,
+      primitiveCount: segs * 4, bytesPerIndex: 4)
+    let geo = SCNGeometry(sources: [source(pos, .vertex, 3), source(nor, .normal, 3), source(col, .color, 4)],
+                          elements: [element])
+    let m = SCNMaterial()
+    m.lightingModel = .lambert
+    m.isDoubleSided = true
+    m.diffuse.contents = colour(0xFFFFFF)
+    geo.materials = [m]
+    path.addChildNode(SCNNode(geometry: geo))
+    pathElement = element
+    pathSegs = segs
+    showPath(0)
+  }
+
+  func setPathCount(_ a: [String: Any]) {
+    showPath((a["n"] as? NSNumber)?.intValue ?? 0)
+  }
+
+  private func showPath(_ n: Int) {
+    let shown = max(0, min(n, pathSegs))
+    path.isHidden = shown == 0
+    if #available(iOS 14.0, macOS 11.0, *) {
+      pathElement?.primitiveRange = NSRange(location: 0, length: shown * 4)
+    }
+  }
+
   func setLines(_ a: [String: Any]) {
     lines.childNodes.forEach { $0.removeFromParentNode() }
     let v = floats(a["v"])
@@ -365,7 +440,10 @@ final class Twin3DView: NSObject, FlutterTexture {
         for m in ownMaterials[i] { m.diffuse.contents = colour(cols[i]) }
       }
     }
-    if offsets.count >= 6 { lines.position = SCNVector3(0, 0, offsets[5]) }  // the part sits on the bed
+    if offsets.count >= 6 {  // the part sits on the bed
+      lines.position = SCNVector3(0, 0, offsets[5])
+      path.position = lines.position
+    }
     for m in shells {
       m.transparency = cutaway ? 0.06 : 1
       m.writesToDepthBuffer = !cutaway

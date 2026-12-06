@@ -35,6 +35,14 @@ class Twin3D {
 
   /// Line segments drawn with depth testing on the bed: x, y, z pairs (6 floats
   /// per segment, z above the bed) and an RGBA colour per segment.
+  /// The whole toolpath, once per file: x1, y1, z, x2, y2 per segment and RGBA per segment,
+  /// drawn as filament strands [width] wide and [height] tall. Hidden until [setPathCount].
+  Future<void> setPath(Float32List segs, Uint8List rgba, {double width = 0.45, double height = 0.2}) =>
+      _ch.invokeMethod('setPath', {'id': textureId, 'v': segs, 'c': rgba, 'w': width, 'h': height});
+
+  /// Shows the first [n] segments of the path (how far the print has got). Cheap: nothing is rebuilt.
+  Future<void> setPathCount(int n) => _ch.invokeMethod('setPathCount', {'id': textureId, 'n': n});
+
   Future<void> setLines(Float32List xyz, Uint8List rgba) =>
       _ch.invokeMethod('setLines', {'id': textureId, 'v': xyz, 'c': rgba});
 

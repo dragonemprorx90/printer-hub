@@ -297,4 +297,26 @@ void main() {
     expect([for (final r in parseFlagRuns(parts['static'] as List, 'p')) r.$3]..sort(), [0, 1, 2, 3]);
     expect(parseFlagRuns(parts['head'] as List, 'h'), hasLength(1));
   });
+
+  test('GPU toolpath: uploaded once, the printed count matches the part so far', () {
+    // 3 layers x 4 segments, a square per layer.
+    final b = StringBuffer('G90\nM83\n');
+    for (final z in [0.2, 0.4, 0.6]) {
+      b.write('G1 Z$z\nG1 X10 Y10\nG1 X20 Y10 E1\nG1 X20 Y20 E1\nG1 X10 Y20 E1\nG1 X10 Y10 E1\n');
+    }
+    final g = parseGcode(b.toString());
+    const size = [100.0, 100.0, 100.0];
+    final (:segs, :step) = gpuPath(g, size);
+    expect([segs.length ~/ 5, step], [12, 1]);
+    // Every height and progress: the GPU shows exactly the segments the line view draws.
+    for (final z in [0.0, 0.2, 0.3, 0.4, 0.6, 5.0]) {
+      for (final p in [null, 0.0, 0.1, 0.25, 0.5, 0.74, 1.0]) {
+        expect(gpuPathCount(g, step, 12, z, p), printedSoFar(g, z, size, progress: p).length ~/ 5, reason: 'z $z p $p');
+      }
+    }
+    // A huge file is thinned the same way for both: count never runs past the path.
+    final thin = gpuPath(g, size, cap: 5);
+    expect(thin.step, 3);
+    expect(gpuPathCount(g, thin.step, thin.segs.length ~/ 5, 5, 1), thin.segs.length ~/ 5);
+  });
 }

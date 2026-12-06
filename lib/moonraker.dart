@@ -378,6 +378,14 @@ class PrinterStatus {
   List<double> get toolPosition =>
       ((_f('toolhead', 'position') as List?) ?? const []).map((e) => (e as num).toDouble()).toList();
 
+  /// Where the head really is now (motion_report, at home), else where Klipper's
+  /// queued moves take it (toolhead.position runs ahead of the real head).
+  List<double> get headPosition {
+    final live = _f('motion_report', 'live_position') as List?;
+    if (live != null && live.length >= 3) return live.map((e) => (e as num).toDouble()).toList();
+    return toolPosition;
+  }
+
   /// The pad's saved plot settings (plot_zdown, plot_ox, plot_oy, plot_lift).
   Map<String, dynamic> get plotVars =>
       Map<String, dynamic>.from((_f('save_variables', 'variables') as Map?) ?? const {});
@@ -1149,7 +1157,7 @@ class MoonrakerClient {
       };
       // Live speed and flow change several times a second: at home only.
       if (objs.contains('motion_report') && !viaRelay) {
-        sub['motion_report'] = ['live_velocity', 'live_extruder_velocity'];
+        sub['motion_report'] = ['live_velocity', 'live_extruder_velocity', 'live_position'];
       }
       final res = await _call('printer.objects.subscribe', {'objects': sub});
       status.raw.clear();
