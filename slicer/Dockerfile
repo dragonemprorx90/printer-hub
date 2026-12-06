@@ -4,7 +4,7 @@
 # Debian 13: Orca 2.5's AppImage links FFmpeg 7 (libav*.so.61), which Ubuntu 24.04 lacks.
 FROM debian:trixie-slim
 ARG TARGETARCH=amd64
-ARG ORCA_VERSION=2.5.0
+ARG ORCA_VERSION=2.5.3
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
