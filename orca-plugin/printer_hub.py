@@ -5,13 +5,15 @@
 # name = "Printer Hub"
 # description = "Your printers in a Printer Hub window inside Orca: camera, progress, temperatures, controls, history, spools, queue, rules and print alerts. Talks to the printers directly; the Printer Hub app doesn't need to be running."
 # author = "Printer Hub"
-# version = "4.0.0-dev"
+# version = "4.1.0-dev"
 # type = "script"
 # ///
 """Printer Hub for OrcaSlicer 2.5+ (dev build).
 
-Standalone: talks to each printer's Moonraker on the home network
-(host:7125), so the Printer Hub app doesn't have to run. The printer list
+A "Printer Hub" tab in Orca's main window (next to Prepare, Preview and
+Device). It reaches each printer through the Printer Hub app when the app runs
+on this computer (its local address per printer, so at home or over the
+relay), else straight to the printer's Moonraker on the home network. The printer list
 lives in printers.json next to this file; Settings can edit it or import it
 from the Printer Hub app once when the app happens to be open.
 
@@ -606,8 +608,29 @@ class Sent(Exception):
     """A command was sent but is still running (Moonraker answers when done)."""
 
 
+_via = {"at": 0.0, "map": {}}  # printer host:port -> the app's local proxy, refreshed every 30 s
+
+
+def app_proxies(now=None):
+    """The Printer Hub app's local address for each printer (127.0.0.1:7130...),
+    when the app runs on this computer; {} when it doesn't."""
+    now = time.time() if now is None else now
+    if now - _via["at"] > 30:
+        _via["at"] = now
+        try:
+            with urllib.request.urlopen(APP + "/hub/printers", timeout=1) as r:
+                ps = json.loads(r.read().decode("utf-8"))
+            _via["map"] = {"%s:%s" % (x["host"], x.get("port") or 7125): x["proxy"] for x in ps if x.get("proxy")}
+        except Exception:
+            _via["map"] = {}
+    return _via["map"]
+
+
 def base(p):
-    return "http://%s:%s" % (p["host"], p.get("port") or 7125)
+    """Through the Printer Hub app when it runs (so the printer is reached at
+    home or over its relay, like the app does), else straight to the printer."""
+    direct = "%s:%s" % (p["host"], p.get("port") or 7125)
+    return "http://%s" % app_proxies().get(direct, direct)
 
 
 def call(p, method, path, query=None, body=None, timeout=3):
@@ -1045,14 +1068,13 @@ def orca_context():
     return out
 
 
-class PrinterHubPanel(orca.script.ScriptPluginCapabilityBase if orca else object):
+class HubCore:
+    """Everything the page talks to: printers, alerts, actions. Shown in a
+    window (PrinterHubPanel) or in its own tab in Orca (PrinterHubTab)."""
     panel = None
     seen = None          # slug -> (state, chamber reached), for alerts
     milestones = {}      # slug -> (file, set of "first"/"almost") already announced
     links = {}           # slug -> Link
-
-    def get_name(self):
-        return "Printer Hub"
 
     def _open(self):
         if self.panel is not None and self.panel.is_open():
@@ -1203,6 +1225,63 @@ class PrinterHubPanel(orca.script.ScriptPluginCapabilityBase if orca else object
         return True  # close the notification
 
 
+class PrinterHubPanel(HubCore, orca.script.ScriptPluginCapabilityBase if orca else object):
+    """Printer Hub in a window, from the Plugins dialog."""
+
+    def get_name(self):
+        return "Printer Hub window"  # the tab is "Printer Hub"
+
+
+class _TabPoster:
+    """What HubCore calls `panel` when the page is the tab."""
+
+    def __init__(self, tab):
+        self.tab = tab
+
+    def post(self, data):
+        self.tab.post_message(data)
+
+    def is_open(self):
+        return True
+
+    def show(self):
+        pass
+
+
+ICON = r"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#00a48e" stroke-width="1.8"
+ stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M4 8h16M8 3v5M12 12v4M9 16h6"/></svg>"""
+
+
+class PrinterHubTab(HubCore, orca.pages.PagesPluginCapabilityBase if orca else object):
+    """Printer Hub as its own tab in Orca's main window, next to Prepare, Preview and Device."""
+
+    def get_name(self):
+        return "Printer Hub"
+
+    def get_ui(self):
+        self.panel = _TabPoster(self)
+        return '<!doctype html><html><head><meta charset="utf-8"><title>Printer Hub</title></head><body>%s</body></html>' % PAGE
+
+    def get_icon(self):
+        path = os.path.join(HERE, "printer_hub_icon.svg")
+        try:
+            if not os.path.exists(path):
+                with open(path, "w") as f:
+                    f.write(ICON)
+            return path
+        except Exception:
+            return ""
+
+    def _open(self):
+        try:
+            orca.host.ui.go_to_tab("Printer Hub")
+        except Exception:
+            pass
+
+    def on_close(self):
+        pass
+
+
 # --- Web server for Orca's Device tab ------------------------------------------
 
 # Orca's Device tab is a plain web view: talk to the server instead of the plugin bridge.
@@ -1287,6 +1366,7 @@ if orca is not None:
     class PrinterHubPlugin(orca.base):
         def register_capabilities(self):
             orca.register_capability(PrinterHubPanel)
+            orca.register_capability(PrinterHubTab)
 elif __name__ == "__main__":
     import argparse
     a = argparse.ArgumentParser(description="Printer Hub page for Orca's Device tab")
