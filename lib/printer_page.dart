@@ -33,7 +33,8 @@ import 'insights.dart';
 class PrinterPage extends StatefulWidget {
   final Printer printer;
   final int? tab; // open on this tab (0 Overview … 4 History), e.g. from a link
-  const PrinterPage({super.key, required this.printer, this.tab});
+  final String? openFile; // open this file's sheet on the Files tab, e.g. from a link
+  const PrinterPage({super.key, required this.printer, this.tab, this.openFile});
   @override
   State<PrinterPage> createState() => _PrinterPageState();
 }
@@ -50,10 +51,12 @@ class _PrinterPageState extends State<PrinterPage> {
   static bool awakeOff = false;
   // Opens on the tab you last used for this printer (Settings → "Open printers on").
   late int _tab = widget.tab ??
+      (widget.openFile != null ? 2 : null) ??
       (settings.text('openTab', 'last') == 'last'
       ? settings.number('lastTab.${widget.printer.key}', 0).round().clamp(0, 4)
       : (int.tryParse(settings.text('openTab')) ?? 0).clamp(0, 4));
   late final MoonrakerClient _client = clientFor(widget.printer);
+  late final _openFile = ValueNotifier<String?>(widget.openFile); // for the Files tab
 
   // A pen plotter gets its own page (no temps, filament or slicing). Known
   // once connected; remembered so it opens straight there next time.
@@ -90,6 +93,7 @@ class _PrinterPageState extends State<PrinterPage> {
   @override
   void dispose() {
     _kind?.cancel();
+    _openFile.dispose();
     Awake.release('printer.${widget.printer.key}');
     if (open == widget.printer.key) open = null;
     printerPages[widget.printer.key]?.remove(_shown);
@@ -163,9 +167,13 @@ class _PrinterPageState extends State<PrinterPage> {
     if (_plotter) return PlotterPage(printer: widget.printer, client: _client);
     final tabs = [
       OverviewTab(
-          printer: widget.printer, client: _client, onBrowseFiles: () => _go(2), onHistory: () => _go(4), onControl: () => _go(1)),
+          printer: widget.printer, client: _client, onBrowseFiles: () => _go(2), onHistory: () => _go(4), onControl: () => _go(1),
+          onOpenFile: (path) {
+            _openFile.value = path;
+            _go(2);
+          }),
       ControlTab(client: _client, printer: widget.printer),
-      FilesTab(client: _client, printer: widget.printer),
+      FilesTab(client: _client, printer: widget.printer, open: _openFile),
       ToolsTab(client: _client, printer: widget.printer),
       HistoryTab(client: _client),
     ];
@@ -404,10 +412,12 @@ class OverviewTab extends StatefulWidget {
   final MoonrakerClient client;
   final VoidCallback onBrowseFiles;
   final VoidCallback? onHistory, onControl;
+  final void Function(String path)? onOpenFile; // a file's sheet on the Files tab
   const OverviewTab({
     super.key,
     this.onHistory,
     this.onControl,
+    this.onOpenFile,
     required this.printer,
     required this.client,
     required this.onBrowseFiles,
@@ -553,6 +563,10 @@ class _OverviewTabState extends State<OverviewTab> {
                   child: Hint('📌 $pin'),
                 ),
               );
+        // What your AI sliced for you on the home bridge, waiting to be checked.
+        final prepared = widget.onOpenFile == null
+            ? const SizedBox.shrink()
+            : PreparedForYou(client: c, onOpen: widget.onOpenFile!);
         return LayoutBuilder(builder: (context, box) {
           if (box.maxWidth >= 860) {
             // Capped on very wide windows, so the camera doesn't push the job panel off screen.
@@ -566,7 +580,7 @@ class _OverviewTabState extends State<OverviewTab> {
                 children: [
                   Expanded(
                     flex: 3,
-                    child: Column(children: staggered([pinned, view, gap, job])),
+                    child: Column(children: staggered([pinned, prepared, view, gap, job])),
                   ),
                   gap,
                   Expanded(
@@ -581,6 +595,7 @@ class _OverviewTabState extends State<OverviewTab> {
           }
           return ListView(padding: const EdgeInsets.all(16), children: staggered([
             pinned,
+            prepared,
             view,
             gap,
             job,
@@ -1952,3 +1967,80 @@ class _QueueHintState extends State<_QueueHint> {
         },
       );
 }
+
+
+/// Files your AI sliced for you on the home bridge ([kPreparedFolder]),
+/// newest first, from the last week: tap one to check its preview and print
+/// it yourself. Nothing shows when there are none.
+class PreparedForYou extends StatefulWidget {
+  final MoonrakerClient client;
+  final void Function(String path) onOpen;
+  const PreparedForYou({super.key, required this.client, required this.onOpen});
+  @override
+  State<PreparedForYou> createState() => _PreparedForYouState();
+}
+
+class _PreparedForYouState extends State<PreparedForYou> {
+  List<GcodeFile> _files = const [];
+  StreamSubscription<void>? _changes;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    _changes = widget.client.fileChanges.listen((_) => _load());
+  }
+
+  @override
+  void dispose() {
+    _changes?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final (_, files) = await widget.client.directory(kPreparedFolder);
+      if (mounted) setState(() => _files = preparedRecent(files, DateTime.now()));
+    } catch (_) {
+      if (mounted && _files.isNotEmpty) setState(() => _files = const []); // no such folder yet
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_files.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Panel(
+        title: 'Prepared for you',
+        icon: Icons.auto_awesome_outlined,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text('Sliced by your AI. Check the preview, then print it yourself.',
+              style: TextStyle(color: C.muted, fontSize: 13)),
+          const SizedBox(height: 4),
+          for (final f in _files)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.insert_drive_file_outlined),
+              title: Text(f.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+              subtitle: Text([
+                fmtAgo(f.modified),
+                if (f.estimate != null) fmtDuration(f.estimate),
+                if (f.grams != null) '${f.grams!.round()} g',
+              ].join(' · ')),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => widget.onOpen(f.path),
+            ),
+        ]),
+      ),
+    );
+  }
+}
+
+/// The prepared files worth showing: the last 7 days, newest first, at most 3.
+@visibleForTesting
+List<GcodeFile> preparedRecent(List<GcodeFile> files, DateTime now) =>
+    (files.where((f) => now.difference(f.modified) < const Duration(days: 7)).toList()
+          ..sort((a, b) => b.modified.compareTo(a.modified)))
+        .take(3)
+        .toList();

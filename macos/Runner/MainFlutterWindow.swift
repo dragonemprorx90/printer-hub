@@ -108,6 +108,12 @@ class MainFlutterWindow: NSWindow {
     return menu
   }
 
+  /// A printerhub:// link (e.g. "your AI prepared a print": its file's sheet).
+  func openLink(_ url: String) {
+    showApp()
+    channel?.invokeMethod("openPrinter", arguments: url)
+  }
+
   @objc private func openPrinter(_ sender: NSMenuItem) {
     showApp()
     channel?.invokeMethod("openPrinter", arguments: sender.representedObject as? String)

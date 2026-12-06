@@ -11,6 +11,13 @@ class AppDelegate: FlutterAppDelegate {
     return true
   }
 
+  // printerhub://printer/NAME[/files|/file/PATH] links, handled in Dart like the menu's.
+  override func application(_ application: NSApplication, open urls: [URL]) {
+    for url in urls where url.scheme == "printerhub" {
+      MainFlutterWindow.main?.openLink(url.absoluteString)
+    }
+  }
+
   override func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
     return MainFlutterWindow.main?.dockMenu()
   }

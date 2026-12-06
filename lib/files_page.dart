@@ -53,10 +53,18 @@ Future<bool> confirmPrint(BuildContext context, MoonrakerClient c, String path, 
       context.mounted;
 }
 
+/// Folder the home bridge slices into for your AIs ("prepare this for me"):
+/// the files wait there, unprinted, until you check and print them.
+const kPreparedFolder = 'From AI';
+
 class FilesTab extends StatefulWidget {
   final MoonrakerClient client;
   final Printer printer;
-  const FilesTab({super.key, required this.client, required this.printer});
+
+  /// A file to open (its sheet: preview, print) once the tab is ready. The tab
+  /// clears it when it opens it.
+  final ValueNotifier<String?>? open;
+  const FilesTab({super.key, required this.client, required this.printer, this.open});
   @override
   State<FilesTab> createState() => _FilesTabState();
 }
@@ -91,6 +99,7 @@ class _FilesTabState extends State<FilesTab> {
 
   @override
   void dispose() {
+    widget.open?.removeListener(_openAsked);
     _changes?.cancel();
     _reloadSoon?.cancel();
     _typing?.cancel();
@@ -113,6 +122,8 @@ class _FilesTabState extends State<FilesTab> {
       }
     } catch (_) {} // a damaged value: start at the top
     _savedView = _viewJson;
+    widget.open?.addListener(_openAsked);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _openAsked());
     if (c.lastDir[_path] case final d?) {
       _dirs = d.$1;
       _files = d.$2;
@@ -435,6 +446,16 @@ class _FilesTabState extends State<FilesTab> {
       // Shown instead of an endless spinner, with Retry.
       if (mounted) setState(() => _allError = '$e');
     }
+  }
+
+  /// Opens the file asked for through [FilesTab.open], in its own folder.
+  void _openAsked() {
+    final path = widget.open?.value;
+    if (path == null || !mounted) return;
+    widget.open!.value = null;
+    final i = path.lastIndexOf('/');
+    _openDir(i < 0 ? '' : path.substring(0, i));
+    _show(path);
   }
 
   void _openDir(String dir) {

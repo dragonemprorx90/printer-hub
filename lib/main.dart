@@ -205,14 +205,17 @@ class _PrinterListPageState extends State<PrinterListPage> {
         Navigator.of(context).push(MaterialPageRoute(builder: (_) => SettingsPage(printers: _printers, onImport: _import, onRestore: _reloadPrinters)));
       } else if (u.host == 'printer' && u.pathSegments.isNotEmpty) {
         final name = u.pathSegments.first.toLowerCase();
-        // printerhub://printer/NAME/files (or overview, control, tools, history, workshop)
+        // printerhub://printer/NAME/files (or overview, control, tools, history, workshop),
+        // or printerhub://printer/NAME/file/FOLDER/NAME.gcode: that file's sheet (preview, print).
         final sub = u.pathSegments.length > 1 ? u.pathSegments[1].toLowerCase() : '';
         const tabs = ['overview', 'control', 'files', 'tools', 'history'];
         final p = _printers
             .where((p) => p.name.toLowerCase() == name || printerSlug(p.name) == name || p.host == name)
             .firstOrNull;
         if (p != null) {
-          if (sub == 'workshop') {
+          if (sub == 'file' && u.pathSegments.length > 2) {
+            _open(p, file: u.pathSegments.skip(2).join('/'));
+          } else if (sub == 'workshop') {
             Navigator.of(context).push(MaterialPageRoute(builder: (_) => WorkshopPage(client: clientFor(p), printer: p)));
           } else {
             _open(p, tab: tabs.contains(sub) ? tabs.indexOf(sub) : null);
@@ -225,9 +228,9 @@ class _PrinterListPageState extends State<PrinterListPage> {
     if (p != null) _open(p);
   }
 
-  void _open(Printer p, {int? tab}) {
+  void _open(Printer p, {int? tab, String? file}) {
     Navigator.of(context).popUntil((r) => r.isFirst);
-    Navigator.of(context).push(MaterialPageRoute(builder: (_) => PrinterPage(printer: p, tab: tab)));
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => PrinterPage(printer: p, tab: tab, openFile: file)));
   }
 
   @override
