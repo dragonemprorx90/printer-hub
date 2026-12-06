@@ -94,6 +94,51 @@ Map<String, int> assignProxyPorts(Map<String, int> saved, List<String> keys, int
   return out;
 }
 
+/// [preset] (an Orca printer preset's JSON) pointed at Printer Hub: when its
+/// `print_host` is one of your printers' own address (key `host:port`, as
+/// [proxies] lists them), it becomes that printer's local Printer Hub address,
+/// so Orca reaches the printer through the app (at home or over the relay).
+/// Null when the preset is not one of your printers or already goes through
+/// Printer Hub.
+Map<String, dynamic>? orcaPresetViaHub(Map<String, dynamic> preset, Map<String, int> proxies) {
+  final raw = '${preset['print_host'] ?? ''}'.trim();
+  if (raw.isEmpty) return null;
+  // host[:port], without a scheme or path. Read by hand: Uri drops a port that is the scheme's default (:80).
+  final m = RegExp(r'^(?:[a-z]+://)?([^/:]+)(?::(\d+))?', caseSensitive: false).firstMatch(raw);
+  if (m == null) return null;
+  final port = int.tryParse(m[2] ?? '') ?? int.tryParse('${preset['printhost_port'] ?? ''}') ?? 7125;
+  final proxy = proxies['${m[1]}:$port'];
+  if (proxy == null) return null;
+  return {...preset, 'print_host': '127.0.0.1:$proxy', 'printhost_port': '$proxy'};
+}
+
+/// Points OrcaSlicer's saved printer presets (in [dir], its user machine
+/// folder) at Printer Hub's per-printer addresses. Returns the preset files it
+/// changed. Orca reads them when it starts.
+Future<List<String>> pointOrcaAtHub(Directory dir, Map<String, int> proxies) async {
+  final changed = <String>[];
+  if (!await dir.exists()) return changed;
+  await for (final f in dir.list()) {
+    if (f is! File || !f.path.endsWith('.json')) continue;
+    try {
+      final preset = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+      final next = orcaPresetViaHub(preset, proxies);
+      if (next == null) continue;
+      await f.writeAsString(const JsonEncoder.withIndent('    ').convert(next));
+      changed.add(f.path);
+    } catch (_) {} // not a preset we can read: leave it as it is
+  }
+  return changed;
+}
+
+/// OrcaSlicer's own printer presets on this Mac.
+Directory? orcaMachineDir() {
+  final home = Platform.environment['HOME'];
+  // Never the real Orca under `flutter test`.
+  if (!Platform.isMacOS || home == null || Platform.environment.containsKey('FLUTTER_TEST')) return null;
+  return Directory('$home/Library/Application Support/OrcaSlicer/user/default/machine');
+}
+
 /// What Orca calls this printer: preset model words and its printer agent.
 Map<String, String> orcaModel(MoonrakerClient c) {
   final s = c.status;
@@ -171,6 +216,11 @@ class OrcaLink {
     _server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
     _server!.listen(_handle, onError: (_) {});
     await _ensureProxies();
+    // Orca's printers go through Printer Hub, not straight to the printers' IPs.
+    final dir = orcaMachineDir();
+    if (dir != null) {
+      await pointOrcaAtHub(dir, {for (final e in _proxies.entries) e.key: e.value.port});
+    }
   }
 
   /// One local Moonraker per printer, so OrcaSlicer's own printer agents

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -98,5 +99,44 @@ void main() {
     final r = jsonDecode((await http.get(Uri.parse('http://127.0.0.1:17136/hub/printers'))).body) as List;
     expect({for (final p in r) p['name']: p['proxy']}, {'A': '127.0.0.1:17141', 'B': '127.0.0.1:17140'});
   });
-}
 
+  test('Orca printer presets are pointed at Printer Hub, not the printer IPs', () {
+    final proxies = {'192.168.68.53:7125': 7130, '192.168.68.66:7125': 7131};
+    Map<String, dynamic> preset(String host, [String? port]) =>
+        {'name': 'K2', 'print_host': host, 'printhost_port': ?port, 'host_type': 'moonraker'};
+
+    final k2 = orcaPresetViaHub(preset('192.168.68.53:7125', '7125'), proxies)!;
+    expect(k2['print_host'], '127.0.0.1:7130');
+    expect(k2['printhost_port'], '7130');
+    expect(k2['name'], 'K2'); // everything else kept
+    expect(k2['host_type'], 'moonraker');
+    // Written with a scheme, or the port only in printhost_port.
+    expect(orcaPresetViaHub(preset('http://192.168.68.66:7125/'), proxies)!['print_host'], '127.0.0.1:7131');
+    expect(orcaPresetViaHub(preset('192.168.68.66', '7125'), proxies)!['print_host'], '127.0.0.1:7131');
+    // Already through Printer Hub, another machine, a different port or no host: left alone.
+    expect(orcaPresetViaHub(preset('127.0.0.1:7130', '7130'), proxies), isNull);
+    expect(orcaPresetViaHub(preset('192.168.68.99:7125'), proxies), isNull);
+    expect(orcaPresetViaHub(preset('192.168.68.53:80'), proxies), isNull);
+    expect(orcaPresetViaHub({'name': 'x'}, proxies), isNull);
+  });
+
+  test('pointOrcaAtHub rewrites only the matching preset files', () async {
+    final dir = await Directory.systemTemp.createTemp('orca_machine');
+    addTearDown(() => dir.delete(recursive: true));
+    final u1 = File('${dir.path}/U1.json')
+      ..writeAsStringSync(jsonEncode({'name': 'U1', 'print_host': '192.168.68.66:7125', 'printhost_port': '7125'}));
+    final other = File('${dir.path}/Other.json')..writeAsStringSync(jsonEncode({'name': 'Other', 'print_host': '10.0.0.9'}));
+    final info = File('${dir.path}/U1.info')..writeAsStringSync('sync_info = ');
+    final changed = await pointOrcaAtHub(dir, {'192.168.68.66:7125': 7131});
+    expect(changed, [u1.path]);
+    final now = jsonDecode(u1.readAsStringSync()) as Map;
+    expect([now['print_host'], now['printhost_port'], now['name']], ['127.0.0.1:7131', '7131', 'U1']);
+    expect(jsonDecode(other.readAsStringSync())['print_host'], '10.0.0.9');
+    expect(info.readAsStringSync(), 'sync_info = ');
+    expect(await pointOrcaAtHub(dir, {'192.168.68.66:7125': 7131}), isEmpty); // nothing left to change
+  });
+
+  test('tests never touch the real Orca presets', () {
+    expect(orcaMachineDir(), isNull);
+  });
+}
