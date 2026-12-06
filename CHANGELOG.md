@@ -3,6 +3,15 @@
 Every release of Printer Hub (app, home bridge, relay and Orca plugin ship together).
 Downloads: [GitHub releases](https://github.com/dragonemprorx90/printer-hub/releases).
 
+## 1.31.2 — 2026-12-06
+
+- Live 3D view: the printed part shows as solid filament strands (it was all but invisible on Mac and iPhone), the view keeps up with the printer, and the head follows where it really is.
+- Prepared for you: when your AI slices a model on your home NAS, it waits on the printer's Overview to check and print yourself, and the push opens it straight in Printer Hub.
+- OrcaSlicer reaches your printers through Printer Hub instead of their home IPs, so it works the same at home and away.
+- Orca plugin 4.1: Printer Hub is its own tab in OrcaSlicer, next to Prepare, Preview and Device.
+- Home slicer on the NAS: OrcaSlicer 2.5.3.
+- Mac: printerhub:// links open in the app.
+
 ## 1.31.1 — 2026-12-01
 
 - U1 spools in the Live 3D view show the filament loaded in each toolhead, and repaint when you change filament.

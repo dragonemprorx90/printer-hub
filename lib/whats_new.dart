@@ -6,6 +6,14 @@ import 'update.dart';
 
 /// Release notes shown once after an update. Add the new version at the top.
 const kWhatsNew = <(String, List<String>)>[
+  ('1.31.2', [
+    'Live 3D view: the printed part shows as solid filament strands (it was all but invisible on Mac and iPhone), the view keeps up with the printer, and the head follows where it really is.',
+    'Prepared for you: when your AI slices a model on your home NAS, it waits on the printer\'s Overview to check and print yourself, and the push opens it straight in Printer Hub.',
+    'OrcaSlicer reaches your printers through Printer Hub instead of their home IPs, so it works the same at home and away.',
+    'Orca plugin 4.1: Printer Hub is its own tab in OrcaSlicer, next to Prepare, Preview and Device.',
+    'Home slicer on the NAS: OrcaSlicer 2.5.3.',
+    'Mac: printerhub:// links open in the app.',
+  ]),
   ('1.31.1', [
     'U1 spools in the Live 3D view show the filament loaded in each toolhead, and repaint when you change filament.',
     'U1 toolheads sit where they really are: all four docked at the back after a print, and the one in use on the carriage while printing.',
