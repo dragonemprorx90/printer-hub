@@ -107,6 +107,13 @@ class SlicerApi {
 
   Future<Map<String, dynamic>> job(String id) async =>
       (_decode(await h.get(_u('jobs/$id'))) as Map).cast<String, dynamic>();
+
+  /// The first plate's G-code straight from the slicer, or null when it's no
+  /// longer there (or the slicer is older than this).
+  Future<Uint8List?> gcode(String id) async {
+    final r = await h.get(_u('jobs/$id/gcode'));
+    return r.statusCode == 200 ? r.bodyBytes : null;
+  }
 }
 
 /// What to tell the user when the slicer answers [status] with [body].
@@ -382,8 +389,6 @@ String? settingsJson(Map<String, String> values, {required int tool, required in
 }
 
 final _number = RegExp(r'^-?\d+(\.\d+)?$');
-
-GcodeModel _parseGcodeBytes(Uint8List b) => parseGcode(utf8.decode(b, allowMalformed: true));
 
 (Mesh, Mesh) _readStl(Uint8List b) {
   final m = parseStl(b);
@@ -906,8 +911,11 @@ class _SliceEditorState extends State<SliceEditor> {
           settings: _editor ? settingsJson(_values, tool: _tool, tools: _p.tools, allTools: _is3mf && asIs) : null,
         ),
       );
+      Future<(Uint8List, GcodeModel)?>? layers;
       while (!_closed) {
         final j = await _call((a) => a.job(id));
+        // Read here while the slicer sends it to the printer, which can take minutes.
+        if (const {'uploading', 'done'}.contains(j['state'])) layers ??= _fromSlicer(id);
         switch (j['state']) {
           case 'done':
             if (mounted) {
@@ -918,7 +926,7 @@ class _SliceEditorState extends State<SliceEditor> {
                 _last = j;
                 rememberSlice(widget.name, _p.name, j, settings: _values);
               });
-              _loadLayers('${(j['files'] as List).first}');
+              _loadLayers('${(j['files'] as List).first}', layers);
             }
             return;
           case 'error':
@@ -934,21 +942,39 @@ class _SliceEditorState extends State<SliceEditor> {
             },
           );
         }
-        await Future.delayed(const Duration(seconds: 2));
+        await Future.delayed(const Duration(milliseconds: 500));
       }
     } catch (e) {
       if (mounted) setState(() => _error = cleanError('$e'));
     }
   }
 
-  Future<void> _loadLayers(String path) async {
+  /// The sliced file straight from the slicer: much quicker than asking the
+  /// printer for it back over its Wi-Fi. Null from an older slicer.
+  Future<(Uint8List, GcodeModel)?> _fromSlicer(String job) async {
+    try {
+      final b = await _call((a) => a.gcode(job));
+      return b == null ? null : (b, await compute(parseGcodeBytes, b));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _loadLayers(String path, [Future<(Uint8List, GcodeModel)?>? slicer]) async {
     setState(() {
       _layers = null;
       _layersError = null;
     });
     try {
-      final bytes = await widget.client.download(path);
-      final m = await compute(_parseGcodeBytes, bytes);
+      final own = await slicer;
+      if (own != null) {
+        // Kept, so the live 3D view opens at once too.
+        widget.client.fileKey(path).then((k) {
+          if (k != null) widget.client.keepFile(k, own.$1);
+        });
+      }
+      final bytes = own?.$1 ?? await widget.client.download(path);
+      final m = own?.$2 ?? await compute(parseGcodeBytes, bytes);
       if (mounted) {
         setState(() {
           _layers = m;
@@ -1270,7 +1296,7 @@ class _SliceEditorState extends State<SliceEditor> {
               ),
             ],
           ),
-          ChipRow(
+          ChoiceRow(
             children: [
               FilterChip(
                 avatar: const Icon(Icons.touch_app_rounded, size: 16),
@@ -1447,7 +1473,7 @@ class _SliceEditorState extends State<SliceEditor> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ChipRow(
+        ChoiceRow(
           children: [
             for (final e in quickProfiles.entries)
               ChoiceChip(
@@ -2013,7 +2039,7 @@ class _SliceEditorState extends State<SliceEditor> {
                 IconButton(
                   tooltip: 'Keyboard shortcuts',
                   icon: const Icon(Icons.keyboard_outlined),
-                  onPressed: () => showSlicerShortcuts(context),
+                  onPressed: () => showShortcuts(context, mac: Theme.of(context).platform == TargetPlatform.macOS, extra: toolShortcuts),
                 ),
               ],
             ),

@@ -319,4 +319,26 @@ void main() {
     expect(thin.step, 3);
     expect(gpuPathCount(g, thin.step, thin.segs.length ~/ 5, 5, 1), thin.segs.length ~/ 5);
   });
+
+  test('progress: segments made at a file byte are exact, not a byte share', () {
+    const text = '; header that has no moves at all, only a long comment\n'
+        'G90\nM82\nG1 Z0.2\nG1 X0 Y0\nG1 X10 Y0 E1\nG1 X10 Y10 E2\nG1 Z0.4\nG1 X0 Y10 E3\n';
+    final g = parseGcode(text);
+    expect(g.segments, 3);
+    int endOf(String line) => text.indexOf(line) + line.length + 1;
+    expect(g.segmentsAt(0), 0);
+    expect(g.segmentsAt(endOf('G1 X10 Y0 E1') - 1), 0); // that line not read yet
+    expect(g.segmentsAt(endOf('G1 X10 Y0 E1')), 1);
+    expect(g.segmentsAt(endOf('G1 X10 Y10 E2')), 2);
+    expect(g.segmentsAt(text.length), 3);
+  });
+
+  test('bed model: the plate top is moved to z 0, where the part is drawn', () {
+    // A plate 1.1 mm up (as the U1 export has it) and a clip far out at the edge, higher.
+    final bed = Float32List.fromList([0, 0, 1.1, 10, 0, 1.1, 0, 10, -60, 130, 130, 5, 0, 0, 0, 0, 0, 0]);
+    bedTopToZero(bed, 270, 270);
+    expect(bed[2], closeTo(0, 1e-6));
+    expect(bed[8], closeTo(-61.1, 1e-4));
+    expect(bed[11], closeTo(3.9, 1e-6)); // the edge clip moves with it, not used as the top
+  });
 }

@@ -1,7 +1,34 @@
+import 'dart:convert';
+
 import 'package:hub_link/hub_link.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('a body travels beside the JSON, whatever bytes are in it', () async {
+    final c = await LinkCrypto.forPair(PairInfo.create('wss://r'));
+    for (final body in [<int>[], [0, 123, 0, 255], List.generate(300000, (i) => i % 7)]) {
+      final m = await c.open(await c.seal({'t': 'res', 'n': 'a\u0000b'}, body));
+      expect(m['n'], 'a\u0000b');
+      expect(bodyOf(m), body);
+    }
+    expect(bodyOf(await c.open(await c.seal({'b': b64([1, 2])}))), [1, 2]);
+    expect(bodyOf(await c.open(await c.seal({'t': 'cam'}))), isNull);
+  });
+
+  test('JPEG frames come out whole however the stream is cut', () {
+    final frames = [
+      for (var n = 0; n < 4; n++) [0xFF, 0xD8, for (var i = 0; i < 700 * n; i++) i % 251, 0xFF, 0xD9],
+    ];
+    final stream = [1, 2, 0xFF, ...frames.expand((f) => [...utf8.encode('--b\r\n'), ...f])];
+    for (final step in [1, 2, 3, 64, 1000, 1 << 20]) {
+      final s = JpegSplitter();
+      final got = [
+        for (var i = 0; i < stream.length; i += step) ...s.add(stream.sublist(i, (i + step).clamp(0, stream.length))),
+      ];
+      expect(got, frames, reason: 'cut every $step');
+    }
+  });
+
   final pair = PairInfo.create('https://relay.example.workers.dev/');
 
   test('pair code round-trips and normalises the relay URL', () {

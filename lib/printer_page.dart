@@ -1060,7 +1060,11 @@ class _JobPanel extends StatelessWidget {
                 ),
               if (active) ...[
                 const SizedBox(height: 10),
-                Wrap(spacing: 8, runSpacing: 8, children: [
+                Keep((
+                  name, s.progress < 0.99, client, s, C.accent, C.muted,
+                  // Both go away by themselves when they fire.
+                  ProgressAlerts.at('${client.host}:${client.port}'), Reminders.at('${client.host}:${client.port}'),
+                ), (_) => Wrap(spacing: 8, runSpacing: 8, children: [
                   ActionChip(
                     avatar: const Icon(Icons.edit_note_rounded, size: 16),
                     label: const Text('Note'),
@@ -1081,7 +1085,7 @@ class _JobPanel extends StatelessWidget {
                     avatar: const Icon(Icons.copy_rounded, size: 16),
                     label: const Text('Copy status'),
                     onPressed: () {
-                      Clipboard.setData(ClipboardData(text: statusShare(name, s.filename!, s.progress, eta)));
+                      Clipboard.setData(ClipboardData(text: statusShare(name, s.filename ?? '', s.progress, s.eta)));
                       toast(context, 'Status copied');
                     },
                   ),
@@ -1146,7 +1150,7 @@ class _JobPanel extends StatelessWidget {
                       },
                     );
                   }),
-                ]),
+                ])),
               ],
           ];
           return wide

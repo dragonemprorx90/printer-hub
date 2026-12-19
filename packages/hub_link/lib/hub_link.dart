@@ -4,7 +4,9 @@
 library;
 
 import 'dart:convert';
+import 'dart:io' show GZipCodec;
 import 'dart:math';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
@@ -12,6 +14,13 @@ import 'package:cryptography/cryptography.dart';
 /// Raw bytes per relayed HTTP chunk. Sealed and base64'd twice this stays
 /// well under Cloudflare's 1 MiB WebSocket message limit.
 const kChunkBytes = 256 * 1024;
+
+/// The bytes a message carries: [LinkCrypto.seal]'s body, or 'b'.
+List<int>? bodyOf(Map<String, dynamic> m) => switch (m) {
+      {'body': final List<int> b} => b,
+      {'b': final String b} => unb64(b),
+      _ => null,
+    };
 
 String b64(List<int> bytes) => base64Url.encode(bytes).replaceAll('=', '');
 List<int> unb64(String s) =>
@@ -94,6 +103,7 @@ class LinkCrypto {
   LinkCrypto._(this._key, this.relayToken);
 
   static final _aead = Chacha20.poly1305Aead();
+  static final _zip = GZipCodec(level: 6);
 
   static Future<LinkCrypto> forPair(PairInfo p) async {
     final hkdf = Hkdf(hmac: Hmac.sha256(), outputLength: 32);
@@ -107,9 +117,20 @@ class LinkCrypto {
   }
 
   /// Encrypts [msg]. Result: base64url(nonce ‖ ciphertext ‖ tag).
-  Future<String> seal(Map<String, dynamic> msg) async {
-    final clear = utf8.encode(
+  ///
+  /// [body] goes along compressed, as plain bytes after the JSON and a zero
+  /// byte: 'b' would base64 it inside a frame that is base64'd already. Only
+  /// for a peer that said it reads these ('z').
+  Future<String> seal(Map<String, dynamic> msg, [List<int>? body]) async {
+    var clear = utf8.encode(
         jsonEncode({...msg, 'ts': DateTime.now().millisecondsSinceEpoch}));
+    if (body != null) {
+      clear = (BytesBuilder(copy: false)
+            ..add(clear)
+            ..addByte(0)
+            ..add(_zip.encode(body)))
+          .takeBytes();
+    }
     final box = await _aead.encrypt(clear, secretKey: _key);
     return b64(box.concatenation());
   }
@@ -121,12 +142,15 @@ class LinkCrypto {
     final box = SecretBox.fromConcatenation(unb64(frame),
         nonceLength: 12, macLength: 16);
     final clear = await _aead.decrypt(box, secretKey: _key);
-    final msg = Map<String, dynamic>.from(jsonDecode(utf8.decode(clear)) as Map);
+    final cut = clear.indexOf(0); // never in JSON
+    final msg = Map<String, dynamic>.from(
+        jsonDecode(utf8.decode(cut < 0 ? clear : clear.sublist(0, cut))) as Map);
     final ts = msg['ts'];
     final age = ts is int ? (DateTime.now().millisecondsSinceEpoch - ts).abs() : -1;
     if (age < 0 || age > maxAge.inMilliseconds) {
       throw const FormatException('Stale or replayed frame');
     }
+    if (cut >= 0) msg['body'] = _zip.decode(clear.sublist(cut + 1));
     return msg;
   }
 }
@@ -140,27 +164,39 @@ Future<String> tokenHash(String token) async {
 /// Splits an MJPEG byte stream into JPEG frames (SOI 0xFFD8 … EOI 0xFFD9).
 /// Feed chunks with [add]; complete frames come back from it.
 class JpegSplitter {
-  List<int> _data = const [];
+  // ponytail: a corrupt stream without EOI is capped at 4 MB, not unbounded.
+  static const _cap = 4 << 20;
+  var _d = Uint8List(256 << 10);
+  int _len = 0, _scan = 0, _start = -1; // bytes held, where to look on, the frame's start
 
   List<Uint8List> add(List<int> chunk) {
-    _data = [..._data, ...chunk];
+    if (_len + chunk.length > _d.length) {
+      _d = Uint8List(math.max(_d.length * 2, _len + chunk.length))..setRange(0, _len, _d);
+    }
+    _d.setRange(_len, _len + chunk.length, chunk);
+    _len += chunk.length;
     final frames = <Uint8List>[];
-    var start = -1;
-    var consumed = 0;
-    for (var i = 0; i + 1 < _data.length; i++) {
-      if (_data[i] != 0xFF) continue;
-      if (_data[i + 1] == 0xD8 && start < 0) {
-        start = i;
-      } else if (_data[i + 1] == 0xD9 && start >= 0) {
-        frames.add(Uint8List.fromList(_data.sublist(start, i + 2)));
+    var consumed = 0, i = _scan;
+    for (; i + 1 < _len; i++) {
+      if (_d[i] != 0xFF) continue;
+      if (_d[i + 1] == 0xD8 && _start < 0) {
+        _start = i;
+      } else if (_d[i + 1] == 0xD9 && _start >= 0) {
+        frames.add(_d.sublist(_start, i + 2));
         consumed = i + 2;
-        start = -1;
+        _start = -1;
       }
     }
     // Keep only the unfinished tail; drop garbage before it.
-    _data = start >= 0 ? _data.sublist(start) : _data.sublist(consumed);
-    // ponytail: a corrupt stream without EOI is capped at 4 MB, not unbounded.
-    if (_data.length > 4 << 20) _data = const [];
+    final from = _start >= 0 ? _start : math.max(consumed, i);
+    _d.setRange(0, _len - from, _d, from);
+    _len -= from;
+    _scan = math.max(0, i - from);
+    if (_start >= 0) _start = 0;
+    if (_len > _cap) {
+      _len = _scan = 0;
+      _start = -1;
+    }
     return frames;
   }
 }

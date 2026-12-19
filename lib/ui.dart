@@ -885,7 +885,7 @@ class StatTile extends StatelessWidget {
 
   // Read as one "Elapsed: 1h 2m" rather than two separate bits of text.
   @override
-  Widget build(BuildContext context) => MergeSemantics(
+  Widget build(BuildContext context) => Keep((label, value, C.muted, T.value), (_) => MergeSemantics(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
@@ -899,7 +899,38 @@ class StatTile extends StatelessWidget {
             ),
           ],
         ),
-      );
+      ));
+}
+
+/// Shows what [build] made and makes it again only when [on] changes. For
+/// parts of a screen that redraws several times a second while printing.
+/// [build] must read anything not in [on] when it's used (in a button's
+/// handler), not while building.
+class Keep extends StatefulWidget {
+  final Object on;
+  final WidgetBuilder build;
+  const Keep(this.on, this.build, {super.key});
+  @override
+  State<Keep> createState() => _KeepState();
+}
+
+class _KeepState extends State<Keep> {
+  Widget? _made;
+
+  @override
+  void didUpdateWidget(covariant Keep old) {
+    super.didUpdateWidget(old);
+    if (old.on != widget.on) _made = null;
+  }
+
+  @override
+  void reassemble() {
+    super.reassemble();
+    _made = null;
+  }
+
+  @override
+  Widget build(BuildContext context) => _made ??= widget.build(context);
 }
 
 /// Stats in fixed columns (so values line up), 12 apart.

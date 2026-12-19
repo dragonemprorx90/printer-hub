@@ -2,12 +2,13 @@
 // on the device before slicing. The sheet is shown from the slice editor.
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'mesh.dart';
 import 'tools_materials.dart';
-import 'tools_slice_tools.dart' show ChipRow, roughPrintSeconds;
+import 'tools_slice_tools.dart' show roughPrintSeconds;
 import 'ui.dart';
 
 class MeshStats {
@@ -58,10 +59,7 @@ MeshStats meshStats(Mesh m) {
   final hi = [-double.infinity, -double.infinity, -double.infinity];
   var vol = 0.0, area = 0.0, over = 0.0;
   var degenerate = 0;
-  final edges = <(int, int, int, int, int, int), int>{};
-  // ponytail: vertices welded on a 1 µm grid; exact-duplicate exporters
-  // (all STL writers) line up, near-misses count as open edges.
-  int q(double x) => (x * 1000).round();
+  final flat = Uint8List(m.triangles); // 1: a zero-area triangle
   for (var i = 0; i < v.length; i++) {
     lo[i % 3] = math.min(lo[i % 3], v[i]);
     hi[i % 3] = math.max(hi[i % 3], v[i]);
@@ -77,6 +75,7 @@ MeshStats meshStats(Mesh m) {
     final a2 = math.sqrt(nx * nx + ny * ny + nz * nz);
     if (a2 < 1e-9) {
       degenerate++;
+      flat[t ~/ 9] = 1;
       continue;
     }
     area += a2 / 2;
@@ -84,20 +83,10 @@ MeshStats meshStats(Mesh m) {
     // Facing down by more than 45° from vertical, and not lying flat on the
     // plate (a ramp that starts at the plate still overhangs).
     if (nz / a2 < -math.sqrt1_2 && maxZ > lo[2] + 0.2) over += a2 / 2;
-    final p = [(q(ax), q(ay), q(az)), (q(bx), q(by), q(bz)), (q(cx), q(cy), q(cz))];
-    for (var k = 0; k < 3; k++) {
-      final a = p[k], b = p[(k + 1) % 3];
-      // Undirected edge key, smaller point first.
-      final first = a.$1 < b.$1 || (a.$1 == b.$1 && (a.$2 < b.$2 || (a.$2 == b.$2 && a.$3 <= b.$3)));
-      final e = first ? (a.$1, a.$2, a.$3, b.$1, b.$2, b.$3) : (b.$1, b.$2, b.$3, a.$1, a.$2, a.$3);
-      edges[e] = (edges[e] ?? 0) + 1;
-    }
   }
-  var open = 0, overused = 0;
-  for (final n in edges.values) {
-    if (n == 1) open++;
-    if (n > 2) overused++;
-  }
+  // ponytail: vertices welded on a 1 µm grid; exact-duplicate exporters
+  // (all STL writers) line up, near-misses count as open edges.
+  final (open, overused) = countEdges(weldCorners(v), (t) => flat[t] == 1);
   if (v.isEmpty) {
     return const MeshStats(0, 0, 0, 0, [0, 0, 0], [0, 0, 0], 0, 0, 0);
   }
@@ -135,8 +124,10 @@ Future<void> showModelCheck(
   Mesh mesh, {
   List<double>? bed,
   VoidCallback? onSupports,
-}) {
-  final s = meshStats(mesh);
+}) async {
+  // Big models take a moment: off the UI thread, so the window doesn't freeze.
+  final s = mesh.triangles < 20000 ? meshStats(mesh) : await compute(meshStats, mesh);
+  if (!context.mounted) return;
   final advice = meshAdvice(s, bed: bed);
   // Weights and time in the material you pick (PLA to start).
   const choices = ['PLA', 'PETG', 'ABS', 'ASA', 'TPU', 'PA12', 'PC'];
@@ -192,8 +183,7 @@ Future<void> showModelCheck(
                     label: const Text('Turn on tree supports'),
                   ),
                 ),
-              ChipRow(
-                spacing: 6,
+              ChoiceRow(
                 children: [
                   for (final c in choices)
                     if (findMaterial(c) case final f?)

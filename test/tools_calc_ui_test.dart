@@ -260,12 +260,12 @@ void main() {
   });
 
   testWidgets('a big answer shows its unit muted and smaller', (t) async {
-    await t.pumpWidget(MaterialApp(home: Scaffold(body: Column(children: [heroValue('25.400 mm'), heroValue('Yes')]))));
-    final rich = t.widget<SelectableText>(find.byType(SelectableText).first).textSpan!;
-    final parts = (rich.children!).cast<TextSpan>();
-    expect(parts.map((p) => p.text), ['25.400', ' mm']);
+    await t.pumpWidget(MaterialApp(home: CalcPage(calc: calcById('length_units')!)));
+    final hero = t.widget<Text>(find.byWidgetPredicate(
+        (w) => w is Text && w.textSpan is TextSpan && ((w.textSpan as TextSpan).children?.length ?? 0) == 2));
+    final parts = (hero.textSpan as TextSpan).children!.cast<TextSpan>();
+    expect(parts.map((p) => p.text), [fx(1000 / 25.4, 4), ' in']);
     expect(parts[1].style!.fontSize, lessThan(parts[0].style!.fontSize!));
-    expect(find.text('Yes'), findsOneWidget);
   });
 }
 

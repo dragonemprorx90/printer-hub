@@ -331,7 +331,8 @@ final class Twin3DView: NSObject, FlutterTexture {
     let w = Float((a["w"] as? NSNumber)?.doubleValue ?? 0.45) / 2
     let h = Float((a["h"] as? NSNumber)?.doubleValue ?? 0.2)
     let segs = min(v.count / 5, c.count / 4)
-    var pos = [Float](), nor = [Float](), col = [Float](), idx = [UInt32]()
+    // Colours as bytes: a quarter of float colours, so a 1M-move job still fits.
+    var pos = [Float](), nor = [Float](), col = [UInt8](), idx = [UInt32]()
     pos.reserveCapacity(segs * 24); nor.reserveCapacity(segs * 24); col.reserveCapacity(segs * 32); idx.reserveCapacity(segs * 12)
     c.withUnsafeBytes { p in
       for s in 0..<segs {
@@ -348,7 +349,7 @@ final class Twin3DView: NSObject, FlutterTexture {
         pos += [x1, y1, z, x1, y1, z - h, x2, y2, z - h, x2, y2, z]
         let sx = -dy, sy = dx
         nor += [sx, sy, 0.3, sx, sy, 0.3, sx, sy, 0.3, sx, sy, 0.3]
-        let rgba = (0..<4).map { Float(p.load(fromByteOffset: s * 4 + $0, as: UInt8.self)) / 255 }
+        let rgba = (0..<4).map { p.load(fromByteOffset: s * 4 + $0, as: UInt8.self) }
         for _ in 0..<8 { col += rgba }
         idx += [base, base + 1, base + 2, base, base + 2, base + 3,
                 base + 4, base + 5, base + 6, base + 4, base + 6, base + 7]
@@ -357,7 +358,10 @@ final class Twin3DView: NSObject, FlutterTexture {
     let element = SCNGeometryElement(
       data: idx.withUnsafeBufferPointer { Data(buffer: $0) }, primitiveType: .triangles,
       primitiveCount: segs * 4, bytesPerIndex: 4)
-    let geo = SCNGeometry(sources: [source(pos, .vertex, 3), source(nor, .normal, 3), source(col, .color, 4)],
+    let colors = SCNGeometrySource(
+      data: Data(col), semantic: .color, vectorCount: col.count / 4, usesFloatComponents: false,
+      componentsPerVector: 4, bytesPerComponent: 1, dataOffset: 0, dataStride: 4)
+    let geo = SCNGeometry(sources: [source(pos, .vertex, 3), source(nor, .normal, 3), colors],
                           elements: [element])
     let m = SCNMaterial()
     m.lightingModel = .lambert
@@ -372,6 +376,14 @@ final class Twin3DView: NSObject, FlutterTexture {
 
   func setPathCount(_ a: [String: Any]) {
     showPath((a["n"] as? NSNumber)?.intValue ?? 0)
+    redraw()
+  }
+
+  /// The part changed but the camera didn't: draw again, or it shows only at the next camera move.
+  private func redraw() {
+    guard pixelBuffer != nil else { return }
+    SCNTransaction.flush()  // apply the change now, not at the end of this run loop turn
+    render(size.0, size.1)
   }
 
   private func showPath(_ n: Int) {
@@ -385,7 +397,7 @@ final class Twin3DView: NSObject, FlutterTexture {
   func setLines(_ a: [String: Any]) {
     lines.childNodes.forEach { $0.removeFromParentNode() }
     let v = floats(a["v"])
-    guard let c = bytes(a["c"]), v.count >= 6 else { return }
+    guard let c = bytes(a["c"]), v.count >= 6 else { return redraw() }
     let segs = min(v.count / 6, c.count / 4)
     var cols = [Float]()
     cols.reserveCapacity(segs * 8)
@@ -410,6 +422,7 @@ final class Twin3DView: NSObject, FlutterTexture {
     m.diffuse.contents = colour(0xFFFFFF)
     geo.materials = [m]
     lines.addChildNode(SCNNode(geometry: geo))
+    redraw()
   }
 
   // MARK: frame

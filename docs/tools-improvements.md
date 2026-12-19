@@ -2305,3 +2305,11 @@ Checked: analyze clean; the Workshop, Tools maintenance, reference and quote tes
 - Choice groups on one row that scrolls sideways (`ChipRow`, local until ui.dart's helper lands), not wrapping: material filters, quick profiles, the slice placement chips, the model check's material choice, the calculator "What if" input choice, and the layer viewer's feature chips.
 
 Checked: analyze clean; all 238 tests in the tools, mesh, slicer, models and Workshop files pass (tests now scroll a chip into view before tapping it).
+
+### Swapped to the shared studio widgets (after core's ui.dart reached main, 53bf56a)
+
+- The local stand-ins are gone. The chip rows use ui.dart's `ChoiceRow`, the Reference rows' icons use `RowIcon`, and the calculator's big answer uses `heroValue(value, unit)`.
+- The tools' own keyboard-shortcut sheet is removed (a duplicate). The slice editor and layer viewer open the app's shared sheet, `showShortcuts(..., extra: toolShortcuts)`, which lists the tools' keys after the app's.
+- `ToolSection` stays: ui.dart has no in-panel section title.
+
+Checked: analyze clean; the tools-area test files pass.

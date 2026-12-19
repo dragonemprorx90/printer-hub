@@ -165,6 +165,8 @@ class TwinModel {
       final meta = jsonDecode(await rootBundle.loadString('assets/printers/$id/meta.json')) as Map;
       final parts = (meta['parts'] as Map?) ?? const {};
       final (st, bd, ga, hd) = (await part('static'), await part('bed'), await part('gantry'), await part('head'));
+      final bed = meta['bed'] as List;
+      bedTopToZero(bd, (bed[0] as num).toDouble(), (bed[1] as num).toDouble());
       Float32List? dr;
       try {
         dr = parts.containsKey('door') ? await part('door') : null;
@@ -275,6 +277,20 @@ Float32List _cone() {
   return Float32List.fromList(out);
 }
 
+/// Moves the bed model down so its printing surface (highest point of the middle
+/// of the plate, [w] x [h] mm) is at z 0, where the part is drawn. The U1's
+/// export has its plate top at 1.1 mm, which hid the first layers inside it.
+void bedTopToZero(Float32List bed, double w, double h) {
+  var top = -double.infinity;
+  for (var i = 0; i + 2 < bed.length; i += 3) {
+    if (bed[i].abs() < w / 4 && bed[i + 1].abs() < h / 4) top = math.max(top, bed[i + 2]);
+  }
+  if (!top.isFinite || top == 0) return;
+  for (var i = 2; i < bed.length; i += 3) {
+    bed[i] -= top;
+  }
+}
+
 /// Where the moving groups go for a toolhead position [pos] (x, y, z in printer
 /// coordinates, origin at the bed's front-left corner).
 class TwinPose {
@@ -294,7 +310,9 @@ class TwinPose {
 /// The whole toolpath for the GPU, once per file: every extrusion segment in
 /// print order (every [step]-th when there are more than [cap]), laid out as
 /// [printedSoFar]'s.
-({Float32List segs, int step}) gpuPath(GcodeModel g, List<double> size, {int cap = 250000}) =>
+// Big jobs (650k moves for a 26 MB file) are drawn whole: thinning to every n-th
+// move left gaps, so the finished layers looked see-through.
+({Float32List segs, int step}) gpuPath(GcodeModel g, List<double> size, {int cap = 1000000}) =>
     (segs: printedSoFar(g, double.infinity, size, cap: cap), step: math.max(1, (g.segments / cap).ceil()));
 
 /// How many of [gpuPath]'s [len] segments are printed at height [z] and
@@ -680,7 +698,6 @@ String timeLeftText(double secs) {
   return m >= 60 ? '${m ~/ 60} h ${(m % 60).toString().padLeft(2, '0')} left' : '$m min left';
 }
 
-GcodeModel _parseGcodeBytes(Uint8List b) => parseGcode(utf8.decode(b, allowMalformed: true));
 GcodeModel _parsePenBytes(Uint8List b) => parsePenGcode(utf8.decode(b, allowMalformed: true));
 
 /// A pen plotter's job: the moves made with the pen down (between PEN_DOWN and
@@ -1016,9 +1033,10 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
       setState(() => _note = c.viaRelay ? 'The part is drawn at home only' : 'File too big to draw');
       return;
     }
+    // Shared by every view of the job: full screen opened on a 26 MB file sat on
+    // "Loading the part" for a minute while it downloaded and parsed it again.
     try {
-      final bytes = await c.download(f);
-      final g = await compute(c.status.plotter ? _parsePenBytes : _parseGcodeBytes, bytes);
+      final g = await loadGcode(c, f, parse: c.status.plotter ? _parsePenBytes : null);
       if (mounted && _file == f) setState(() => _g = g);
     } catch (_) {
       if (mounted && _file == f) setState(() => _note = 'Could not read the file');
@@ -1204,15 +1222,22 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
     if (m == null) return const Center(child: CircularProgressIndicator());
     final s = c.status;
     final pos = s.headPosition;
-    final z = pos.length > 2 ? pos[2] : 0.0;
+    // Layers are picked by the file's own Z: the real head sits a Z offset / mesh
+    // away from it (0.24 for a 0.25 layer), which hid the layer printing now.
+    final gz = s.position;
+    final z = gz.length > 2 ? gz[2] : (pos.length > 2 ? pos[2] : 0.0);
     final busy = s.state == 'printing' || s.state == 'paused';
     // A finished job keeps its whole part on the bed until the next one starts.
     final done = s.state == 'complete' && _file != null && s.filename == _file;
     final g = busy || done ? _g : null;
     // A finished (or cancelled) job can be cleared: the "Removed from bed" button.
     final finished = s.online && (s.state == 'complete' || s.state == 'cancelled');
+    // How far through the moves: exact from the byte the printer has read; the
+    // byte share alone ran 2-3 layers behind, so the layer printing now never showed.
+    final at = s.filePosition == null ? null : g?.segmentsAt(s.filePosition!);
+    final progress = at == null || g!.segments == 0 ? s.fileProgress : at / g.segments;
     // Only the CPU and painter views draw from this; the GPU holds the whole path.
-    late final printed = done ? _printedFor(g, double.infinity, null, m.size) : _printedFor(g, z, s.fileProgress, m.size);
+    late final printed = done ? _printedFor(g, double.infinity, null, m.size) : _printedFor(g, z, progress, m.size);
     final layerZ = g == null || done ? -1.0 : g.z.lastWhere((v) => v <= z + 1e-3, orElse: () => -1);
     final pose = TwinPose.of(m, pos);
     if (_follow) {
@@ -1312,12 +1337,12 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
                             ? 0
                             : done
                                 ? _gpuPathSegs.length ~/ 5
-                                : gpuPathCount(g, _gpuPathStep, _gpuPathSegs.length ~/ 5, z, s.fileProgress);
+                                : gpuPathCount(g, _gpuPathStep, _gpuPathSegs.length ~/ 5, z, progress);
                         if (n != _gpuPathShown) {
                           _gpuPathShown = n;
                           gpu.setPathCount(n);
                         }
-                        _gpuLines(gpu, _layerAt(n, layerZ), done ? null : _upcomingFor(g, s.fileProgress, m.size), layerZ, ink);
+                        _gpuLines(gpu, _layerAt(n, layerZ), done ? null : _upcomingFor(g, progress, m.size), layerZ, ink);
                         return SizedBox.expand(
                           child: Texture(textureId: gpu.textureId, filterQuality: FilterQuality.medium),
                         );
@@ -1332,7 +1357,7 @@ class _PrinterTwinState extends State<PrinterTwin> with SingleTickerProviderStat
                           printed,
                           layerZ,
                           cutaway: _cutaway,
-                          upcoming: done ? null : _upcomingFor(g, s.fileProgress, m.size),
+                          upcoming: done ? null : _upcomingFor(g, progress, m.size),
                           frame: const Color(0xFF9AA3AE),
                           bed: bed,
                           metal: const Color(0xFFC9CED6),

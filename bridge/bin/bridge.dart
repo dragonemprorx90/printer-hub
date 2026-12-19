@@ -1751,11 +1751,11 @@ class Bridge {
     throw 'connection closed (${ch.closeCode ?? '-'} ${ch.closeReason ?? ''})';
   }
 
-  Future<void> _send(String c, Map<String, dynamic> msg) =>
+  Future<void> _send(String c, Map<String, dynamic> msg, [List<int>? body]) =>
       _sendChain = _sendChain.then((_) async {
         final relay = _relay;
         if (relay == null) return;
-        relay.sink.add(jsonEncode({'c': c, 'p': await crypto.seal(msg)}));
+        relay.sink.add(jsonEncode({'c': c, 'p': await crypto.seal(msg, body)}));
       });
 
   void _open(String c) {
@@ -1811,7 +1811,7 @@ class Bridge {
       case 'http':
         final id = m['id'] as int;
         final body = s.uploads.putIfAbsent(id, BytesBuilder.new);
-        if (m['b'] is String) body.add(unb64(m['b'] as String));
+        if (bodyOf(m) case final b?) body.add(b);
         if (m['more'] == true) return;
         s.uploads.remove(id);
         unawaited(_http(c, m, body.takeBytes()));
@@ -1907,6 +1907,9 @@ class Bridge {
         if (res.headers['content-type'] != null) 'content-type': res.headers['content-type'],
       };
       var first = true;
+      // Newer apps ask for compressed answers ('z'): G-code and lists shrink to
+      // about a third. Pictures don't, so they go as they are.
+      final zip = m['z'] == true && !(res.headers['content-type'] ?? '').startsWith('image/');
       final buf = BytesBuilder(copy: false);
       Future<void> flush(bool more) async {
         await _send(c, {
@@ -1914,9 +1917,10 @@ class Bridge {
           'id': id,
           if (first) 's': res.statusCode,
           if (first) 'h': head,
-          'b': b64(buf.takeBytes()),
+          if (!zip) 'b': b64(buf.takeBytes()),
+          if (m['z'] == true) 'z': zip,
           'more': more,
-        });
+        }, zip ? buf.takeBytes() : null);
         first = false;
       }
 

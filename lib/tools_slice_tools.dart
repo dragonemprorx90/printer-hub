@@ -371,29 +371,6 @@ const toolShortcuts = [
   ('Materials, problems, G-code reference', '⌘/Ctrl + F, Esc', 'Search; Esc clears, then leaves the field'),
 ];
 
-/// The shortcuts sheet.
-Future<void> showSlicerShortcuts(BuildContext context) => showModalBottomSheet(
-      context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      builder: (ctx) => SafeArea(
-        child: ListView(shrinkWrap: true, padding: const EdgeInsets.fromLTRB(16, 0, 16, 16), children: [
-          Text('Keyboard shortcuts', style: T.heading),
-          for (final (i, (where, keys, what)) in toolShortcuts.indexed) ...[
-            if (i == 0 || toolShortcuts[i - 1].$1 != where)
-              Padding(padding: const EdgeInsets.only(top: 12), child: ToolSection(where)),
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 3),
-              child: Row(children: [
-                Expanded(child: Text(what)),
-                Text(keys, style: mono.copyWith(fontSize: 12)),
-              ]),
-            ),
-          ],
-        ]),
-      ),
-    );
-
 /// Volume (mm³, absolute) and surface (mm²) of a triangle soup, in one pass.
 (double, double) volumeAndArea(List<double> v) {
   var vol = 0.0, area = 0.0;
@@ -485,37 +462,3 @@ class ToolSection extends StatelessWidget {
         ]),
       );
 }
-
-/// A group of chips on one row that scrolls sideways (the studio rule:
-/// choice groups never wrap into a lonely second line).
-// ponytail: local until ui.dart's one-row chip helper lands; then swap.
-class ChipRow extends StatelessWidget {
-  final List<Widget> children;
-  final double spacing;
-  const ChipRow({super.key, required this.children, this.spacing = 8});
-
-  @override
-  Widget build(BuildContext context) => SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(children: [
-          for (final (i, c) in children.indexed) ...[if (i > 0) SizedBox(width: spacing), c],
-        ]),
-      );
-}
-
-/// A leading icon in the studio list style: a 36 px rounded square on
-/// surfaceHi with a muted 20 px icon.
-// ponytail: local until ui.dart's list row lands; then swap.
-class IconSquare extends StatelessWidget {
-  final IconData icon;
-  const IconSquare(this.icon, {super.key});
-
-  @override
-  Widget build(BuildContext context) => Container(
-        width: 36,
-        height: 36,
-        decoration: BoxDecoration(color: C.surfaceHi, borderRadius: BorderRadius.circular(R.md)),
-        child: Icon(icon, size: 20, color: C.muted),
-      );
-}
-

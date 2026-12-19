@@ -247,7 +247,9 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('Keyboard shortcuts'));
     await t.pumpAndSettle();
-    expect(find.text('Keyboard shortcuts'), findsOneWidget);
+    // The app's shared sheet, with the tools' keys after the app's own.
+    await t.scrollUntilVisible(find.text('Jump to 10–90% of the height'), 300,
+        scrollable: find.byWidgetPredicate((w) => w is Scrollable && w.axisDirection == AxisDirection.down).last);
     expect(find.text('Jump to 10–90% of the height'), findsOneWidget);
   });
 

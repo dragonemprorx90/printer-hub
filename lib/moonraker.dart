@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:hub_link/hub_link.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import 'file_cache.dart';
 import 'relay.dart';
 
 /// A saved printer. Persisted as JSON in shared_preferences.
@@ -100,6 +101,42 @@ class DirectSlicerClient extends http.BaseClient {
       ..followRedirects = r.followRedirects;
     if (r is http.Request) req.bodyBytes = r.bodyBytes;
     return _c.send(req);
+  }
+
+  @override
+  void close() => _c.close();
+}
+
+/// Sends GETs for [host]:7125 to the printer's own web server on port 80 once
+/// [probe] has seen it answer compressed: the same Moonraker, about a third of
+/// the bytes. On a printer with weak Wi-Fi that is most of the waiting.
+class WebServerClient extends http.BaseClient {
+  final String host;
+  final http.Client _c;
+  bool on = false;
+  WebServerClient(this.host, [http.Client? inner]) : _c = inner ?? http.Client();
+
+  Future<void> probe(Map<String, String> headers) async {
+    try {
+      final r = await _c
+          .get(Uri(scheme: 'http', host: host, path: '/server/files/list', query: 'root=config'), headers: headers)
+          .timeout(const Duration(seconds: 5));
+      on = r.statusCode == 200 && r.headers['content-encoding'] == 'gzip' && r.body.startsWith('{"result"');
+    } catch (_) {}
+  }
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest r) async {
+    if (on && r is http.Request && r.method == 'GET' && r.url.host == host && r.url.port == 7125) {
+      try {
+        final res = await _c.send(http.Request('GET', r.url.replace(port: 80))..headers.addAll(r.headers));
+        if (res.statusCode < 500) return res;
+        res.stream.drain<void>().ignore();
+      } catch (_) {
+        on = false; // the web server is gone: straight to Moonraker from now on
+      }
+    }
+    return _c.send(r);
   }
 
   @override
@@ -506,6 +543,9 @@ class PrinterStatus {
   /// fetched by the client when the filename changes.
   String? jobFile;
   Map<String, dynamic> jobMeta = const {};
+
+  /// Bytes of the job file the printer has read (null when not printing from a file).
+  int? get filePosition => (_f('virtual_sdcard', 'file_position') as num?)?.toInt();
 
   /// Progress through the gcode itself, skipping the header and thumbnails.
   double get fileProgress {
@@ -1011,16 +1051,25 @@ class MoonrakerClient {
     final gen = ++_gen;
     _closeTransport();
     try {
-      final useRelay = relay != null &&
-          switch (connection) {
-            Connection.relay => true,
-            Connection.direct => false,
-            Connection.auto => !await _lanReachable(),
-          };
+      Future<RelayLink>? early;
+      var useRelay = relay != null && connection == Connection.relay;
+      _freshDirs.clear(); // files may have changed while we weren't listening
+      if (relay != null && connection == Connection.auto) {
+        // Away from home the direct try runs its full 1.5 s: after a short head
+        // start the relay connects next to it. Direct still wins when it answers.
+        final lan = _lanReachable();
+        final quick = await Future.any([
+          lan.then<bool?>((ok) => ok),
+          Future<bool?>.delayed(const Duration(milliseconds: 300)),
+        ]);
+        if (quick == null && gen == _gen && !_closed) early = RelayLink.connect(relay!)..ignore();
+        useRelay = !(quick ?? await lan);
+      }
+      if (!useRelay || gen != _gen || _closed) early?.then((l) => l.close()).ignore();
       // A newer attempt (Retry tapped twice) or close() came in meanwhile.
       if (gen != _gen || _closed) return;
       if (useRelay) {
-        final link = await RelayLink.connect(relay!);
+        final link = await (early ?? RelayLink.connect(relay!));
         if (gen != _gen || _closed) {
           link.close();
           return;
@@ -1042,7 +1091,13 @@ class MoonrakerClient {
         }
       } else {
         viaRelay = false;
-        _http = http.Client();
+        if (port == 7125) {
+          final web = WebServerClient(host);
+          _http = web;
+          web.probe(authHeaders);
+        } else {
+          _http = http.Client();
+        }
         final q = apiKey != null ? '?token=$apiKey' : '';
         final ch = WebSocketChannel.connect(Uri.parse('ws://$host:$port/websocket$q'));
         _ch = ch;
@@ -1237,6 +1292,7 @@ class MoonrakerClient {
         final root = item is Map ? item['root'] : null;
         if (root == null || root == 'gcodes') {
           lastDir.clear();
+          _freshDirs.clear();
           if (!_filesCtrl.isClosed) _filesCtrl.add(null);
         }
       case 'notify_klippy_shutdown' || 'notify_klippy_disconnected':
@@ -1837,7 +1893,10 @@ class MoonrakerClient {
     final (proc, info, dir, pinfo) = await (
       get(['machine', 'proc_stats']),
       get(['server', 'info']),
-      get(['server', 'files', 'directory'], {'path': 'gcodes'}),
+      // For the free space: a short folder if it's there, as listing them all
+      // stops the K2 answering anything for 6 s.
+      get(['server', 'files', 'directory'], {'path': 'gcodes/From AI'}).then(
+          (d) async => d ?? await get(['server', 'files', 'directory'], {'path': 'gcodes'})),
       get(['printer', 'info']),
     ).wait;
     final rows = <(String, String)>[];
@@ -2136,7 +2195,11 @@ class MoonrakerClient {
     final wait = prefetchSpread.inMilliseconds <= 0 ? 0 : math.Random().nextInt(prefetchSpread.inMilliseconds);
     Future.delayed(Duration(milliseconds: wait), () {
       if (_closed) return;
-      directory('').ignore();
+      // Only when there's no saved copy to show: the K2 answers nothing else,
+      // not even a Pause, for the 6 s it takes to list its files.
+      savedDir('').then<void>((d) async {
+        if (d == null) await directory('');
+      }).ignore();
       // The 5 minutes count from a refresh that worked.
       historyAndTotals().then((_) => _prefetchedAt = DateTime.now()).ignore();
     });
@@ -2327,7 +2390,34 @@ class MoonrakerClient {
       r = await get(false);
     }
     _check(r);
-    final res = jsonDecode(r.body)['result'];
+    FileCache.put('dir|$host:$port|$path', r.bodyBytes).ignore();
+    _freshDirs.add(path);
+    return lastDir[path] = _parseDir(path, r.body);
+  }
+
+  /// Folders in [lastDir] nothing has changed in since: the printer tells us
+  /// when a file changes.
+  final _freshDirs = <String>{};
+
+  /// [directory], without asking the printer when nothing changed.
+  Future<(List<String>, List<GcodeFile>)> directoryIfChanged(String path) async => switch (lastDir[path]) {
+    final d? when _freshDirs.contains(path) => d,
+    _ => await directory(path),
+  };
+
+  /// A folder as it was last time, from this device: the K2 needs 5 s to list
+  /// its files. Null when it was never opened.
+  Future<(List<String>, List<GcodeFile>)?> savedDir(String path) async {
+    final b = await FileCache.get('dir|$host:$port|$path');
+    try {
+      return b == null ? null : _parseDir(path, utf8.decode(b));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  (List<String>, List<GcodeFile>) _parseDir(String path, String body) {
+    final res = jsonDecode(body)['result'];
     if (res['disk_usage'] case {'free': final num free, 'total': final num total}) {
       diskFree = free.toInt();
       diskTotal = total.toInt();
@@ -2349,7 +2439,7 @@ class MoonrakerClient {
           grams: (f['filament_weight_total'] as num?)?.toDouble(),
         ),
     ];
-    return lastDir[path] = (dirs, files);
+    return (dirs, files);
   }
 
   Future<void> moveFile(String from, String to) async => _check(await _http.post(
@@ -2404,12 +2494,50 @@ class MoonrakerClient {
   }
 
   Future<Uint8List> download(String path) async {
-    final r = await _http
-        .get(_uri(['server', 'files', 'gcodes', ...path.split('/')]),
-            headers: authHeaders)
-        .timeout(const Duration(minutes: 3));
-    _check(r);
-    return r.bodyBytes;
+    final key = await fileKey(path);
+    if (key == null) return _download(path);
+    return _downloads[key] ??= () async {
+      try {
+        final known = await FileCache.get(key);
+        if (known != null) return known;
+        final bytes = await _download(path);
+        keepFile(key, bytes);
+        return bytes;
+      } finally {
+        _downloads.remove(key);
+      }
+    }();
+  }
+
+  /// Downloads under way, so two views of one file fetch it once.
+  final _downloads = <String, Future<Uint8List>>{};
+
+  /// Names one version of a print file (its time and size); null when the
+  /// printer can't say.
+  Future<String?> fileKey(String path) async {
+    try {
+      final m = await _call('server.files.metadata', {'filename': path}, const Duration(seconds: 4));
+      if (m case {'modified': final num t, 'size': final num n}) return '$host:$port|$path|$t|$n';
+    } catch (_) {}
+    return null;
+  }
+
+  /// Keeps a print file's [bytes] on this device, if they're all there.
+  void keepFile(String key, Uint8List bytes) {
+    if (key.endsWith('|${bytes.length}')) FileCache.put(key, bytes).ignore();
+  }
+
+  Future<Uint8List> _download(String path) async {
+    final req = http.Request('GET', _uri(['server', 'files', 'gcodes', ...path.split('/')]))
+      ..headers.addAll(authHeaders);
+    final res = await _http.send(req).timeout(const Duration(minutes: 1));
+    // A slow printer may take its time; only silence ends the download.
+    final out = BytesBuilder(copy: false);
+    await for (final chunk in res.stream.timeout(const Duration(seconds: 30))) {
+      out.add(chunk);
+    }
+    if (res.statusCode >= 300) throw MoonrakerError('HTTP ${res.statusCode} from printer');
+    return out.takeBytes();
   }
 
   // --- Power devices (Moonraker [power] sections) ---------------------------

@@ -71,24 +71,118 @@ Mesh decimate(Mesh m, [int max = 60000]) {
     hi[i % 3] = math.max(hi[i % 3], v[i]);
   }
   final size = math.max(hi[0] - lo[0], math.max(hi[1] - lo[1], hi[2] - lo[2]));
+  // An open-addressing table (cell key -> its first corner): far quicker than a
+  // Map for the millions of corners in a big model.
+  final slots = _tableSize(m.triangles), mask = slots - 1;
+  final keys = Int32List(slots), firsts = Int32List(slots);
+  var out = Float32List(max * 9);
   for (var cells = 400; ; cells = (cells * 0.75).floor()) {
     final cell = size / cells;
-    final first = <int, int>{};
-    final out = <double>[];
+    keys.fillRange(0, slots, -1);
+    var n = 0;
     int key(int i) =>
         ((v[i] - lo[0]) / cell).floor() |
         ((v[i + 1] - lo[1]) / cell).floor() << 10 |
         ((v[i + 2] - lo[2]) / cell).floor() << 20;
+    void corner(int k, int i) {
+      var h = (k * 0x9E3779B1 >> 12) & mask;
+      while (keys[h] != k) {
+        if (keys[h] == -1) {
+          keys[h] = k;
+          firsts[h] = i;
+          break;
+        }
+        h = (h + 1) & mask;
+      }
+      final j = firsts[h];
+      out[n] = v[j];
+      out[n + 1] = v[j + 1];
+      out[n + 2] = v[j + 2];
+      n += 3;
+    }
+
+    final last = cells < 16; // no coarser than this: keep them all
     for (var t = 0; t < v.length; t += 9) {
       final a = key(t), b = key(t + 3), c = key(t + 6);
       if (a == b || b == c || a == c) continue;
-      for (final (k, i) in [(a, t), (b, t + 3), (c, t + 6)]) {
-        final j = first.putIfAbsent(k, () => i);
-        out.addAll([v[j], v[j + 1], v[j + 2]]);
+      if (n == out.length) {
+        if (!last) {
+          n++; // too many: try a coarser grid
+          break;
+        }
+        out = Float32List(n * 2)..setAll(0, out);
       }
+      corner(a, t);
+      corner(b, t + 3);
+      corner(c, t + 6);
     }
-    if (out.length ~/ 9 <= max || cells < 16) return Mesh(Float32List.fromList(out));
+    if (n <= out.length && (last || n <= max * 9)) return Mesh(out.sublist(0, n));
   }
+}
+
+/// Slots for a hash table of the corners of [triangles]: a power of two, at
+/// most half full.
+int _tableSize(int triangles) {
+  var n = 1024;
+  while (n < triangles * 6) {
+    n *= 2;
+  }
+  return n;
+}
+
+/// Numbers the corners of [v] so equal points (on a 1 µm grid) share a number.
+Int32List weldCorners(Float32List v) {
+  final count = v.length ~/ 3, slots = _tableSize(v.length ~/ 9), mask = slots - 1;
+  final table = Int32List(slots)..fillRange(0, slots, -1);
+  final ids = Int32List(count), px = Int64List(count), py = Int64List(count), pz = Int64List(count);
+  var points = 0;
+  for (var i = 0; i < count; i++) {
+    final x = (v[i * 3] * 1000).round(), y = (v[i * 3 + 1] * 1000).round(), z = (v[i * 3 + 2] * 1000).round();
+    var h = x * 73856093 ^ y * 19349663 ^ z * 83492791;
+    h = (h ^ h >> 17) & mask;
+    for (;;) {
+      final p = table[h];
+      if (p == -1) {
+        px[points] = x;
+        py[points] = y;
+        pz[points] = z;
+        table[h] = ids[i] = points++;
+        break;
+      }
+      if (px[p] == x && py[p] == y && pz[p] == z) {
+        ids[i] = p;
+        break;
+      }
+      h = (h + 1) & mask;
+    }
+  }
+  return ids;
+}
+
+/// How many edges of the triangles in [ids] (see [weldCorners]) belong to one
+/// triangle only, and to more than two. [skip] leaves triangle t out.
+(int open, int overused) countEdges(Int32List ids, bool Function(int t) skip) {
+  final slots = _tableSize(ids.length ~/ 3), mask = slots - 1;
+  final keys = Int64List(slots)..fillRange(0, slots, -1), counts = Int32List(slots);
+  for (var t = 0; t + 2 < ids.length; t += 3) {
+    if (skip(t ~/ 3)) continue;
+    for (var k = 0; k < 3; k++) {
+      final a = ids[t + k], b = ids[t + (k + 1) % 3];
+      final key = a < b ? a << 32 | b : b << 32 | a;
+      var h = (key * 0x9E3779B97F4A7C15 >>> 24) & mask;
+      while (keys[h] != key && keys[h] != -1) {
+        h = (h + 1) & mask;
+      }
+      keys[h] = key;
+      counts[h]++;
+    }
+  }
+  var open = 0, overused = 0;
+  for (final n in counts) {
+    if (n == 1) open++;
+    if (n > 2) overused++;
+  }
+  return (open, overused);
 }
 
 // --- Placement --------------------------------------------------------------

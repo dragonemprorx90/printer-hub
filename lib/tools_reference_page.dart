@@ -1,6 +1,7 @@
 // Reference screens on the Tools tab: materials, a print problem guide,
 // the G-code dictionary and the G-code inspector. Read-only: nothing here
 // sends anything to a printer.
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:desktop_drop/desktop_drop.dart';
@@ -21,7 +22,7 @@ import 'tools_gcode.dart';
 import 'tools_materials.dart';
 import 'tools_reference.dart';
 import 'tools_shapes.dart';
-import 'tools_slice_tools.dart' show ChipRow, IconSquare, ToolSection;
+import 'tools_slice_tools.dart' show ToolSection;
 import 'ui.dart';
 
 void _copy(BuildContext context, String text, [String? what]) {
@@ -84,7 +85,7 @@ class ReferencePanel extends StatelessWidget {
     Widget row(IconData icon, String title, String sub, Widget Function()? page, {VoidCallback? open}) => ListTile(
       contentPadding: EdgeInsets.zero,
       minTileHeight: 60,
-      leading: IconSquare(icon),
+      leading: RowIcon(icon),
       title: Text(title),
       subtitle: Text(sub, style: T.small.copyWith(color: C.muted)),
       trailing: const Icon(Icons.chevron_right_rounded),
@@ -133,7 +134,7 @@ class ReferencePanel extends StatelessWidget {
             ListTile(
               contentPadding: EdgeInsets.zero,
               minTileHeight: 60,
-              leading: const IconSquare(Icons.category_outlined),
+              leading: const RowIcon(Icons.category_outlined),
               title: const Text('Test shapes'),
               subtitle: Text(
                 'A cube, cylinder or disc at any size, straight into the slice editor',
@@ -245,7 +246,7 @@ class _MaterialsPageState extends State<MaterialsPage> {
               label: const Text('Help me choose'),
             ),
           ),
-        ChipRow(
+        ChoiceRow(
           children: [
             _filter('Enclosure', _enclosure, (v) => _enclosure = v),
             _filter('Hardened nozzle', _abrasive, (v) => _abrasive = v),
@@ -1011,10 +1012,11 @@ class _GcodeRefPageState extends State<GcodeRefPage> {
 
 // ------------------------------------------------------------ G-code inspector
 
-(GcodeStats, GcodeModel, String) _inspect((Uint8List, List<double>?) a) {
-  final text = utf8.decode(a.$1, allowMalformed: true);
-  return (analyzeGcode(text, bed: a.$2), parseGcode(text), text);
-}
+GcodeStats _analyze((Uint8List, List<double>?) a) => analyzeGcodeBytes(a.$1, bed: a.$2);
+String _decodeText(Uint8List b) => utf8.decode(b, allowMalformed: true);
+
+/// Runs [f] on [a]: right here for a small file, else on another core.
+FutureOr<V> _offUi<A, V>(V Function(A) f, A a, int size) => size > 256 * 1024 ? compute(f, a) : f(a);
 
 const _gcodeExt = ['gcode', 'gco', 'g', 'bgcode', 'txt', '3mf'];
 
@@ -1132,7 +1134,17 @@ class _GcodeInspectorPageState extends State<GcodeInspectorPage> {
       _name = name;
     });
     try {
-      final (s, m, text) = bytes.length > 256 * 1024 ? await compute(_inspect, (bytes, _bed)) : _inspect((bytes, _bed));
+      final n = bytes.length;
+      // All three at the same time.
+      final stats = _offUi(_analyze, (bytes, _bed), n), model = _offUi(parseGcodeBytes, bytes, n);
+      final String text;
+      final GcodeStats s;
+      final GcodeModel m;
+      if (stats is Future<GcodeStats> && model is Future<GcodeModel>) {
+        (s, m, text) = await (stats, model, compute(_decodeText, bytes)).wait;
+      } else {
+        (s, m, text) = (stats as GcodeStats, model as GcodeModel, _decodeText(bytes));
+      }
       if (!mounted || my != _loads) return;
       setState(() {
         _stats = s;
@@ -1258,7 +1270,7 @@ class _GcodeInspectorPageState extends State<GcodeInspectorPage> {
     if (picked.isEmpty || !mounted) return;
     final f = picked.first;
     final bytes = await f.readAsBytes();
-    final (b, _, _) = bytes.length > 256 * 1024 ? await compute(_inspect, (bytes, _bed)) : _inspect((bytes, _bed));
+    final b = await _offUi(_analyze, (bytes, _bed), bytes.length);
     if (!mounted) return;
     final rows = compareStats(_stats!, b);
     await showModalBottomSheet(

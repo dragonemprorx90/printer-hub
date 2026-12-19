@@ -10,7 +10,7 @@ import 'moonraker.dart' show Printer, clientFor;
 import 'settings.dart';
 import 'slicer.dart' show sliceGroups, sliceOptionError, SliceOption;
 import 'tools_calc.dart';
-import 'tools_slice_tools.dart' show ChipRow, ToolSection;
+import 'tools_slice_tools.dart' show ToolSection;
 import 'ui.dart';
 
 const categoryIcons = <String, IconData>{
@@ -532,7 +532,7 @@ class _CalcPageState extends State<CalcPage> {
                     const SizedBox(height: 4),
                     Row(
                       children: [
-                        Expanded(child: heroValue(main.value)),
+                        Expanded(child: _answer(main.value)),
                         Icon(Icons.copy_rounded, size: 18, color: C.muted),
                       ],
                     ),
@@ -585,7 +585,7 @@ class _CalcPageState extends State<CalcPage> {
               subtitle: Text('How ${main.label.toLowerCase()} moves when one input changes',
                   style: T.caption.copyWith(color: C.muted)),
               children: [
-                ChipRow(spacing: 6, children: [
+                ChoiceRow(children: [
                   for (final i in ins)
                     ChoiceChip(
                       label: Text(i.label),
@@ -832,15 +832,12 @@ class _PrinterFitPanelState extends State<PrinterFitPanel> {
   }
 }
 
-/// A big answer in the studio style: the number in [T.hero] with tabular
-/// figures, a trailing unit ("25.4 mm", "150 g") muted at 60% size.
-Widget heroValue(String value) {
-  final hero = T.hero.copyWith(fontFeatures: const [FontFeature.tabularFigures()]);
+/// A big answer: ui.dart's [heroValue], the trailing unit ("25.4 mm",
+/// "150 g") split off so it shows smaller and muted.
+Widget _answer(String value) {
   final m = RegExp(r'^([-+]?[\d.,:]+)\s+(\S.*)$').firstMatch(value);
-  if (m == null) return SelectableText(value, style: hero);
-  return SelectableText.rich(TextSpan(children: [
-    TextSpan(text: m[1], style: hero),
-    TextSpan(text: ' ${m[2]}', style: hero.copyWith(fontSize: (hero.fontSize ?? 28) * 0.6, color: C.muted)),
-  ]));
+  final hero = m == null ? heroValue(value, '') : heroValue(m[1]!, m[2]!);
+  // Selectable, like before, so the number can still be copied by hand.
+  return SelectionArea(child: hero);
 }
 

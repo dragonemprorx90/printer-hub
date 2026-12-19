@@ -6,14 +6,15 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/foundation.dart' show setEquals;
+import 'package:flutter/foundation.dart' show compute, setEquals;
 import 'package:flutter/gestures.dart' show GestureBinding, PointerScrollEvent;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'file_cache.dart';
 import 'moonraker.dart';
-import 'tools_slice_tools.dart' show ChipRow, showSlicerShortcuts;
+import 'tools_slice_tools.dart' show toolShortcuts;
 import 'ui.dart';
 
 /// Largest thumbnail embedded in a G-code header ("; thumbnail begin WxH N").
@@ -59,8 +60,13 @@ class Thumbs {
     }
     _active++;
     try {
+      final key = await c.fileKey(path);
+      final known = key == null ? null : await FileCache.get('thumb|$key');
+      if (known != null) return known.isEmpty ? null : known;
       final bytes = await c.downloadRange(path, 0, 196607);
-      return parseThumbnail(latin1.decode(bytes, allowInvalid: true));
+      final img = parseThumbnail(latin1.decode(bytes, allowInvalid: true));
+      if (key != null) FileCache.put('thumb|$key', img ?? const []).ignore();
+      return img;
     } catch (_) {
       return null;
     } finally {
@@ -98,6 +104,27 @@ class GcodeModel {
 
   /// Filament colours per tool from the slicer header (ARGB), if given.
   final List<int> toolColors;
+
+  /// The file's byte offset just after the line of each segment, in print order
+  /// (empty when not parsed from a file). [segmentsAt] uses it.
+  final Int32List lineEnds;
+
+  /// How many segments a printer has made once it has read [bytePos] bytes of the
+  /// file (virtual_sdcard.file_position), or null without [lineEnds].
+  int? segmentsAt(int bytePos) {
+    if (lineEnds.isEmpty) return null;
+    var lo = 0, hi = lineEnds.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (lineEnds[mid] <= bytePos) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }
+
   GcodeModel(
     this.layers,
     this.z,
@@ -112,7 +139,8 @@ class GcodeModel {
     this.retracts = const [],
     this.tools = const [],
     this.toolColors = const [],
-  });
+    Int32List? lineEnds,
+  }) : lineEnds = lineEnds ?? Int32List(0);
 
   /// Seconds to print each layer (line length ÷ speed, travel not counted):
   /// a rough guide that tracks the real time per layer.
@@ -182,141 +210,343 @@ List<(double, double)> arcPoints(double x, double y, double tx, double ty, doubl
   ];
 }
 
+/// Reads G-code bytes line by line without making a string per line: files run
+/// to millions of lines, and strings and regexes were most of the parse time.
+/// Finds the same words as [normalizeCommand] and [gcodeParams].
+class GcodeReader {
+  final Uint8List b;
+  GcodeReader(this.b);
+
+  int _start = 0, _end = 0, _code = 0, _args = 0;
+
+  /// The byte offset just after the current line.
+  int next = 0;
+
+  /// The command's letter as upper-case ASCII (0: not a G-code word) and its
+  /// number; -1 for a number with a decimal part (`G29.1`).
+  int letter = 0, number = 0;
+
+  final _v = Float64List(26);
+  int _has = 0;
+
+  /// Argument [axis] (an upper-case ASCII letter), after [readArgs].
+  bool has(int axis) => _has & (1 << (axis - 65)) != 0;
+  double get(int axis) => _v[axis - 65];
+  double or(int axis, double other) => has(axis) ? get(axis) : other;
+
+  /// Goes to the next line; false at the end.
+  bool nextLine() {
+    final b = this.b, n = b.length;
+    var i = next;
+    if (i >= n) return false;
+    _start = i;
+    var semi = -1;
+    while (i < n) {
+      final c = b[i];
+      if (c == 10 || c == 13) break;
+      if (c == 59 && semi < 0) semi = i;
+      i++;
+    }
+    _end = i;
+    _code = semi < 0 ? i : semi;
+    next = i >= n ? n : (b[i] == 13 && i + 1 < n && b[i + 1] == 10 ? i + 2 : i + 1);
+    _readWord();
+    return true;
+  }
+
+  void _readWord() {
+    final b = this.b;
+    letter = 0;
+    number = 0;
+    var i = _start;
+    while (i < _code && b[i] <= 32) {
+      i++;
+    }
+    if (i + 1 >= _code) return;
+    final c = b[i] & 0xDF; // upper case
+    if (c < 65 || c > 90 || !_digit(b[i + 1])) return;
+    i++;
+    var v = 0;
+    while (i < _code && _digit(b[i])) {
+      if (v < 1 << 40) v = v * 10 + b[i] - 48;
+      i++;
+    }
+    if (i + 1 < _code && b[i] == 46 && _digit(b[i + 1])) {
+      v = -1;
+      i++;
+      while (i < _code && _digit(b[i])) {
+        i++;
+      }
+    }
+    letter = c;
+    number = v;
+    _args = i;
+  }
+
+  static bool _digit(int c) => c >= 48 && c <= 57;
+
+  static final _pow10 = Float64List.fromList([for (var i = 0; i <= 15; i++) math.pow(10, i).toDouble()]);
+
+  /// Reads the numbers after the command word.
+  void readArgs() {
+    final b = this.b, end = _code;
+    _has = 0;
+    var i = _args;
+    while (i < end) {
+      final c = b[i++] & 0xDF;
+      if (c < 65 || c > 90 || b[i - 1] < 65) continue;
+      var j = i;
+      while (j < end && b[j] <= 32) {
+        j++;
+      }
+      final from = j;
+      var neg = false;
+      if (j < end && (b[j] == 45 || b[j] == 43)) {
+        neg = b[j] == 45;
+        j++;
+      }
+      var mant = 0, digits = 0, places = 0;
+      while (j < end && _digit(b[j])) {
+        if (digits < 18) mant = mant * 10 + b[j] - 48;
+        digits++;
+        j++;
+      }
+      if (j < end && b[j] == 46 && (digits > 0 || (j + 1 < end && _digit(b[j + 1])))) {
+        j++;
+        while (j < end && _digit(b[j])) {
+          if (digits < 18) mant = mant * 10 + b[j] - 48;
+          digits++;
+          places++;
+          j++;
+        }
+      }
+      if (digits == 0) continue;
+      // Up to 15 digits both sides are exact, so this rounds like double.parse.
+      final v = digits <= 15
+          ? (neg ? -(mant / _pow10[places]) : mant / _pow10[places])
+          : double.parse(String.fromCharCodes(b, from, j));
+      _v[c - 65] = v;
+      _has |= 1 << (c - 65);
+      i = j;
+    }
+  }
+
+  /// The comment after the first `;`, trimmed, or null.
+  String? get comment => _code == _end ? null : utf8.decode(_cut(_code + 1, _end), allowMalformed: true).trim();
+
+  /// The line without its comment, trimmed.
+  String get line => utf8.decode(_cut(_start, _code), allowMalformed: true).trim();
+
+  /// Whether the comment starts (after spaces) with [ascii].
+  bool commentStarts(String ascii) {
+    var i = _code + 1;
+    while (i < _end && b[i] <= 32) {
+      i++;
+    }
+    if (i + ascii.length > _end) return false;
+    for (var k = 0; k < ascii.length; k++) {
+      if (b[i + k] != ascii.codeUnitAt(k)) return false;
+    }
+    return true;
+  }
+
+  Uint8List _cut(int from, int to) => Uint8List.sublistView(b, from, to);
+}
+
+/// ASCII codes of the G-code letters used below.
+const kE = 69, kF = 70, kG = 71, kI = 73, kJ = 74, kM = 77, kT = 84, kX = 88, kY = 89, kZ = 90;
+
+/// A growing list of 32-bit floats (a `List<double>` boxes every number).
+class _Floats {
+  var _d = Float32List(1024);
+  int length = 0;
+  void add(double v) {
+    if (length == _d.length) _d = Float32List(length * 2)..setAll(0, _d);
+    _d[length++] = v;
+  }
+
+  void add4(double a, double b, double c, double d) {
+    if (length + 4 > _d.length) _d = Float32List(_d.length * 2)..setAll(0, _d);
+    _d[length] = a;
+    _d[length + 1] = b;
+    _d[length + 2] = c;
+    _d[length + 3] = d;
+    length += 4;
+  }
+
+  /// Cut at [starts] (one per layer), each list [per] floats per unit.
+  List<Float32List> split(List<int> starts, int per) => [
+    for (var i = 0; i < starts.length; i++)
+      _d.sublist(starts[i] * per, i + 1 < starts.length ? starts[i + 1] * per : length),
+  ];
+}
+
+class _Ints<L extends List<int>> {
+  L _d;
+  final L Function(int) _make;
+  int length = 0;
+  _Ints(this._make) : _d = _make(1024);
+  void add(int v) {
+    if (length == _d.length) _d = _make(length * 2)..setAll(0, _d);
+    _d[length++] = v;
+  }
+}
+
+/// A print file downloaded and parsed off the UI thread. The last few are kept,
+/// so the layer view and the live 3D view share one.
+Future<GcodeModel> loadGcode(MoonrakerClient c, String path, {GcodeModel Function(Uint8List)? parse}) async {
+  final key = await c.fileKey(path);
+  Future<GcodeModel> load() async => compute(parse ?? parseGcodeBytes, await c.download(path));
+  if (key == null) return load();
+  final id = '$key|${parse != null}';
+  try {
+    return await lruPut(_models, id, load, cap: 4);
+  } catch (_) {
+    _models.remove(id); // try again next time
+    rethrow;
+  }
+}
+
+final _models = <String, Future<GcodeModel>>{};
+
+/// [parseGcodeBytes] for text.
+GcodeModel parseGcode(String text) => parseGcodeBytes(utf8.encode(text));
+
 /// Parses extrusion moves. Top-level so it can run in an isolate (compute).
 ///
 /// Follows Klipper: G90/G91 switch every axis, and E is absolute only while
 /// both G90 and M82 are in force (so a `G91 … G90` block for a Z hop keeps
 /// relative extrusion from M83). G2/G3 arcs are drawn as arcs.
-GcodeModel parseGcode(String text) {
+GcodeModel parseGcodeBytes(Uint8List bytes) {
   double x = 0, y = 0, z = 0, e = 0;
   var absXYZ = true, absExtrude = true;
-  final layers = <List<double>>[];
-  final types = <List<int>>[];
-  final travels = <List<double>>[];
-  final speeds = <List<double>>[];
-  final retracts = <List<double>>[];
-  final toolsPerSeg = <List<int>>[];
+  // Everything goes in flat lists, cut into layers at the end.
+  final segs = _Floats(), travels = _Floats(), speeds = _Floats(), retracts = _Floats();
+  final types = _Ints(Uint8List.new), toolsPerSeg = _Ints(Uint8List.new), ends = _Ints(Int32List.new);
+  final segAt = <int>[], travelAt = <int>[], retractAt = <int>[];
   var tool = 0, manyTools = false;
   var toolColors = <int>[];
   var feed = 3000.0;
   final typeNames = <String>[];
   var type = -1;
   final zs = <double>[];
+  var lastZ = 0.0;
   double minX = double.infinity, minY = double.infinity;
   double maxX = -double.infinity, maxY = -double.infinity;
+  final r = GcodeReader(bytes);
 
   void add(double x1, double y1, double x2, double y2) {
-    layers.last.addAll([x1, y1, x2, y2]);
-    types.last.add(type < 0 ? 0 : type);
-    speeds.last.add(feed / 60);
-    toolsPerSeg.last.add(tool);
-    minX = math.min(minX, math.min(x1, x2));
-    maxX = math.max(maxX, math.max(x1, x2));
-    minY = math.min(minY, math.min(y1, y2));
-    maxY = math.max(maxY, math.max(y1, y2));
+    ends.add(r.next);
+    segs.add4(x1, y1, x2, y2);
+    types.add(type < 0 ? 0 : type);
+    speeds.add(feed / 60);
+    toolsPerSeg.add(tool);
+    if (x1 < minX) minX = x1;
+    if (x2 < minX) minX = x2;
+    if (x1 > maxX) maxX = x1;
+    if (x2 > maxX) maxX = x2;
+    if (y1 < minY) minY = y1;
+    if (y2 < minY) minY = y2;
+    if (y1 > maxY) maxY = y1;
+    if (y2 > maxY) maxY = y2;
   }
 
-  final word = RegExp(r'^[A-Za-z]\d+(\.\d+)?');
-  for (final raw in const LineSplitter().convert(text)) {
-    final semi = raw.indexOf(';');
-    if (semi >= 0) {
-      final c = raw.substring(semi + 1).trim();
-      if (toolColors.isEmpty && (c.startsWith('filament_colour') || c.startsWith('extruder_colour'))) {
-        toolColors = parseToolColors(c.substring(c.indexOf('=') + 1));
+  while (r.nextLine()) {
+    if (r.commentStarts('TYPE:') || r.commentStarts('FEATURE:')) {
+      final c = r.comment!;
+      final name = c.substring(c.indexOf(':') + 1).trim();
+      type = typeNames.indexOf(name);
+      if (type < 0 && typeNames.length < 255) {
+        typeNames.add(name);
+        type = typeNames.length - 1;
       }
-      if (c.startsWith('TYPE:') || c.startsWith('FEATURE:')) {
-        final name = c.substring(c.indexOf(':') + 1).trim();
-        type = typeNames.indexOf(name);
-        if (type < 0 && typeNames.length < 255) {
-          typeNames.add(name);
-          type = typeNames.length - 1;
-        }
-      }
+    } else if (toolColors.isEmpty && (r.commentStarts('filament_colour') || r.commentStarts('extruder_colour'))) {
+      final c = r.comment!;
+      toolColors = parseToolColors(c.substring(c.indexOf('=') + 1));
     }
-    final line = (semi >= 0 ? raw.substring(0, semi) : raw).trim();
-    if (line.isEmpty) continue;
-    final w = word.stringMatch(line);
-    if (w == null) continue;
-    final cmd = normalizeCommand(w);
-    final absE = absXYZ && absExtrude;
-    if (cmd.length >= 2 && cmd[0] == 'T') {
-      final t = int.tryParse(cmd.substring(1));
-      if (t != null && t < 255) {
-        if (t != tool) manyTools = true;
-        tool = t;
+    final n = r.number;
+    if (r.letter == kT) {
+      if (n >= 0 && n < 255) {
+        if (n != tool) manyTools = true;
+        tool = n;
       }
-      continue;
-    }
-    switch (cmd) {
-      case 'G90':
+    } else if (r.letter == kM) {
+      if (n == 82) absExtrude = true;
+      if (n == 83) absExtrude = false;
+    } else if (r.letter == kG) {
+      if (n == 90) {
         absXYZ = true;
-      case 'G91':
+      } else if (n == 91) {
         absXYZ = false;
-      case 'M82':
-        absExtrude = true;
-      case 'M83':
-        absExtrude = false;
-      case 'G92':
-        final p = gcodeParams(line.substring(w.length));
-        x = p['X'] ?? x;
-        y = p['Y'] ?? y;
-        z = p['Z'] ?? z;
-        e = p['E'] ?? e;
-      case 'G0' || 'G1' || 'G2' || 'G3':
-        final p = gcodeParams(line.substring(w.length));
-        double? off(String k, double cur) => p[k] == null ? null : (absXYZ ? p[k]! : cur + p[k]!);
-        final nx = off('X', x), ny = off('Y', y), nz = off('Z', z), ne = p['E'];
-        if ((p['F'] ?? 0) > 0) feed = p['F']!;
-        if (nz != null) z = nz;
-        final tx = nx ?? x, ty = ny ?? y;
-        final arc = (cmd == 'G2' || cmd == 'G3') && (p['I'] != null || p['J'] != null);
-        final extruding = ne != null && (absE ? ne - e : ne) > 1e-5;
-        if (ne != null && (absE ? ne - e : ne) < -1e-5 && tx == x && ty == y && zs.isNotEmpty) {
-          retracts.last.addAll([x, y]);
+      } else if (n == 92) {
+        r.readArgs();
+        x = r.or(kX, x);
+        y = r.or(kY, y);
+        z = r.or(kZ, z);
+        e = r.or(kE, e);
+      } else if (n >= 0 && n <= 3) {
+        r.readArgs();
+        final absE = absXYZ && absExtrude;
+        final tx = !r.has(kX) ? x : (absXYZ ? r.get(kX) : x + r.get(kX));
+        final ty = !r.has(kY) ? y : (absXYZ ? r.get(kY) : y + r.get(kY));
+        if (r.has(kZ)) z = absXYZ ? r.get(kZ) : z + r.get(kZ);
+        if (r.has(kF) && r.get(kF) > 0) feed = r.get(kF);
+        final hasE = r.has(kE);
+        final de = !hasE ? 0.0 : (absE ? r.get(kE) - e : r.get(kE));
+        final arc = n >= 2 && (r.has(kI) || r.has(kJ));
+        final extruding = de > 1e-5;
+        final moved = tx != x || ty != y;
+        if (de < -1e-5 && !moved && zs.isNotEmpty) {
+          retracts.add(x);
+          retracts.add(y);
         }
-        if (extruding && (tx != x || ty != y || arc)) {
-          if (zs.isEmpty || (z - zs.last).abs() > 1e-4) {
-            layers.add(<double>[]);
-            types.add(<int>[]);
-            travels.add(<double>[]);
-            speeds.add(<double>[]);
-            retracts.add(<double>[]);
-            toolsPerSeg.add(<int>[]);
+        if (extruding && (moved || arc)) {
+          if (zs.isEmpty || (z - lastZ).abs() > 1e-4) {
+            segAt.add(speeds.length);
+            travelAt.add(travels.length);
+            retractAt.add(retracts.length);
             zs.add(z);
+            lastZ = z;
           }
           if (arc) {
             var (px, py) = (x, y);
-            for (final (ax, ay) in arcPoints(x, y, tx, ty, p['I'] ?? 0, p['J'] ?? 0, cw: cmd == 'G2')) {
+            for (final (ax, ay) in arcPoints(x, y, tx, ty, r.or(kI, 0), r.or(kJ, 0), cw: n == 2)) {
               add(px, py, ax, ay);
               (px, py) = (ax, ay);
             }
           } else {
             add(x, y, tx, ty);
           }
-        } else if (!extruding && zs.isNotEmpty && (tx != x || ty != y) && (z - zs.last).abs() < 1.5) {
+        } else if (!extruding && zs.isNotEmpty && moved && (z - lastZ).abs() < 1.5) {
           // ponytail: travel at (or hopping just above) the current layer.
-          travels.last.addAll([x, y, tx, ty]);
+          travels.add4(x, y, tx, ty);
         }
         x = tx;
         y = ty;
-        if (ne != null) e = absE ? ne : e + ne;
+        if (hasE) e = absE ? r.get(kE) : e + r.get(kE);
+      }
     }
   }
-  if (layers.isEmpty) return GcodeModel(const [], const [], 0, 0, 1, 1);
+  if (zs.isEmpty) return GcodeModel(const [], const [], 0, 0, 1, 1);
+  List<Uint8List> perLayer(_Ints<Uint8List> v) => [
+    for (var i = 0; i < segAt.length; i++)
+      v._d.sublist(segAt[i], i + 1 < segAt.length ? segAt[i + 1] : v.length),
+  ];
   return GcodeModel(
-    [for (final l in layers) Float32List.fromList(l)],
+    segs.split(segAt, 4),
     zs,
     minX,
     minY,
     maxX,
     maxY,
-    types: typeNames.isEmpty ? const [] : [for (final t in types) Uint8List.fromList(t)],
+    types: typeNames.isEmpty ? const [] : perLayer(types),
     typeNames: typeNames,
-    travels: [for (final t in travels) Float32List.fromList(t)],
-    speeds: [for (final t in speeds) Float32List.fromList(t)],
-    retracts: [for (final t in retracts) Float32List.fromList(t)],
-    tools: manyTools ? [for (final t in toolsPerSeg) Uint8List.fromList(t)] : const [],
+    travels: travels.split(travelAt, 1),
+    speeds: speeds.split(segAt, 1),
+    retracts: retracts.split(retractAt, 1),
+    tools: manyTools ? perLayer(toolsPerSeg) : const [],
     toolColors: toolColors,
+    lineEnds: ends._d.sublist(0, ends.length),
   );
 }
 
@@ -889,7 +1119,7 @@ class _LayerViewState extends State<LayerView> {
         onSelected: (v) => switch (v) {
           'numbers' => _layerNumbers(m),
           'png' => _savePng(),
-          _ => showSlicerShortcuts(context),
+          _ => showShortcuts(context, mac: Theme.of(context).platform == TargetPlatform.macOS, extra: toolShortcuts),
         },
         itemBuilder: (_) => const [
           PopupMenuItem(value: 'numbers', child: Text('This layer in numbers')),
@@ -1072,8 +1302,7 @@ class _LayerViewState extends State<LayerView> {
           else if (features && _byFeature && l < m.types.length)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-              child: ChipRow(
-                spacing: 6,
+              child: ChoiceRow(
                 children: [
                   for (final t in {...m.types[l]}.toList()..sort())
                     FilterChip(

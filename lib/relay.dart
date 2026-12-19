@@ -26,6 +26,7 @@ class RelayLink {
   Future<void> _recv = Future.value(), _send = Future.value();
   Timer? _ping;
   DateTime? _pingAt;
+  bool _zips = false; // this bridge reads compressed bodies
 
   /// Last round trip to the relay, measured by the keepalive ping.
   Duration? rtt;
@@ -102,15 +103,16 @@ class RelayLink {
       case 'res':
         final id = m['id'];
         final p = _requests[id];
+        if (m['z'] != null) _zips = true;
         if (p == null) return;
         p.add(m);
         if (m['more'] != true) _requests.remove(id);
     }
   }
 
-  Future<void> _seal(Map<String, dynamic> msg) => _send = _send.then((_) async {
+  Future<void> _seal(Map<String, dynamic> msg, [List<int>? body]) => _send = _send.then((_) async {
         if (_done.isCompleted) return;
-        _ch.sink.add(await _crypto.seal(msg));
+        _ch.sink.add(await _crypto.seal(msg, body));
       });
 
   void sendMoonraker(String text) => _seal({'t': 'ws', 'd': text});
@@ -135,9 +137,10 @@ class RelayLink {
         'm': req.method,
         'p': path,
         'h': req.headers,
-        'b': b64(chunk),
+        if (!_zips) 'b': b64(chunk),
+        'z': true, // answers may come back compressed
         'more': i < parts - 1,
-      });
+      }, _zips ? chunk : null);
     }
     return pending.response.future;
   }
@@ -194,8 +197,7 @@ class _Pending {
         request: request,
       ));
     }
-    final b = m['b'];
-    if (b is String && b.isNotEmpty) body.add(unb64(b));
+    if (bodyOf(m) case final b? when b.isNotEmpty) body.add(b);
     if (m['more'] != true) body.close();
   }
 

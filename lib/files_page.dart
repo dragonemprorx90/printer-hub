@@ -128,7 +128,7 @@ class _FilesTabState extends State<FilesTab> {
       _dirs = d.$1;
       _files = d.$2;
     }
-    _load();
+    _load(cached: true);
     _changes = c.fileChanges.listen(_filesChanged);
   }
 
@@ -156,11 +156,21 @@ class _FilesTabState extends State<FilesTab> {
     });
   }
 
-  Future<void> _load() async {
+  /// [cached]: just opening a folder, so an unchanged list is fine.
+  Future<void> _load({bool cached = false}) async {
     final path = _path;
     setState(() => _error = null);
+    if (_files == null) {
+      c.savedDir(path).then((d) {
+        if (d == null || !mounted || path != _path || _files != null) return;
+        setState(() {
+          _dirs = d.$1;
+          _files = d.$2;
+        });
+      });
+    }
     try {
-      final (dirs, files) = await c.directory(path);
+      final (dirs, files) = await (cached ? c.directoryIfChanged(path) : c.directory(path));
       // Another folder was opened meanwhile: this answer is for the old one.
       if (!mounted || path != _path) return;
       setState(() {
@@ -464,7 +474,7 @@ class _FilesTabState extends State<FilesTab> {
       _dirs = c.lastDir[dir]?.$1 ?? const [];
       _files = c.lastDir[dir]?.$2;
     });
-    _load();
+    _load(cached: true);
   }
 
   List<GcodeFile> get _visible {
@@ -2004,9 +2014,6 @@ class _FileSheetState extends State<_FileSheet> {
   }
 }
 
-GcodeModel _parseBytes(Uint8List bytes) =>
-    parseGcode(utf8.decode(bytes, allowMalformed: true));
-
 /// 2D layer viewer: downloads the file and draws each layer's moves.
 class GcodePreviewPage extends StatefulWidget {
   final MoonrakerClient client;
@@ -2018,7 +2025,7 @@ class GcodePreviewPage extends StatefulWidget {
 
 class _GcodePreviewPageState extends State<GcodePreviewPage> {
   GcodeModel? _model;
-  String _status = 'Downloading…';
+  late final _status = 'Opening ${fmtBytes(widget.file.size)} of G-code…';
   String? _error;
 
   @override
@@ -2029,10 +2036,7 @@ class _GcodePreviewPageState extends State<GcodePreviewPage> {
 
   Future<void> _load() async {
     try {
-      final bytes = await widget.client.download(widget.file.path);
-      if (!mounted) return;
-      setState(() => _status = 'Reading ${fmtBytes(bytes.length)} of G-code…');
-      final m = await compute(_parseBytes, bytes);
+      final m = await loadGcode(widget.client, widget.file.path);
       if (!mounted) return;
       setState(() => _model = m);
     } catch (e) {
@@ -2050,7 +2054,6 @@ class _GcodePreviewPageState extends State<GcodePreviewPage> {
           ? StateView.error(_error!, onRetry: () {
               setState(() {
                 _error = null;
-                _status = 'Downloading…';
               });
               _load();
             })
