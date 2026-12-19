@@ -23,7 +23,7 @@ Printer Hub is one app for every printer in the house: watch, control, slice, pl
 | [Workshop](#workshop-and-stats) | Stats, maintenance, spare parts, filament inventory, shopping list |
 | [Pen plotter](#pen-plotter) | A writing and drawing studio for a Klipper pen plotter |
 | [Alerts](#alerts-and-rules) | Push alerts with pictures, failure detection, rules and webhooks |
-| [OrcaSlicer](#orcaslicer-mac) | Send from Orca, and a live printer page in Orca's Device tab |
+| [OrcaSlicer](#orcaslicer-mac) | Send from Orca to any printer, and open models in Orca from the app |
 | [Remote access](#from-anywhere-free-and-end-to-end-encrypted) | Home bridge + free Cloudflare relay, end-to-end encrypted |
 
 Supported printers: Creality K1 / K2 Plus (with CFS), Snapmaker U1 (four toolheads, AFC lanes, its own screen), Voron and anything else on Klipper + Moonraker, plus Klipper pen plotters.
@@ -90,7 +90,8 @@ Supported printers: Creality K1 / K2 Plus (with CFS), Snapmaker U1 (four toolhea
 
 ### OrcaSlicer (Mac)
 - Send prints straight from Orca to any printer.
-- A live printer page in Orca's **Device** tab (or the Orca 2.5+ plugin panel): every printer in a sidebar with state, "Finished 04:10" badges and a reconnecting marker; camera, temperatures with small graphs, controls, filaments, queue, history, rules and stats; number keys switch tabs and `[` `]` switch printers; settings check each printer address before saving.
+- Open a model or G-code from Printer Hub in Orca (**Open in OrcaSlicer**).
+- Closing the window keeps Printer Hub running in the menu bar, so Orca can always send to it. Printer controls live in the app only.
 - 3D bed models of the K2 Plus and U1 for Orca's plate.
 
 ## Quick start
@@ -133,7 +134,6 @@ The relay only forwards sealed frames. It can't read them or send commands. Only
 | `detector/` | Failure detector container for the bridge (Obico's ONNX model, CPU) |
 | `relay/` | Cloudflare Worker relay |
 | `packages/hub_link/` | Pairing codes and encryption shared by the app and the bridge |
-| `orca-plugin/` | OrcaSlicer 2.5+ panel (`printer_hub.py`) |
 | `docs/` | Setup guide, PDF, UI style spec (`docs/designs/`) |
 | `tool/` | Maintenance scripts (changelog, PDF) |
 

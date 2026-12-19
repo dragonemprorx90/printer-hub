@@ -3,9 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'camera.dart';
-import 'gcode.dart';
-import 'insights.dart';
 import 'moonraker.dart';
 import 'settings.dart';
 
@@ -46,36 +43,6 @@ Map<String, (String?, Uint8List)> parseMultipart(Uint8List body, String boundary
     at = next;
   }
   return out;
-}
-
-/// A camera picture: through the relay when away, the U1's snapshot URL or a
-/// JPEG camera URL at home. Throws when there is no camera to read.
-Future<List<int>> cameraSnapshot(Printer p, MoonrakerClient c) async {
-  if (c.viaRelay) return c.relayFrame();
-  final urls = [
-    if (c.isSnapmaker) 'http://${p.host}/webcam/snapshot.jpg',
-    if (p.cameraUrl != null && RegExp(r'\.jpe?g|snapshot', caseSensitive: false).hasMatch(p.cameraUrl!)) p.cameraUrl!,
-  ];
-  for (final u in urls) {
-    try {
-      final r = await HttpClient().getUrl(Uri.parse(u)).then((q) => q.close()).timeout(const Duration(seconds: 8));
-      if (r.statusCode == 200) {
-        return await r.fold<List<int>>([], (a, b) => a..addAll(b));
-      }
-    } catch (_) {}
-  }
-  // WebRTC-only cameras (Creality K1/K2): a frame from the shared session,
-  // which stays open between the panel's refreshes.
-  final url = await detectCamera(c, p.cameraUrl);
-  if (url != null && url.contains('webrtc')) {
-    final cam = RtcCamera.acquire(url);
-    try {
-      return await cam.frame();
-    } finally {
-      cam.release();
-    }
-  }
-  throw 'No camera picture for ${p.name}';
 }
 
 /// Keeps every printer's existing port; gives new ones the lowest free port
@@ -153,30 +120,6 @@ Map<String, String> orcaModel(MoonrakerClient c) {
   return {'model': '', 'agent': 'moonraker', 'host_type': 'moonraker'};
 }
 
-/// Loaded filaments in Orca's slot order: U1 lanes by tool (T0 -> 1), CFS
-/// slots in box order. `tool` is the 0-based Orca filament index.
-List<Map<String, Object?>> hubFilaments(PrinterStatus s) {
-  final out = <Map<String, Object?>>[];
-  var i = 0;
-  for (final b in s.cfs) {
-    for (final slot in b.slots) {
-      final tool = slot.lane != null ? int.tryParse(slot.label.replaceAll(RegExp(r'\D'), '')) ?? i : i;
-      out.add({
-        'tool': tool,
-        'label': slot.label,
-        // Creality reports material as a numeric code ("000001"); hide it rather than show a code.
-        'material': slot.empty || RegExp(r'^\d+$').hasMatch(slot.material) ? '' : slot.material,
-        'color': slot.color == null
-            ? null
-            : '#${(slot.color! & 0xFFFFFF).toRadixString(16).padLeft(6, '0').toUpperCase()}',
-      });
-      i++;
-    }
-  }
-  out.sort((a, b) => (a['tool'] as int).compareTo(b['tool'] as int));
-  return out;
-}
-
 /// "K2 Plus" -> "k2-plus", so Orca can target one printer with
 /// http://127.0.0.1:7126/k2-plus
 String printerSlug(String name) =>
@@ -185,7 +128,6 @@ String printerSlug(String name) =>
 /// A tiny OctoPrint-compatible server, so OrcaSlicer's "physical printer"
 /// (host type Octo/Klipper) can send to Printer Hub, which then picks the
 /// printer, uploads (at home or through the relay) and opens print setup.
-/// Also serves /hub/printers for the Printer Hub Orca plugin's panel.
 class OrcaLink {
   final void Function(OrcaUpload) onUpload;
   final List<Printer> Function() printers;
@@ -303,7 +245,7 @@ class OrcaLink {
     }
 
     try {
-      // Browsers send Origin on cross-site requests; Orca and the plugin don't.
+      // Browsers send Origin on cross-site requests; Orca doesn't.
       // Refusing those stops a web page from poking 127.0.0.1.
       if (req.headers.value('origin') != null) return json(403, {'error': 'browser requests not allowed'});
       // Optional printer slug before /api: /k2-plus/api/files/local
@@ -332,214 +274,6 @@ class OrcaLink {
             'local': {'name': name, 'origin': 'local'},
           },
         });
-      } else if (path == '/hub/action' && req.method == 'POST') {
-        if (req.headers.value('x-printer-hub') != '1') return json(403, {'error': 'missing X-Printer-Hub header'});
-        final p = printers().where((p) => printerSlug(p.name) == req.uri.queryParameters['printer']).firstOrNull;
-        if (p == null) return json(404, {'error': 'no such printer'});
-        final c = clientFor(p);
-        final q = req.uri.queryParameters;
-        double n(String k) => double.tryParse(q[k] ?? '') ?? 0;
-        switch (q['do']) {
-          case 'pause':
-            await c.pause();
-          case 'resume':
-            await c.resume();
-          case 'cancel':
-            await c.cancel();
-          case 'estop':
-            await c.emergencyStop();
-          case 'light':
-            await c.setLed(!(c.status.led ?? false));
-          case 'nozzle':
-            await c.setHotend(n('value').round());
-          case 'bed':
-            await c.setBed(n('value').round());
-          case 'chamber':
-            await c.setChamber(n('value').round());
-          case 'preheat': // nozzle,bed[,chamber]
-            await c.setHotend(n('nozzle').round());
-            await c.setBed(n('bed').round());
-            if (q['chamber'] != null && c.status.chamberHeatable) await c.setChamber(n('chamber').round());
-          case 'cooldown':
-            await c.gcode('TURN_OFF_HEATERS');
-          case 'home':
-            await c.home();
-          case 'motors_off':
-            await c.motorsOff();
-          case 'fan':
-            final f = c.status.fans.where((f) => f.object == q['object']).firstOrNull;
-            if (f == null) return json(404, {'error': 'no such fan'});
-            await c.setFan(f, n('value').clamp(0, 1).toDouble());
-          case 'speed':
-            await c.setSpeed(n('value').round());
-          case 'flow':
-            await c.setFlow(n('value').round());
-          case 'zoffset':
-            await c.adjustZOffset(n('value').clamp(-0.1, 0.1).toDouble());
-          case 'pause_at_layer':
-            await c.pauseAtLayer(n('value') <= 0 ? null : n('value').round());
-          case 'macro':
-            final m = q['name'] ?? '';
-            if (!c.macros.contains(m)) return json(404, {'error': 'no such macro'});
-            await c.gcode(m);
-          case 'exclude':
-            final o = q['name'] ?? '';
-            if (!c.status.objects.any((x) => x.name == o)) return json(404, {'error': 'no such object'});
-            await c.excludeObject(o);
-          case 'dry':
-            await c.heaterCommand('drying_start',
-                {'target_c': n('temp').round().clamp(30, 70), 'hours': n('hours').round().clamp(1, 12)});
-          case 'dry_stop':
-            await c.heaterCommand('drying_stop');
-          case 'heater_filter':
-            await c.gcode('SET_PIN PIN=dragonbreath_filter VALUE=${n('value') > 0 ? 1 : 0}');
-          case 'heater_reset':
-            await c.resetHeaterFault();
-          case 'reprint':
-            if (const {'printing', 'paused'}.contains(c.status.state)) return json(409, {'error': 'printer is busy'});
-            await c.startPrint(q['file'] ?? '');
-          case 'link_spool':
-            await c.setLaneSpool(q['lane'] ?? '', n('spool').round());
-          case 'add_spool':
-            final lane = c.status.cfs.expand((b) => b.slots).where((s) => s.lane == q['lane']).firstOrNull;
-            if (lane == null || lane.color == null) return json(404, {'error': 'no such loaded lane'});
-            final id = await c.addSpool(
-                vendor: 'Generic', material: lane.material, color: lane.color!, grams: n('grams') <= 0 ? 1000 : n('grams'));
-            await c.setLaneSpool(lane.lane!, id);
-          case 'snooze': // hours; 0 turns it off
-            final h = n('value').clamp(0, 24);
-            await c.dbSet('snooze', h <= 0 ? 0 : DateTime.now().add(Duration(minutes: (h * 60).round())).millisecondsSinceEpoch);
-          case 'dequeue':
-            await c.dequeue(q['id'] ?? '');
-          case 'rule_toggle':
-            final rules = await c.rules();
-            final i = n('index').round();
-            if (i < 0 || i >= rules.length) return json(404, {'error': 'no such rule'});
-            rules[i] = {...rules[i], 'off': rules[i]['off'] != true};
-            await c.setRules(rules);
-          default:
-            return json(400, {'error': 'unknown action'});
-        }
-        json(200, {'ok': true});
-      } else if (path.startsWith('/hub/') && req.method == 'GET' && path != '/hub/printers' && path != '/hub/attention') {
-        final p = printers().where((p) => printerSlug(p.name) == req.uri.queryParameters['printer']).firstOrNull;
-        if (p == null) return json(404, {'error': 'no such printer'});
-        final c = clientFor(p);
-        void jpeg(List<int> bytes) {
-          final png = bytes.length > 4 && bytes[0] == 0x89 && bytes[1] == 0x50; // WebRTC frames
-          res.headers
-            ..contentType = ContentType('image', png ? 'png' : 'jpeg')
-            ..set('cache-control', 'no-store');
-          res.add(bytes);
-        }
-
-        switch (path) {
-          case '/hub/snapshot':
-            jpeg(await cameraSnapshot(p, c));
-          case '/hub/picture':
-            jpeg(await c.snapshotBytes(req.uri.queryParameters['name'] ?? ''));
-          case '/hub/history':
-            final jobs = await c.history(limit: 10);
-            final files = await c.snapshotFiles().catchError((_) => <String>[]);
-            json(200, [
-              for (final j in jobs)
-                {
-                  'file': j.filename,
-                  'status': j.status,
-                  'start': j.start.millisecondsSinceEpoch,
-                  'duration': j.duration,
-                  'filament': j.filament,
-                  'exists': j.exists,
-                  'pictures': snapshotsFor(j, files),
-                },
-            ]);
-          case '/hub/spools':
-            final on = await c.hasSpoolman();
-            json(200, {
-              'enabled': on,
-              if (on) 'active': await c.activeSpool(),
-              if (on)
-                'spools': [
-                  for (final sp in await c.spools())
-                    {
-                      'id': sp.id,
-                      'name': sp.name,
-                      'material': sp.material,
-                      'color': sp.color == null ? null : '#${(sp.color! & 0xFFFFFF).toRadixString(16).padLeft(6, '0')}',
-                      'remaining': sp.remaining,
-                    },
-                ],
-            });
-          case '/hub/rules':
-            json(200, await c.rules());
-          case '/hub/thumbnail':
-            final png = await Thumbs.of(c, req.uri.queryParameters['file'] ?? '');
-            if (png == null) return json(404, {'error': 'no thumbnail'});
-            res.headers
-              ..contentType = ContentType('image', 'png')
-              ..set('cache-control', 'max-age=600');
-            res.add(png);
-          case '/hub/queue':
-            final (jobs, state) = await c.queue();
-            json(200, {
-              'state': state,
-              'factor': c.status.etaFactor, // real time ÷ slicer estimate on this printer
-              'jobs': [
-                for (final j in jobs)
-                  {
-                    'id': j.id,
-                    'file': j.filename,
-                    'estimate': (await c.metadata(j.filename).catchError((_) => <String, dynamic>{}))['estimated_time'],
-                  },
-              ],
-            });
-          case '/hub/stats':
-            final jobs = await c.allHistory();
-            final r = records(jobs);
-            final hours = jobs.fold(0.0, (a, j) => a + j.duration) / 3600;
-            json(200, {
-              'jobs': jobs.length,
-              'hours': hours,
-              'kg': jobs.fold(0.0, (a, j) => a + gramsFromMm(j.filament)) / 1000,
-              'success': successRate(jobs),
-              'bestStreak': r.bestStreak,
-              'currentStreak': r.currentStreak,
-              'byMaterial': [
-                for (final (m, rate, n) in rateBy(jobs, (j) => j.material).take(6)) {'material': m, 'rate': rate, 'prints': n},
-              ],
-              'due': dueTasks(settings.jsonList('maint.${p.key}'), hours),
-            });
-          default:
-            json(404, {'error': 'not found'});
-        }
-      } else if (path == '/hub/attention') {
-        final ps = printers();
-        json(200, ps.isEmpty ? const [] : attentionItems([
-          for (final p in ps)
-            (
-              p.name,
-              clientFor(p).status,
-              settings.jsonList('maint.${p.key}'),
-              clientFor(p).lastHistory == null ? null : clientFor(p).lastHistory!.$2.printTime / 3600,
-              settings.jsonList('parts.${p.key}'),
-            ),
-        ], humidityLimit: settings.number('humidityLimit', 45)));
-      } else if (path == '/hub/printers') {
-        await _ensureProxies();
-        json(200, [
-          for (final p in printers())
-            {
-              'name': p.name,
-              'slug': printerSlug(p.name),
-              if (proxyPort(p) != null) 'proxy': '127.0.0.1:${proxyPort(p)}',
-              'host': p.host,
-              'port': p.port,
-              ...orcaModel(clientFor(p)),
-              if (_pinNote(p) case final pin? when pin.isNotEmpty) 'note': pin,
-              if (_due(p) case final n when n > 0) 'maintenanceDue': n,
-              ..._status(clientFor(p)),
-            },
-        ]);
       } else {
         json(404, {'error': 'not found'});
       }
@@ -548,76 +282,5 @@ class OrcaLink {
     } finally {
       await res.close();
     }
-  }
-
-  /// How many maintenance reminders are due (0 when unknown).
-  static int _due(Printer p) {
-    try {
-      final h = clientFor(p).lastHistory?.$2.printTime;
-      return h == null ? 0 : dueTasks(settings.jsonList('maint.${p.key}'), h / 3600).length;
-    } catch (_) {
-      return 0;
-    }
-  }
-
-  /// The note pinned to a printer (null where settings aren't loaded, as in tests).
-  static String? _pinNote(Printer p) {
-    try {
-      return settings.text('pinNote.${p.key}');
-    } catch (_) {
-      return null;
-    }
-  }
-
-  static Map<String, Object?> _status(MoonrakerClient c) {
-    final s = c.status;
-    final mesh = [for (final r in s.mesh) ...r];
-    final dragon = s.dragon;
-    return {
-      'online': s.online,
-      if (s.plotter) 'plotter': true,
-      'state': s.state,
-      'message': s.message,
-      'file': s.filename,
-      'progress': s.progress,
-      'eta': s.eta,
-      'layer': s.currentLayer,
-      'layers': s.totalLayers,
-      'hotend': s.hotend,
-      'hotendTarget': s.hotendTarget,
-      'bed': s.bed,
-      'bedTarget': s.bedTarget,
-      if (s.hasChamber) 'chamber': s.chamber,
-      if (s.chamberHeatable) 'chamberTarget': s.chamberTarget,
-      'speed': (s.speedFactor * 100).round(),
-      'flow': (s.flowFactor * 100).round(),
-      'zOffset': s.zOffset,
-      'light': s.led,
-      'fans': [
-        for (final f in s.fans) {'object': f.object, 'label': f.label, 'value': f.value},
-      ],
-      'objects': [for (final o in s.objects) o.name],
-      'macros': c.macros,
-      'canPauseAtLayer': c.canPauseAtLayer,
-      if (s.jobMeta['layer_height'] is num) 'layerHeight': s.jobMeta['layer_height'],
-      if (s.jobMeta['first_layer_height'] is num) 'firstLayerHeight': s.jobMeta['first_layer_height'],
-      if (mesh.isNotEmpty)
-        'meshRange': mesh.reduce((a, b) => a > b ? a : b) - mesh.reduce((a, b) => a < b ? a : b),
-      if (dragon != null)
-        'heater': {
-          'connected': dragon['connected'],
-          'mode': dragon['mode'],
-          'fault': dragon['fault'],
-          'faultReason': dragon['fault_reason'],
-          'temperature': dragon['temperature'],
-          'target': dragon['target'],
-        },
-      'pace': paceVsSlicer(s.printDuration, s.fileProgress, (s.jobMeta['estimated_time'] as num?)?.toDouble()),
-      'liveSpeed': s.liveSpeed,
-      'grams': gramsFromMm(s.filamentUsed).round(),
-      'away': c.viaRelay,
-      if (c.relayDelay != null) 'delayMs': c.relayDelay!.inMilliseconds,
-      'filaments': hubFilaments(s),
-    };
   }
 }

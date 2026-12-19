@@ -29,6 +29,9 @@ class MainFlutterWindow: NSWindow {
     self.contentViewController = flutterViewController
     self.setFrame(windowFrame, display: true)
     MainFlutterWindow.main = self
+    // The red close button only hides the window; the app (and its Flutter
+    // engine, Orca link and alerts) keeps running in the menu bar.
+    self.isReleasedWhenClosed = false
     // Remember the window's size and place between launches.
     self.setFrameAutosaveName("PrinterHubMain")
 
@@ -140,7 +143,14 @@ class MainFlutterWindow: NSWindow {
     }
   }
 
-  @objc private func showApp() {
+  // Red button / ⌘W: hide, don't close. A real close makes the Flutter engine
+  // quit the app, and the Orca link (127.0.0.1:7126) must stay up.
+  // The close button calls close() directly (not performClose), so hide here.
+  override func close() {
+    orderOut(nil)
+  }
+
+  @objc func showApp() {
     NSApp.activate(ignoringOtherApps: true)
     makeKeyAndOrderFront(nil)
   }

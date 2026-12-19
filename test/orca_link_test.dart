@@ -4,7 +4,6 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
-import 'package:printer_hub/moonraker.dart';
 import 'package:printer_hub/orca_link.dart';
 
 void main() {
@@ -34,48 +33,17 @@ void main() {
     expect(got.single.bytes, gcode);
     expect(got.single.print, isTrue);
     expect(got.single.printer, 'k2-plus');
-
-    final list = await http.get(Uri.parse('http://127.0.0.1:17126/hub/printers'));
-    expect(jsonDecode(list.body), isEmpty);
-
-    // New in 1.29: the panel's "Needs you" list (empty without printers).
-    final att = await http.get(Uri.parse('http://127.0.0.1:17126/hub/attention'));
-    expect(att.statusCode, 200);
-    expect(jsonDecode(att.body), isEmpty);
   });
 
-  test('filaments in Orca slot order, U1 lanes by tool', () {
-    final s = PrinterStatus()
-      ..applyDelta({
-        'AFC_lane E1': {'map': 'T0', 'load': true, 'color': '#F8F81C', 'material': 'PETG'},
-        'AFC_lane E0': {'map': 'T1', 'load': false, 'color': '#000000', 'material': 'PLA'},
-      });
-    expect(hubFilaments(s), [
-      {'tool': 0, 'label': 'T0', 'material': 'PETG', 'color': '#F8F81C'},
-      {'tool': 1, 'label': 'T1', 'material': '', 'color': null},
-    ]);
-  });
-
-  test('browser requests and header-less actions are refused', () async {
+  test('browser requests are refused', () async {
     final link = OrcaLink(onUpload: (_) {}, printers: () => const [], port: 17127, loadPorts: () => {}, savePorts: (_) {});
     await link.start();
     addTearDown(link.stop);
-    final fromPage = await http.get(Uri.parse('http://127.0.0.1:17127/hub/printers'),
+    final fromPage = await http.get(Uri.parse('http://127.0.0.1:17127/api/version'),
         headers: {'Origin': 'https://evil.example'});
     expect(fromPage.statusCode, 403);
-    final noHeader = await http.post(Uri.parse('http://127.0.0.1:17127/hub/action?printer=x&do=cancel'));
-    expect(noHeader.statusCode, 403);
-  });
-
-  test('K2 CFS codes are hidden, not shown as materials', () {
-    final s = PrinterStatus()
-      ..applyDelta({
-        'box': {
-          'T1': {'state': 'connect', 'color_value': ['0ff1e1e'], 'material_type': ['000001']},
-        },
-      });
-    expect(hubFilaments(s).single['material'], '');
-    expect(hubFilaments(s).single['color'], '#FF1E1E');
+    // The old plugin panel's routes are gone.
+    expect((await http.get(Uri.parse('http://127.0.0.1:17127/hub/printers'))).statusCode, 404);
   });
 
   test('proxy ports belong to a printer, not a list position', () {
@@ -87,17 +55,6 @@ void main() {
     // U1 removed, new printer added: it must not get the U1's old port.
     m = assignProxyPorts(m, ['k2:7125', 'new:7125'], 7130);
     expect(m['new:7125'], 7132);
-  });
-
-  test('/hub/printers reports each printer its own proxy', () async {
-    var saved = <String, int>{'b:7125': 17140};
-    final list = [const Printer(name: 'A', host: 'a'), const Printer(name: 'B', host: 'b')];
-    final link = OrcaLink(
-        onUpload: (_) {}, printers: () => list, port: 17136, loadPorts: () => saved, savePorts: (m) => saved = m);
-    await link.start();
-    addTearDown(link.stop);
-    final r = jsonDecode((await http.get(Uri.parse('http://127.0.0.1:17136/hub/printers'))).body) as List;
-    expect({for (final p in r) p['name']: p['proxy']}, {'A': '127.0.0.1:17141', 'B': '127.0.0.1:17140'});
   });
 
   test('Orca printer presets are pointed at Printer Hub, not the printer IPs', () {

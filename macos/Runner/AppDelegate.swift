@@ -3,7 +3,15 @@ import FlutterMacOS
 
 @main
 class AppDelegate: FlutterAppDelegate {
+  // Keep running with the window closed: OrcaSlicer sends prints to the app
+  // (127.0.0.1:7126) and the menu-bar item stays. Quit from that menu or ⌘Q.
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+    return false
+  }
+
+  // Dock icon clicked while the window is hidden: bring it back.
+  override func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+    if !flag { MainFlutterWindow.main?.showApp() }
     return true
   }
 

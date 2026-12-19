@@ -79,7 +79,7 @@ class _SettingsPageState extends State<SettingsPage> {
     ('Currency', 'Cost estimate'), ('Filament price', 'Cost estimate'), ('Price per material', 'Cost estimate'),
     ('Electricity price / printer power', 'Cost estimate'), ('Filament density / diameter', 'Cost estimate'),
     ('Check for updates', 'Updates'), ('Back up / restore settings', 'Printers'), ('Share / import printers', 'Printers'),
-    ('Orca Slicer plugin', 'Orca Slicer'), ('Watch a folder', 'Orca Slicer'),
+    ('Receive prints from Orca Slicer', 'Orca Slicer'), ('Watch a folder', 'Orca Slicer'),
     ('Setup guide / changelog / report a problem', 'About'), ("What's new", 'About'),
     ('Filament in grams', 'Appearance'), ('Compact printer cards', 'Appearance'), ('Keep the screen on during a print', 'Appearance'),
     ('Silent alerts / no sound', 'Notifications'), ('Which printers send alerts', 'Notifications'),
@@ -300,16 +300,6 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   /// Printers (with their remote codes), presets, favourites and so on.
-  Future<void> _savePlugin() async {
-    try {
-      final bytes = (await rootBundle.load('orca-plugin/printer_hub.py')).buffer.asUint8List();
-      final saved = await FilePicker.saveFile(fileName: 'printer_hub.py', bytes: bytes);
-      if (saved != null && mounted) toast(context, 'Saved. In Orca: Plugins ▸ Install ▸ choose printer_hub.py');
-    } catch (e) {
-      if (mounted) toast(context, 'Could not save: $e', error: true);
-    }
-  }
-
   Future<void> _backup() async {
     if (!await confirm(context, 'Back up settings?',
             message: 'The file includes your remote access codes. Keep it private.', action: 'Save file') ||
@@ -918,18 +908,11 @@ class _SettingsPageState extends State<SettingsPage> {
                     'host type "Octo/Klipper", hostname 127.0.0.1:$kOrcaPort. To skip the printer question, '
                     'add its name: 127.0.0.1:$kOrcaPort/${widget.printers.isEmpty ? 'printer-name' : printerSlug(widget.printers.first.name)}\n'
                     '2. Slice and press Print or Send. Printer Hub uploads it (at home or from away) and opens print setup.\n'
-                    '3. Orca 2.5+: save the plugin below and install it in Orca\'s Plugins dialog for a live printer panel. '
-                    'For filament colours, set the Orca printer\'s host to 127.0.0.1 with the port shown on its card, then use Orca\'s Filament sync.',
+                    '3. For filament colours, use Orca\'s Filament sync: Printer Hub connects Orca\'s own printers when it starts. After adding a printer, quit Orca, then quit and reopen Printer Hub.\n'
+                    '4. The other way: "Open in OrcaSlicer" on a model or G-code in Printer Hub opens it in Orca.\n'
+                    'Closing the window keeps Printer Hub running in the menu bar, so Orca can always reach it. '
+                    'Quit it from the menu-bar icon.',
                     style: TextStyle(color: C.muted, fontSize: 13),
-                  ),
-                  const SizedBox(height: 8),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: OutlinedButton.icon(
-                      onPressed: _savePlugin,
-                      icon: const Icon(Icons.extension_outlined),
-                      label: const Text('Save the Orca plugin'),
-                    ),
                   ),
                 ]),
               ),

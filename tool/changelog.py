@@ -24,7 +24,7 @@ for line in git('tag', '--format=%(refname:short) %(creatordate:short) %(subject
 
 key = lambda v: [int(x) for x in v.split('.')]
 out = ['# Changelog', '',
-       'Every release of Printer Hub (app, home bridge, relay and Orca plugin ship together).',
+       'Every release of Printer Hub (app, home bridge and relay ship together).',
        'Downloads: [GitHub releases](https://github.com/dragonemprorx90/printer-hub/releases).', '']
 tagged = sorted(tags, key=key)
 for v in sorted(set(notes) | set(tags), key=key, reverse=True):

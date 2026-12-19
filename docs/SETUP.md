@@ -170,9 +170,9 @@ Printer Hub on the Mac runs a small local service on `127.0.0.1:7126` (Settings 
 
 Press **Print** or **Send**. Printer Hub uploads the file (at home or through the bridge) and opens print setup.
 
-**Printer panel** (Orca 2.5+). Download `printer_hub.py` from the release, or save it from Settings → Orca Slicer. Install it from Orca's **Plugins** dialog. A panel opens beside the 3D view with every printer: camera, progress, temperatures, controls, filaments, spools, history and rules.
+**Open in Orca.** On a model or G-code in Printer Hub, choose **Open in OrcaSlicer**.
 
-**What's in the panel** (plugin 3.5): a Needs-you list, Queue (with finish times), Stats (prints, hours, success by material, maintenance due), spool inventory with a shopping list, the printing file's thumbnail, grams so far, live speed and pace against Orca's estimate, Copy status, Snooze 1 h, Save picture, a busy-only filter, and first-layer / 10-minutes-left notifications.
+**Keep it running.** Closing the window only hides it: Printer Hub stays in the menu bar so Orca can reach it. Turn on **Open at login** in that menu. Quit from the menu.
 
 ### iPhone and Mac extras
 
