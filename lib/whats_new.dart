@@ -6,6 +6,16 @@ import 'update.dart';
 
 /// Release notes shown once after an update. Add the new version at the top.
 const kWhatsNew = <(String, List<String>)>[
+  ('1.32.0', [
+    'Much faster files: a big G-code opens in a fraction of the time, folders show at once from a saved list, and a file you already opened comes back almost immediately.',
+    'Faster away from home: G-code and lists travel compressed through your home bridge. Update the bridge to get it (docker compose pull && docker compose up -d).',
+    'K2 Plus: connecting no longer lists every file each time, which froze the printer for a few seconds.',
+    'Slicing: the layer preview comes straight from the home slicer instead of back from the printer.',
+    'Model check and simplify are several times faster and no longer hold up the screen. The printer page redraws less.',
+    'Live 3D: big jobs are drawn whole with no gaps, the layer being printed shows as it prints, and the first layers no longer sink into the U1\'s plate.',
+    'OrcaSlicer: printer controls now live in Printer Hub only, so the Orca plugin is gone (you can remove it in Orca\'s Plugins dialog). Sending from Orca and Open in OrcaSlicer work as before.',
+    'Mac: closing the window keeps Printer Hub in the menu bar, so Orca can always reach it.',
+  ]),
   ('1.31.2', [
     'Live 3D view: the printed part shows as solid filament strands (it was all but invisible on Mac and iPhone), the view keeps up with the printer, and the head follows where it really is.',
     'Prepared for you: when your AI slices a model on your home NAS, it waits on the printer\'s Overview to check and print yourself, and the push opens it straight in Printer Hub.',
